@@ -26,6 +26,13 @@ output({"characters": len(text)})   # call output() once with anything JSON-seri
 
 Examples to copy: [`examples/plugins/word_stats.py`](../examples/plugins/word_stats.py) (text statistics, works with Kurdish/Arabic script), [`examples/plugins/csv_stats.py`](../examples/plugins/csv_stats.py) (numpy column statistics from CSV text), [`examples/plugins/summarizer.prompt.md`](../examples/plugins/summarizer.prompt.md) (a prompt plugin).
 
+[Unit converter](../examples/plugins/unit_converter.py) takes `{"value": 5, "from": "km", "to": "mi"}` and returns `{"value": 3.107, "unit": "mi"}`. Results are rounded to three decimal places. Use two units from the same group (case-sensitive):
+
+- Length: mm, cm, m, km, in, ft, mi
+- Mass: g, kg, oz, lb
+- Volume: mL, L, m3, US gal
+- Temperature: °C (C), °F (F), K
+
 ## Sandbox limits (script plugins)
 
 Scripts run on other people's computers, so they are locked down:

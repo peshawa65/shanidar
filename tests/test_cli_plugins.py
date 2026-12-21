@@ -1,5 +1,6 @@
 """The `shanidar plugins` CLI, driven against an in-process coordinator."""
 import json
+import runpy
 import threading
 import time
 from pathlib import Path
@@ -119,3 +120,21 @@ def test_run_wait_prints_the_result(env, capsys):
     out = cli(c, alice, capsys, "plugins", "run", "word-stats", "--input", "one two three", "--wait")
     t.join(5)
     assert '"words": 3' in out and "normalized_seconds" not in out
+
+
+@pytest.mark.parametrize("value, source, target, expected", [
+    (5, "km", "mi", 3.107), (1, "lb", "g", 453.592), (250, "mL", "L", 0.25),
+    (32, "°F", "K", 273.15), (273.15, "K", "°C", 0), (-40, "C", "F", -40),
+])
+def test_unit_converter(value, source, target, expected):
+    results = []
+    data = {"value": value, "from": source, "to": target}
+    runpy.run_path(str(EXAMPLES / "unit_converter.py"), init_globals={"INPUT": data, "output": results.append})
+    assert results == [{"value": expected, "unit": target}]
+
+
+@pytest.mark.parametrize("target, error", [("parsec", "Unknown unit"), ("kg", "Incompatible units")])
+def test_unit_converter_rejects_invalid_units(target, error):
+    with pytest.raises(ValueError, match=error):
+        runpy.run_path(str(EXAMPLES / "unit_converter.py"),
+                       init_globals={"INPUT": {"value": 1, "from": "m", "to": target}})
