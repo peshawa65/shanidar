@@ -496,6 +496,7 @@ tr.left-pc td { opacity: .55; }
 @media (max-width: 900px) { .lim.lim-sm { display: block; } }
 
 /* ===== model downloads ===== */
+#ap-list { max-height: 360px; overflow-y: auto; }
 #us-list { max-height: 360px; overflow-y: auto; }
 .us-find { padding: var(--s3) var(--s4); }
 .us-row { display: flex; gap: 4px var(--s4); align-items: center; justify-content: space-between; padding: 10px var(--s4); border-top: 1px solid var(--line); }
@@ -905,6 +906,7 @@ td.what { min-width: 10rem; }
       <div class="head"><div><h1>Computers</h1><p>The machines doing the work. Trusted computers are run by Shanidar. Volunteer computers belong to community members and never receive private work.</p></div>
         <div class="head-actions"><button class="btn" type="button" id="pull-open" hidden><svg class="ico" aria-hidden="true"><use href="#i-down"/></svg>Add a model</button><button class="btn primary" type="button" id="share-open"><svg class="ico" aria-hidden="true"><use href="#i-pc"/></svg>Share your PC</button></div></div>
       <p class="note-warn page-note" id="net-note" hidden><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg><span>No computers are online right now. Community chat, experiments and agents wait until one joins. Your own PC and API keys work any time. <button type="button" class="linkish" data-open-share>Share your PC</button></span></p>
+      <p class="note-warn page-note" id="wait-note" hidden><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg><span></span></p>
       <p class="note-warn page-note" id="mark-note" hidden><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg><span>For now, volunteers’ computers work only for students and researchers, and your account isn’t marked as one. Your own PC, your own API keys and the group’s trusted computers all work for you. <span id="mark-what"></span></span></p>
       <div class="panel stats" id="net-stats" style="--n:4"></div>
       <div class="panel" id="pilot-panel" hidden style="margin-bottom:var(--s5)">
@@ -918,6 +920,11 @@ td.what { min-width: 10rem; }
       <div class="panel" id="inv-panel" hidden style="margin-bottom:var(--s5)">
         <div class="runs-head jc-head"><span>Invite codes <span class="faint hide-xs" style="font-weight:400">· admins only</span></span><button class="btn sm" type="button" id="inv-new"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>New invites</button></div>
         <div id="inv-list"></div>
+      </div>
+      <div class="panel" id="ap-panel" hidden style="margin-bottom:var(--s5)">
+        <div class="runs-head"><span>Members’ computers <span class="faint hide-xs" style="font-weight:400">· admins only</span></span><span class="faint" id="ap-count"></span></div>
+        <p class="pilot-foot">A member’s computer works for other people only if you agree. The owner of a computer could read what it is asked, so approve people you trust. You can take it back at any time.</p>
+        <div id="ap-list"></div>
       </div>
       <div class="panel" id="us-panel" hidden style="margin-bottom:var(--s5)">
         <div class="runs-head"><span>Accounts <span class="faint hide-xs" style="font-weight:400">· admins only</span></span><span class="faint" id="us-count"></span></div>
@@ -1956,6 +1963,8 @@ async function renderJobs() {
 }
 
 /* computers */
+// offered to the group, but the host hasn't agreed yet (one its owner keeps for themselves isn't waiting for anyone)
+const awaits = w => w.approved === false && !w.caps?.only_my_jobs && w.state !== 'left';
 async function renderNetwork() {
   const ws = (await api('/workers')).filter(w => w.state !== 'left' || ME?.is_admin || w.owner_user_id === ME?.id)
     .sort((a, b) => (a.state === 'left') - (b.state === 'left'));
@@ -1964,6 +1973,9 @@ async function renderNetwork() {
   const online = ws.filter(w => ['online', 'low_memory', 'in_use'].includes(w.state) && w.shares !== false), gpus = online.filter(w => w.caps?.gpu_name), busy = online.filter(w => w.busy);
   const vram = gpus.reduce((s, w) => s + (w.caps.vram_gb || 0), 0);
   $('#net-note').hidden = online.length > 0;
+  const waiting = ws.filter(w => awaits(w) && w.owner_user_id === ME?.id).map(w => w.name);
+  $('#wait-note').hidden = !waiting.length;
+  $('#wait-note span').textContent = `${waiting.join(', ')} ${waiting.length === 1 ? 'is' : 'are'} waiting for the host’s approval. ${waiting.length === 1 ? 'It works' : 'They work'} for you now, and for other people once the person who runs this group agrees. A join code from them does the same.`;
   $('#mark-note').hidden = ME?.may_use_volunteers !== false;
   $('#mark-what').textContent = ME?.is_admin ? 'You run this group: you can mark accounts, your own too, under Accounts below.' : 'If you are a student or researcher, ask the person who runs this group.';
   $('#net-stats').innerHTML = `
@@ -1978,7 +1990,8 @@ async function renderNetwork() {
     if (c.os) bits.push(`<span class="faint">${esc({ windows: 'Windows', linux: 'Linux', darwin: 'macOS', macos: 'macOS' }[String(c.os).toLowerCase()] || c.os)}</span>`);
     // Code jobs: c.isolation ("vm" | "container"). AI jobs from others: c.isolation_ai ("os-sandbox" | "vm" | "none").
     if (c.isolation) { const iso = String(c.isolation).toLowerCase(); bits.push(`<span class="chip" title="${esc(c.isolation_detail || 'How this PC isolates other people’s code jobs')}">Code: ${esc(iso === 'vm' ? 'VM sandbox' : iso === 'container' ? 'container' : c.isolation)}</span>`); }
-    if (w.state !== 'left' && w.shares === false) bits.push(`<span class="chip off-chip" title="Its owner keeps this computer for their own jobs. Nobody else’s work runs on it.">${w.owner_user_id === ME?.id ? 'Only for you' : 'Only for its owner'}</span>`);
+    if (awaits(w)) bits.push(`<span class="chip off-chip" title="Until the person who runs this group agrees, this computer works only for its owner.">Waiting for the host’s approval</span>`);
+    else if (w.state !== 'left' && w.shares === false) bits.push(`<span class="chip off-chip" title="Its owner keeps this computer for their own jobs. Nobody else’s work runs on it.">${w.owner_user_id === ME?.id ? 'Only for you' : 'Only for its owner'}</span>`);
     else if (!w.trusted && w.state !== 'left') {
       const ai = c.ai_sandbox, kind = c.isolation_ai || (c.sandbox_engine ? 'vm' : 'none');   // older workers report only sandbox_engine
       const models = (ai?.models || c.sandbox_engine?.models || []).join(', ') || 'none yet';
@@ -1993,12 +2006,12 @@ async function renderNetwork() {
   $('#pull-open').hidden = !pullable.length;
   $('#worker-table').innerHTML = ws.length ? `<thead><tr><th>Computer</th><th>Status</th><th class="hide-sm">Hardware</th><th class="hide-sm hide-md">Runs</th><th class="r">Reliability</th><th class="r hide-sm">Last seen</th>${pullable.length ? '<th class="r"><span class="sr">Actions</span></th>' : ''}</tr></thead><tbody>` +
     ws.map(w => { const rel = Math.round((w.reliability ?? 0) * 100), gpu = w.caps?.gpu_name;
-      return `<tr class="${w.state === 'left' ? 'left-pc' : ''}"><td><div class="mach"><span class="ib">${ICON(gpu ? 'gpu' : 'cpu')}</span><span><b>${esc(w.name)}</b><span>Computer ${w.id} · ${w.shares === false ? 'Not shared' : w.trusted ? 'Trusted' : 'Volunteer'}</span>${limitsText(w.caps?.owner_limits) ? `<span class="lim lim-sm">${esc(limitsText(w.caps.owner_limits))}</span>` : ''}</span></div></td><td>${status(w.state === 'online' && w.busy ? 'busy' : w.state)}${w.state === 'low_memory' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Not sharing AI jobs</div>' : w.state === 'in_use' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Owner’s jobs only</div>' : ''}</td><td class="hide-sm">${hw(w)}</td><td class="hide-sm hide-md faint">${esc((w.caps?.job_types || []).join(', ') || '–')}</td><td class="r"><span class="rel"><span class="num">${rel}%</span><span class="bar"><span style="width:${rel}%"></span></span></span></td><td class="r hide-sm faint" style="white-space:nowrap">${ago(w.last_seen)}</td>${pullable.length ? `<td class="r">${canPull(w) ? `<button class="btn ghost sm" type="button" data-pull="${w.id}" title="Download a model to ${esc(w.name)}">${ICON('down')}<span class="hide-sm">Model</span></button>` : ''}</td>` : ''}</tr>`; }).join('') + '</tbody>'
+      return `<tr class="${w.state === 'left' ? 'left-pc' : ''}"><td><div class="mach"><span class="ib">${ICON(gpu ? 'gpu' : 'cpu')}</span><span><b>${esc(w.name)}</b><span>Computer ${w.id} · ${awaits(w) ? 'Waiting for approval' : w.shares === false ? 'Not shared' : w.trusted ? 'Trusted' : 'Volunteer'}</span>${limitsText(w.caps?.owner_limits) ? `<span class="lim lim-sm">${esc(limitsText(w.caps.owner_limits))}</span>` : ''}</span></div></td><td>${status(w.state === 'online' && w.busy ? 'busy' : w.state)}${w.state === 'low_memory' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Not sharing AI jobs</div>' : w.state === 'in_use' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Owner’s jobs only</div>' : ''}</td><td class="hide-sm">${hw(w)}</td><td class="hide-sm hide-md faint">${esc((w.caps?.job_types || []).join(', ') || '–')}</td><td class="r"><span class="rel"><span class="num">${rel}%</span><span class="bar"><span style="width:${rel}%"></span></span></span></td><td class="r hide-sm faint" style="white-space:nowrap">${ago(w.last_seen)}</td>${pullable.length ? `<td class="r">${canPull(w) ? `<button class="btn ghost sm" type="button" data-pull="${w.id}" title="Download a model to ${esc(w.name)}">${ICON('down')}<span class="hide-sm">Model</span></button>` : ''}</td>` : ''}</tr>`; }).join('') + '</tbody>'
     : `<tbody><tr class="blank"><td><div class="empty">${MARK()}<h3>No computers yet</h3><p>Share a PC to start: it takes a join code and one command.</p><button class="btn primary" type="button" data-share-empty>${ICON('pc')}Share your PC</button></div></td></tr></tbody>`;
   $$('#worker-table [data-pull]').forEach(b => b.onclick = () => openPull(+b.dataset.pull));
   $('#worker-table [data-share-empty]')?.addEventListener('click', openShare);
   await renderJoinCodes();
-  renderPilot(); renderInvites(); renderAccounts();
+  renderPilot(); renderInvites(); renderAccounts(); renderApprovals();
   await renderMine();
   await renderPulls();
 }
@@ -2597,6 +2610,28 @@ async function renderInvites() {
       <div class="jc-what"><b>${esc(r.pilot)}</b><span>${r.used} of ${r.made} used · ${r.open} still open</span></div>
       <div class="jc-side"><span class="status ${r.open ? 'ok' : ''}">${r.open ? 'Open' : 'All used or expired'}</span></div></div>`).join('')
     : `<p class="faint" style="padding:var(--s4);font-size:var(--t-sm)">No invite codes yet. Make a set for a class or lab: each person signs up with their own code, and the pilot’s numbers above count them.</p>`;
+}
+/* members' computers (admins): the host agrees that one works for others, or takes that back */
+let apSig = '';
+async function renderApprovals() {
+  const panel = $('#ap-panel');
+  if (!ME?.is_admin) { panel.hidden = true; return; }
+  let rows; try { rows = await api('/admin/pcs'); } catch { panel.hidden = true; return; }
+  const asks = r => !r.approved && !r.only_my_jobs;
+  rows = rows.filter(r => r.how !== 'your own trusted PC').sort((a, b) => asks(b) - asks(a) || a.id - b.id);
+  panel.hidden = !rows.length;
+  const sig = JSON.stringify(rows); if (sig === apSig) return; apSig = sig;
+  const n = rows.filter(asks).length;
+  $('#ap-count').textContent = n ? `${n} waiting` : '';
+  $('#ap-list').innerHTML = rows.map(r => `<div class="us-row"><div><b>${esc(r.name)}</b><br><span>${[`belongs to ${esc(r.owner)}`, r.approved ? esc(r.how) : asks(r) ? 'waiting for you' : 'not approved', r.only_my_jobs ? 'its owner keeps it for their own work for now' : '', STATE[r.state] ? esc(STATE[r.state][1].toLowerCase()) : esc(r.state)].filter(Boolean).join(' · ')}</span></div>
+    <button class="btn ${r.approved ? 'ghost ' : ''}sm" type="button" data-ap="${r.id}" data-on="${r.approved ? '' : 1}" aria-label="${r.approved ? 'Take back approval for' : 'Approve'} ${esc(r.name)}">${r.approved ? 'Take back' : 'Approve'}</button></div>`).join('');
+  $$('#ap-list [data-ap]').forEach(b => b.onclick = async () => {
+    const on = !!b.dataset.on;
+    if (!on && !armed(b, 'Take it back?')) return;
+    b.disabled = true;
+    try { const r = await api(`/admin/pcs/${b.dataset.ap}/approve`, { method: 'POST', body: JSON.stringify({ approved: on }) }); toast(on ? `${r.name} may work for other people now` : `${r.name} works only for its owner now`); renderNetwork(); }
+    catch (e) { b.disabled = false; toast(sentence(e.message), true); }
+  });
 }
 /* accounts (admins): the host says who is a student or researcher */
 let usSig = '', usAll = [];

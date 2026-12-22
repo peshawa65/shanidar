@@ -199,7 +199,16 @@ class PC:
     def joined(self, url: str) -> bool:
         """With a join code, so the person who runs the group agreed to it. (Own use needs only an account.)"""
         cfg = self._registered(url)
-        return bool(cfg.get("user") or cfg.get("trusted"))
+        return bool(cfg.get("user") or cfg.get("trusted")) or bool(cfg) and self.approved()
+
+    def approved(self) -> bool | None:
+        """Does the group's host agree that this PC works for others? None: the group hasn't said."""
+        if self.worker and self.worker.approved is not None:
+            return self.worker.approved
+        try:
+            return json.loads((self.home / "approval.json").read_text(encoding="utf-8")).get("approved")
+        except (OSError, ValueError, AttributeError):
+            return None
 
     def leave(self, url: str) -> None:
         """Take this PC out of the group's list before it joins again with a code."""
@@ -210,7 +219,8 @@ class PC:
                 httpx.post(f"{url}/worker/leave", headers={"Authorization": f"Bearer {cfg['token']}"}, timeout=10)
             except httpx.HTTPError:
                 pass
-            (self.home / "worker.json").unlink(missing_ok=True)
+            for name in ("worker.json", "approval.json"):
+                (self.home / name).unlink(missing_ok=True)
 
     def pause(self, on: bool) -> None:
         from shanidar.worker.agent import paused_flag
@@ -224,7 +234,7 @@ class PC:
     def view(self) -> dict:
         w = self.worker
         caps = (w.latest_caps or {}) if w else {}
-        return {"use": self.use, "starting": self.starting, "on": self.running, "paused": self.paused(), "error": self.error,
+        return {"use": self.use, "approved": self.approved(), "starting": self.starting, "on": self.running, "paused": self.paused(), "error": self.error,
                 "busy": bool(w and w.current_job), "in_use": bool(w and w.auto_reason),
                 "low_memory": bool(w and w.low_memory_reason), "sandbox": caps.get("isolation_ai")}
 
@@ -505,17 +515,15 @@ class Helper:
         self._need_shanidar()
         pc = self._pc or PC(self._home / "worker" / "group")
         code = code.strip()
-        if use == "share" and not pc.joined(url) and not code:
-            return {"error": "Enter the join code you got from the person who runs the group."}
-        if pc.use == use and (pc.running or pc.starting):
+        if pc.use == use and not code and (pc.running or pc.starting):
             return {}
         self._pc = pc
         pc.stop()                                       # at once: someone else's question must not go on after "own" or "off"
         if use not in ("own", "share"):
             pc.use = None
             return {}
-        if use == "share" and not pc.joined(url):
-            pc.leave(url)
+        if use == "share" and code and not pc.joined(url):
+            pc.leave(url)                               # it joins again, with the code. Without one, the host has to approve it
         pc.pause(False)
         pc.start(url, name.strip()[:64] or platform.node()[:64] or "my-pc", key, code or None if use == "share" else None, use)
         self._check_sandbox()

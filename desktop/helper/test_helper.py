@@ -124,8 +124,19 @@ def test_a_pc_in_a_group_is_off_then_its_owners_then_shared_with_a_code(tmp_path
         time.sleep(7)
         assert mine(lambda w: True)["shares"] is False
         (tmp_path / "app/worker/group/limits.json").unlink()
-        assert "join code" in app.call("use_pc", url=url, key=me, use="share")["ok"]["error"]
-        assert mine(lambda w: True)["shares"] is False                          # and asking changed nothing
+        # without a code it asks to share, but works only for its owner until the host agrees
+        assert app.call("use_pc", url=url, key=me, use="share")["ok"] == {}
+        waits = mine(lambda w: not w["caps"].get("only_my_jobs"))
+        assert waits["approved"] is False and waits["shares"] is False
+        for _ in range(50):
+            if app.call("state", url=url)["ok"]["pc"]["approved"] is False:
+                break
+            time.sleep(0.2)
+        assert app.call("state", url=url)["ok"]["pc"]["approved"] is False
+        ask(url, admin, f"/admin/pcs/{waits['id']}/approve", {"approved": True})
+        assert mine(lambda w: w["shares"])
+        ask(url, admin, f"/admin/pcs/{waits['id']}/approve", {"approved": False})
+        assert mine(lambda w: not w["shares"])
         code = ask(url, admin, "/admin/join-codes", {"note": "maya", "uses": 1, "expires_in_hours": 1})["code"]
         assert app.call("use_pc", url=url, key=me, use="share", code=code, name="maya-pc")["ok"] == {}
         assert mine(lambda w: w["shares"])["shares"] is True
