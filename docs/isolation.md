@@ -31,9 +31,9 @@ acceptable for AI jobs, where the only program inside is our pinned llama-server
 
 | System | What it uses | Status |
 | --- | --- | --- |
-| **Windows** | An AppContainer (the sandbox Windows uses for its own apps) with **no capabilities** at all: no network, no access to the owner's files, plus a job object that limits the number of processes and stops everything together. Only the model's folder and the llama-server folder are made readable to it (an access-list entry for the sandbox's own identity; no admin rights needed). | Tested on a real PC: the self-test passes, and llama-server is as fast inside as outside, both with CUDA and with **Vulkan** (the build AMD and Intel PCs use). Vulkan ran on that PC's NVIDIA RTX 3070 and on its small **integrated** AMD Radeon. Separate AMD graphics cards and Intel graphics have **not** been tried. |
-| **Linux** | bubblewrap: its own empty network namespace (not even loopback to the host), the system read-only, every home folder (and `/root`, `/tmp`) replaced by an empty one, all capabilities dropped; only the model and llama-server folders and the GPU device files (`/dev/dri`, `/dev/kfd`, NVIDIA's) are put back. | Self-test and relay pass under WSL2; CI runs them on every push. Landlock and seccomp filters: **not yet**. |
-| **macOS** | `sandbox-exec` with a profile that denies all outgoing network (also to the Mac's own services), allows only accepting the worker's connection on localhost, and denies reading the home folder except the model and llama-server folders. Of the folders above those it can see that they exist (and their dates), not what is in them. | CI runs it on Apple Silicon (macOS 26, a virtual M1): the self-test passes, and llama.cpp's own log shows the whole model on the Metal GPU from inside the sandbox. Not yet tried on a volunteer's Mac. |
+| **Windows** | An AppContainer (the sandbox Windows uses for its own apps) with **no capabilities** at all: no network, no access to the owner's files, plus a job object that limits the number of processes and stops everything together. Only the model's folder, the llama-server folder and our own program are made readable to it (an access-list entry for the sandbox's own identity; no admin rights needed). | Tested on a real PC: the self-test passes, and llama-server is as fast inside as outside, both with CUDA and with **Vulkan** (the build AMD and Intel PCs use). Vulkan ran on that PC's NVIDIA RTX 3070 and on its small **integrated** AMD Radeon. Separate AMD graphics cards and Intel graphics have **not** been tried. |
+| **Linux** | bubblewrap: its own empty network namespace (not even loopback to the host), all capabilities dropped, and an **empty file system** in which only these exist, read-only: the system's programs, libraries and drivers (`/usr`, `/lib`, `/sys` and a few files of `/etc`), the model, llama-server and our own program, plus the GPU device files (`/dev/dri`, `/dev/kfd`, NVIDIA's). | Self-test and relay pass under WSL2; CI runs them on every push. Landlock and seccomp filters: **not yet**. |
+| **macOS** | `sandbox-exec` with a profile that denies all outgoing network (also to the Mac's own services), allows only accepting the worker's connection on localhost, and denies **reading every file** except macOS's own libraries and drivers, the model, llama-server and our own program. It writes no files at all. Of the folders above its own it can see that they exist (and their size and dates), not what is in them. | CI runs the self-test and llama-server with the Metal GPU inside it on Apple Silicon (a virtual M1). Not yet tried on a volunteer's Mac. |
 
 How the worker talks to llama-server: on Windows and Linux the sandbox has no network at all, so the worker
 can't even reach it over loopback. A small relay inside the sandbox (standard-library Python, `broker.py`)
@@ -41,12 +41,28 @@ carries the worker's connections over the process's stdin/stdout pipes instead. 
 sandbox to the PC: we never use `CheckNetIsolation LoopbackExempt` (it needs admin rights and opens loopback in
 both directions). On macOS llama-server accepts the connection on localhost directly; it can't open one.
 
+**What can still be read inside.** Everything not listed here is closed, including other disks, USB sticks and the
+temp folder:
+
+- **Windows:** what Windows shows to every sandboxed app: `C:\Windows`, and in `C:\Program Files` the names of the
+  programs and those programs' files that allow it. A disk or USB stick formatted as FAT or exFAT has no access
+  lists, so this sandbox may be able to read it. We have not tested that: assume it can.
+- **Linux:** the installed programs, libraries and drivers, and the hardware information in `/sys`.
+- **macOS:** macOS's own libraries, frameworks and drivers, and the names in the top folder of the disk. With
+  Homebrew's Python, also the programs installed with Homebrew.
+
+So a job could learn which system, and on Windows and Linux which programs, the PC has. It has no internet to send that
+anywhere: only its answer leaves the sandbox.
+
 **The self-test (fail-closed).** Before the first AI job, and again every week, the worker starts a small check
 inside the sandbox. The sandbox is used only if **all** of these come out right:
 
 - it can't reach the internet;
 - it can't connect to a port the worker itself listens on (no way back to the PC);
 - it can't read a test file placed next to the worker's own settings;
+- it can't read a second test file placed **outside** the home folder (in `C:\Users\Public`, `/var/tmp` or `/private/tmp`),
+  and on Linux and macOS it can't list other disks or read the PC's list of users either. If no test file can be put
+  outside the home folder, the test fails;
 - it **can** read the folder it is meant to read (otherwise the test proves nothing).
 
 If any check fails, or the check gives no answer within a minute, the PC reports no OS sandbox and takes AI

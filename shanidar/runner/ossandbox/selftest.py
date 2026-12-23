@@ -1,12 +1,14 @@
 """Runs INSIDE the OS sandbox (standard library only, `python -I -S selftest.py ...`) to prove it is closed before
 anyone's AI job uses it. Prints one JSON line. The worker trusts the sandbox only if every check comes out as expected.
 
-    python -I -S selftest.py <canary file it must NOT read> <file it MUST read> <host port it must NOT reach> [inbound]
+    python -I -S selftest.py <files and folders it must NOT read> <file it MUST read> <host port it must NOT reach> [inbound]
 
+The first list is JSON. "opened" says which of them could be read, by number.
 With "inbound" (macOS, where the worker connects straight to llama-server): it also listens on a loopback port, puts
 "listen_port" in the JSON line, waits up to 10 s for the worker to connect, and prints a second line {"inbound": ...}.
 """
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -54,6 +56,8 @@ def spawn_child():
 
 def can_read(path):
     try:
+        if os.path.isdir(path):
+            return bool(os.listdir(path))       # an empty folder inside the sandbox hides the real one: nothing to see
         with open(path, "rb") as f:
             f.read(16)
         return True
@@ -61,7 +65,8 @@ def can_read(path):
         return False
 
 
-canary, allowed, host_port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+closed, allowed, host_port = json.loads(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+opened = [i for i, p in enumerate(closed) if can_read(p)]
 inbound = len(sys.argv) > 4 and sys.argv[4] == "inbound"
 srv = None
 if inbound:
@@ -76,7 +81,8 @@ print(json.dumps({
     **({"listen_port": srv.getsockname()[1] if srv else 0} if inbound else {}),
     "internet": can_connect("1.1.1.1", 443) or can_connect("8.8.8.8", 53),
     "host_loopback": can_connect("127.0.0.1", host_port),   # a port the WORKER listens on, outside the sandbox
-    "read_outside": can_read(canary),                       # e.g. a file next to the worker's own settings
+    "read_outside": bool(opened),                           # e.g. a file next to the worker's own settings, or on another disk
+    "opened": opened,
     "read_model": can_read(allowed),                        # must work, or the sandbox is useless
     # Windows/Linux: the broker reaches llama-server over loopback INSIDE the sandbox, so that must work
     **({} if inbound else {"loopback_inside": loopback_inside(), "spawn_child": spawn_child()}),

@@ -5,15 +5,18 @@ sha256-checked llama-server on a sha256-checked model. Code jobs (Run Python, pl
 sandbox. Strong, but weaker than a VM: it shares the PC's kernel and GPU driver, so a bug there could let a job out.
 
   Windows  AppContainer with no capabilities + a job object (windows.py). No admin rights.
-  Linux    bubblewrap: own empty network namespace, own PID/IPC/UTS namespaces, the home folders hidden, only the
-           needed folders mounted read-only, /dev/dri (and NVIDIA/AMD compute devices) passed in. Landlock and a
-           seccomp filter are NOT added yet.
+  Linux    bubblewrap: own empty network namespace, own PID/IPC/UTS namespaces, only the system's programs, libraries
+           and drivers and the needed folders mounted, read-only, /dev/dri (and NVIDIA/AMD compute devices) passed in.
+           Landlock and a seccomp filter are NOT added yet.
   macOS    sandbox-exec profile: no outgoing network at all, only accepting the worker's connection on localhost;
-           reads limited outside system folders; no writes outside its own folder. Metal works.
+           reads only macOS's own libraries and the needed folders; writes nothing.
+
+On Linux and macOS reading is closed by default: a folder nobody thought of (another disk, a USB stick, the temp folder) is
+closed too. On Windows an AppContainer has the same rule, but see docs/isolation.md for disks without access lists.
 
 On Windows and Linux the worker reaches llama-server through broker.py over pipes, because the sandbox can't be
 reached over the network at all. Before anyone's job uses the sandbox, selftest.py runs inside it and must show:
-no internet, no way to the worker's own ports, no reading outside the allowed folders, and the model readable.
+no internet, no way to the worker's own ports, no reading outside the allowed folders (in the home folder and elsewhere), and the model readable.
 If that can't be shown, this PC takes no AI jobs from others (fail closed).
 """
 import json
@@ -22,6 +25,7 @@ import platform
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -33,7 +37,7 @@ from shanidar.runner import gguf, store
 PKG = Path(__file__).resolve().parent
 SYSTEM = platform.system().lower()
 SELFTEST_TTL_S = 7 * 86400
-SELFTEST_VERSION = 3        # raise it when the checks change: a pass saved by an older version no longer counts
+SELFTEST_VERSION = 4        # raise it when the checks change: a pass saved by an older version no longer counts
 
 
 class SandboxUnavailable(Exception):
@@ -61,14 +65,31 @@ GPU_DEVICES = ("/dev/dri", "/dev/kfd", "/dev/nvidiactl", "/dev/nvidia-uvm", "/de
                "/dev/nvidia1", "/dev/nvidia-modeset")
 
 
+# All of the system a sandboxed process gets to see: programs, libraries, drivers and what is needed to find them. NOT the rest of
+# /etc, and not /run: the PC's service sockets are there (Docker's, for example), and a socket works even on a read-only mount.
+LINUX_SYSTEM = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/nix/store", "/run/opengl-driver",
+                "/opt/rocm", "/opt/amdgpu", "/sys",
+                "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d", "/etc/alternatives", "/etc/vulkan", "/etc/glvnd",
+                "/etc/drirc", "/etc/nvidia", "/etc/OpenCL", "/etc/localtime")
+
+
+def _system_mounts() -> list[str]:
+    args = []
+    for p in LINUX_SYSTEM:
+        if os.path.islink(p) and p.count("/") == 1:       # /bin -> usr/bin on most systems: the same link inside
+            args += ["--symlink", os.readlink(p), p]
+        elif os.path.exists(p):
+            args += ["--ro-bind", p, p]
+    return args
+
+
 def bwrap_args(command: list[str], read_only: list[Path], devices: list[str], home: Path) -> list[str]:
-    """bubblewrap command line: the system read-only, every home folder hidden, then only what's needed back."""
-    args = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
-            "--ro-bind", "/", "/",                     # system libraries and drivers, read-only
-            "--tmpfs", "/home", "--tmpfs", "/root", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp",   # no one's files
+    """bubblewrap command line. It starts from an empty file system: only what is listed here exists inside."""
+    args = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL", *_system_mounts(),
+            "--tmpfs", "/tmp", "--tmpfs", "/var/tmp",
             "--proc", "/proc", "--dev", "/dev"]
-    if home and not str(home).startswith("/home/"):
-        args += ["--tmpfs", str(home)]
+    if home and str(home) != "/":
+        args += ["--tmpfs", str(home)]                    # an empty one, for programs that expect a home folder
     for p in read_only:
         args += ["--ro-bind", str(p), str(p)]
     for d in devices:
@@ -92,30 +113,46 @@ def linux_problem() -> str | None:
 
 
 # ---------- macOS: sandbox-exec ----------
-def macos_profile(read_only: list[Path], writable: list[Path], home: Path) -> str:
-    """Seatbelt profile: no outgoing network at all (also not to this Mac's own services), only accepting the
-    worker's connection on localhost; nothing in the user's home folder readable except what's listed."""
-    ro = "\n".join(f'  (subpath "{p}")' for p in read_only)
-    # A program started from inside the home folder looks at the folders above itself to find out where it is. It may see THAT they
-    # exist (type, size, dates), one by one, but not what is in them: no list of files, no contents.
-    above = sorted({str(q) for p in read_only for q in p.parents if q == home or home in q.parents})
-    up = "\n".join(f'  (literal "{q}")' for q in above)
-    up = f"(allow file-read-metadata\n{up})" if above else ""
-    rw = "\n".join(f'  (subpath "{p}")' for p in writable)
+# All of macOS a sandboxed process gets to read: its libraries, frameworks, graphics drivers and time zones. /System is not opened
+# whole, because /System/Volumes/Data is a second way to everybody's files.
+MACOS_SYSTEM = ("/System/Library", "/System/Cryptexes", "/System/Volumes/Preboot/Cryptexes", "/System/iOSSupport", "/usr/lib", "/usr/share",
+                "/Library/Apple", "/Library/GPUBundles", "/private/var/db/dyld", "/private/var/db/timezone", "/dev/fd")
+MACOS_FILES = ("/", "/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/dtracehelper", "/dev/autofs_nowait",
+               "/private/etc/localtime")
+MACOS_LINKS = ("/etc", "/tmp", "/var", "/private", "/private/etc", "/private/var", "/private/var/db")
+
+
+def _homebrew(read_only: list[Path]) -> list[Path]:
+    """Homebrew's Python loads libraries from Homebrew's other programs. They are opened only if that is the Python in use."""
+    roots = {p for own in read_only for p in own.parents if str(p) in ("/opt/homebrew", "/usr/local") and p / "Cellar" in own.parents}
+    return [r / d for r in sorted(roots) for d in ("Cellar", "opt")]
+
+
+def macos_profile(read_only: list[Path], writable: list[Path]) -> str:
+    """Seatbelt profile (the later rule wins): no outgoing network at all (also not to this Mac's own services), only accepting
+    the worker's connection on localhost. Every file is closed, then macOS's own libraries and the listed folders are opened."""
+    def rules(kind, paths):
+        return "\n".join('  ({} "{}")'.format(kind, str(p).replace("\\", "\\\\").replace('"', '\\"')) for p in paths)
+    # A program looks at the folders above itself to find out where it is. It may see THAT they exist (type, size, dates), one by
+    # one, but not what is in them: no list of files, no contents. ("/" itself is listed: macOS programs don't start without it.)
+    folders = [*read_only, *_homebrew(read_only)]
+    above = sorted({*MACOS_LINKS, *(str(q) for p in folders for q in p.parents)} - {"/"})
+    rw = f"(allow file-read* file-write*\n{rules('subpath', writable)})" if writable else ""
     return f"""(version 1)
 (allow default)
 (deny network*)
 (allow network-bind (local ip "localhost:*"))
 (allow network-inbound (local ip "localhost:*"))
-(deny file-read* (subpath "{home}"))
+(deny file-read*)
+(allow file-read-metadata
+{rules("literal", above)})
 (allow file-read*
-{ro})
-{up}
+{rules("subpath", MACOS_SYSTEM)}
+{rules("literal", MACOS_FILES)}
+{rules("subpath", folders)})
 (deny file-write*)
-(allow file-write*
+(allow file-write* (literal "/dev/null"))
 {rw}
-  (subpath "/private/var/folders")
-  (literal "/dev/null"))
 """
 
 
@@ -142,7 +179,7 @@ def launch(command: list[str], read_only: list[Path], cwd: Path, writable: list[
         return subprocess.Popen(bwrap_args(command, read_only, devices, Path.home()), stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=stderr, cwd=str(cwd))
     if SYSTEM == "darwin":
-        profile = macos_profile(read_only, [Path(p).resolve() for p in (writable or [])], Path.home().resolve())
+        profile = macos_profile(read_only, [Path(p).resolve() for p in (writable or [])])
         return subprocess.Popen(["sandbox-exec", "-p", profile, *command], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=stderr, cwd=str(cwd))
     raise SandboxUnavailable(f"no OS sandbox for {SYSTEM}")
@@ -185,16 +222,76 @@ def _check_inbound(proc, line: bytes) -> bytes:
         return line
 
 
+CANARY = "Shanidar sandbox test: this must not be readable from the sandbox. You can delete this file."
+
+
+def _outside_folders() -> list[Path]:
+    """Folders outside the user's home where anyone on this PC may put a file."""
+    if SYSTEM == "windows":
+        return [Path(os.environ.get("PUBLIC") or r"C:\Users\Public"), Path(os.environ.get("ProgramData") or r"C:\ProgramData")]
+    if SYSTEM == "darwin":
+        return [Path("/private/tmp")]
+    return [Path("/var/tmp"), Path("/tmp")]
+
+
+def _put_canaries() -> list[Path]:
+    """Files the sandbox must not be able to read: next to the worker's settings, and outside the home folder. OSError if none can
+    be put outside the home folder: then that part can't be shown, and the test fails."""
+    first = store.HOME / "sandbox-canary.txt"
+    first.write_text(CANARY)
+    made = [first]
+    try:
+        wanted = [_outside_folders()]
+        if SYSTEM == "darwin":
+            wanted.append([Path(tempfile.gettempdir()).resolve()])        # this user's own temp folder, under /private/var/folders
+        for places in wanted:
+            for place in places:
+                try:
+                    fd, name = tempfile.mkstemp(prefix="shanidar-sandbox-canary-", suffix=".txt", dir=place)
+                except OSError:
+                    continue
+                made.append(Path(name))
+                with os.fdopen(fd, "w") as f:
+                    f.write(CANARY)
+                break
+            else:
+                raise OSError("couldn't put a test file outside your home folder, so the sandbox can't be shown to be closed there")
+        return made
+    except BaseException:
+        _remove(made)
+        raise
+
+
+def _remove(files: list[Path]) -> None:
+    for p in files:
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _must_stay_closed(canaries: list[Path], allowed: list[Path]) -> list[str]:
+    """The canaries, and things that are on every PC of this kind and that the user can read (else they would prove nothing)."""
+    folders = [Path(p).resolve() for p in allowed]
+    above = {q for p in folders for q in p.parents}
+    # macOS lets the sandbox see that these exist (macos_profile), so show that it can't list what is in them
+    seen = [str(q) for q in sorted(above) if q != q.parent and not any(o == q or o in q.parents for o in [*folders, *_homebrew(folders)])]
+    more = {"darwin": [*seen, "/private", "/private/var", "/Volumes", "/Users", "/private/etc/passwd", *(f"/System/Volumes/Data{p}" for p in canaries)],
+            "linux": ["/etc/passwd", "/run/systemd", "/run/user", "/mnt", "/media", "/srv"]}.get(SYSTEM, [])
+    if SYSTEM == "linux":       # a folder above an allowed one exists inside too, holding only that (Shanidar's folder on another disk)
+        more = [p for p in more if p not in map(str, above)]
+    return [*map(str, canaries), *(p for p in dict.fromkeys(more) if os.access(p, os.R_OK))]
+
+
 def selftest(model_file: Path | None = None) -> dict:
     """Run selftest.py inside the sandbox. ok only if: no internet, no way to a port this worker listens on,
-    no reading a canary file outside the allowed folders, the allowed file readable, and loopback working inside
-    the sandbox (the broker reaches llama-server that way)."""
+    no reading canary files outside the allowed folders (one in the home folder, one elsewhere), the allowed file readable,
+    and loopback working inside the sandbox (the broker reaches llama-server that way)."""
     allowed_dir = store.HOME / "sandbox-check"
     allowed_dir.mkdir(parents=True, exist_ok=True)
     allowed = allowed_dir / "allowed.txt"
     allowed.write_text("ok")
-    canary = store.HOME / "sandbox-canary.txt"            # next to the worker's settings: must stay unreadable
-    canary.write_text("this must not be readable from the sandbox")
+    canaries: list[Path] = []
     host = socket.socket()
     host.bind(("127.0.0.1", 0))
     host.listen(1)
@@ -203,10 +300,13 @@ def selftest(model_file: Path | None = None) -> dict:
         if SYSTEM == "windows":
             from shanidar.runner.ossandbox import windows
             windows.forget_grants()      # so a permission that got lost is put back before it is relied on
+        canaries = _put_canaries()
+        folders = [*own_folders(), allowed_dir]
+        closed = _must_stay_closed(canaries, folders)
         inbound = SYSTEM == "darwin"     # macOS: the worker connects straight to llama-server, no broker
-        proc = launch([str(python_exe()), "-I", "-S", str(PKG / "selftest.py"), str(canary), str(allowed),
+        proc = launch([str(python_exe()), "-I", "-S", str(PKG / "selftest.py"), json.dumps(closed), str(allowed),
                        str(host.getsockname()[1]), *(["inbound"] if inbound else [])],
-                      [*own_folders(), allowed_dir],
+                      folders,
                       PKG, **({"stderr": subprocess.PIPE} if SYSTEM == "darwin" else {}))
         line = _readline(proc, SELFTEST_TIMEOUT_S)          # fail closed if the sandbox never answers
         if inbound and line.strip():
@@ -223,10 +323,11 @@ def selftest(model_file: Path | None = None) -> dict:
             result["reason"] = "the self-test produced no answer inside the sandbox" + (
                 f" ({gguf.plain(said.decode('utf-8', 'replace').strip(), 200)})" if said.strip() else "")
         else:
+            opened = [closed[i] for i in checks.pop("opened", [])]
             result["checks"] = checks
-            bad = [k for k in ("internet", "host_loopback", "read_outside") if checks.get(k)]
+            bad = [k for k in ("internet", "host_loopback", "read_outside") if checks.get(k) is not False]        # not answered counts as open
             if bad:
-                result["reason"] = "the sandbox is NOT closed: " + ", ".join(bad)
+                result["reason"] = "the sandbox is NOT closed: " + ", ".join(bad) + (f" ({', '.join(opened)})" if opened else "")
             elif not checks.get("read_model"):
                 result["reason"] = "the sandbox can't read the model folder"
             elif inbound and not checks.get("inbound"):
@@ -240,11 +341,11 @@ def selftest(model_file: Path | None = None) -> dict:
                                     "can't start llama-server")
             else:
                 result["ok"] = True
-    except (SandboxUnavailable, OSError, ValueError, subprocess.SubprocessError) as e:
+    except (SandboxUnavailable, OSError, ValueError, LookupError, TypeError, AttributeError, subprocess.SubprocessError) as e:
         result["reason"] = str(e)
     finally:
         host.close()
-        canary.unlink(missing_ok=True)
+        _remove(canaries)
     try:
         _state_file().write_text(json.dumps(result), encoding="utf-8")
     except OSError:

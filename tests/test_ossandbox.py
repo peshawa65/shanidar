@@ -125,24 +125,39 @@ def test_strip_host_port():
 
 
 # ---------- Linux: bubblewrap command line ----------
-def test_bwrap_hides_every_home_and_binds_only_what_is_listed():
+def _binds(a: list[str]) -> list[str]:
+    return [a[i + 1] for i, x in enumerate(a) if x in ("--ro-bind", "--dev-bind", "--bind")]
+
+
+def test_bwrap_starts_empty_and_binds_only_what_is_listed(monkeypatch):
+    monkeypatch.setattr(ossandbox.os.path, "islink", lambda p: p == "/bin")
+    monkeypatch.setattr(ossandbox.os, "readlink", lambda p: "usr/bin")
+    monkeypatch.setattr(ossandbox.os.path, "exists", lambda p: p in ("/usr", "/sys", "/etc/ld.so.cache"))
     a = ossandbox.bwrap_args(["llama-server", "-m", "x"], [P("/home/v/.shanidar/models/gemma")],
                              ["/dev/dri", "/dev/kfd"], P("/home/v"))
-    assert a[:7] == ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--ro-bind"]
     joined = " ".join(a)
-    for hidden in ("/home", "/root", "/tmp", "/var/tmp"):
-        assert f"--tmpfs {hidden} " in joined
-    assert "--share-net" not in a                                    # no network namespace shared, ever
-    assert "--ro-bind /home/v/.shanidar/models/gemma /home/v/.shanidar/models/gemma" in joined
-    assert "--dev-bind /dev/dri /dev/dri" in joined and "--dev-bind /dev/kfd /dev/kfd" in joined
-    # the tmpfs over /home comes BEFORE the model bind, or the bind would be hidden again
-    assert a.index("/home") < a.index("/home/v/.shanidar/models/gemma")
+    assert a[:6] == ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL"]
+    assert "--share-net" not in a and "--bind" not in a              # no network namespace shared, nothing writable
+    assert _binds(a) == ["/usr", "/sys", "/etc/ld.so.cache", "/home/v/.shanidar/models/gemma", "/dev/dri", "/dev/kfd"]
+    assert "--symlink usr/bin /bin" in joined
+    assert "--tmpfs /tmp " in joined and "--tmpfs /home/v " in joined
+    # the tmpfs over the home folder comes BEFORE the model bind, or the bind would be hidden again
+    assert a.index("/home/v") < a.index("/home/v/.shanidar/models/gemma")
     assert a[a.index("--"):] == ["--", "llama-server", "-m", "x"]
 
 
-def test_bwrap_hides_a_home_outside_slash_home():
-    a = ossandbox.bwrap_args(["x"], [], [], P("/srv/volunteer"))
-    assert "--tmpfs /srv/volunteer" in " ".join(a)
+def test_the_linux_system_list_opens_no_one_elses_folder():
+    """Another disk, the PC's service sockets (Docker's works even on a read-only mount), its users and settings: never listed."""
+    for p in ossandbox.LINUX_SYSTEM:
+        assert p not in ("/", "/etc", "/run", "/var", "/opt", "/home", "/root", "/mnt", "/media", "/srv", "/tmp")
+        assert not p.startswith(("/var", "/home", "/root", "/mnt", "/media", "/srv", "/tmp"))
+    assert [p for p in ossandbox.LINUX_SYSTEM if p.startswith("/run")] == ["/run/opengl-driver"]
+
+
+def test_bwrap_never_empties_the_whole_system_for_a_user_without_a_home():
+    assert "--tmpfs /srv/volunteer" in " ".join(ossandbox.bwrap_args(["x"], [], [], P("/srv/volunteer")))
+    a = ossandbox.bwrap_args(["x"], [], [], P("/"))
+    assert "/" not in a
 
 
 def test_linux_problem_explains_missing_bwrap(monkeypatch):
@@ -167,29 +182,63 @@ def test_linux_problem_explains_apparmor_without_asking_to_weaken_it(monkeypatch
 
 
 # ---------- macOS: sandbox-exec profile ----------
-def test_macos_profile_denies_network_and_the_home_folder():
-    p = ossandbox.macos_profile([P("/Users/v/.shanidar/models/gemma"), P("/opt/shanidar/bin")],
-                                [], P("/Users/v"))
+def _mac_rules(profile: str) -> list[tuple[str, str, str]]:
+    """(allow or deny, operation, filter) in order; the last one that matches decides."""
+    import re
+    out = []
+    for verb, body in re.findall(r"^\((allow|deny) (.*?)\)$(?=\n\(|\s*\Z)", profile, re.M | re.S):
+        ops = re.match(r"[\w\-* ]+", body)[0].split()
+        paths = re.findall(r'\((literal|subpath) "([^"]*)"\)', body + ")")
+        out += [(verb, op, f"{k} {v}") for op in ops for k, v in (paths or [("all", "")])]
+    return out
+
+
+def _mac_can(profile: str, op: str, path: str) -> bool:
+    ok = True
+    for verb, rule_op, flt in _mac_rules(profile):
+        kind, _, where = flt.partition(" ")
+        hit = kind == "all" or path == where or (kind == "subpath" and path.startswith(where + "/"))
+        if hit and (rule_op in (op, "default") or (rule_op == "file-read*" and op.startswith("file-read"))):
+            ok = verb == "allow"
+    return ok
+
+
+def test_macos_profile_closes_every_file_except_the_listed_ones():
+    model, app = "/Users/v/.shanidar/models/gemma", "/Users/v/Downloads/shanidar"
+    p = ossandbox.macos_profile([P(model), P(app)], [])
     lines = [ln.strip() for ln in p.splitlines()]
-    assert "(deny network*)" in lines
+    assert "(deny network*)" in lines and "(deny file-read*)" in lines and "(deny file-write*)" in lines
     assert '(allow network-bind (local ip "localhost:*"))' in lines
     assert '(allow network-inbound (local ip "localhost:*"))' in lines
     assert not any("network-outbound" in ln and "allow" in ln for ln in lines)   # nothing may connect out
-    assert '(deny file-read* (subpath "/Users/v"))' in lines
-    assert '(subpath "/Users/v/.shanidar/models/gemma")' in lines
-    assert "(deny file-write*)" in lines
-    # Seatbelt: the later rule wins, so the home deny must come before the allow-list
-    assert p.index('(deny file-read* (subpath "/Users/v"))') < p.index('(allow file-read*')
+    for path in (f"{model}/m.gguf", f"{app}/_internal/x.dylib", "/usr/lib/dyld", "/dev/null",
+                 "/System/Library/Frameworks/Metal.framework/Metal"):
+        assert _mac_can(p, "file-read-data", path), path
+    for path in ("/Users/v", "/Users/v/Documents/a.txt", "/Users/v/Downloads", "/Users/v/Downloads/tax.pdf", "/Users", "/Users/other/a",
+                 "/private/tmp/a", "/private/tmp", "/private/var/folders/x/T/a", "/Volumes", "/Volumes/USB/a", "/private/etc/passwd",
+                 f"/System/Volumes/Data{model}/m.gguf", "/System/Volumes/Data/Users/v/a", "/Library/Preferences/a", "/opt/homebrew/etc/a",
+                 "/Applications/Other.app/a", "/dev/ttys001", "/dev/disk0"):
+        assert not _mac_can(p, "file-read-data", path), path
+    # it can see that the folders above its own exist, never what is in them
+    assert _mac_can(p, "file-read-metadata", "/Users/v/Downloads") and _mac_can(p, "file-read-metadata", "/tmp")
+    assert not _mac_can(p, "file-read-metadata", "/Users/v/Downloads/tax.pdf")
+    for path in (f"{model}/m.gguf", "/private/tmp/a", "/private/var/folders/x/C/a", "/Users/v/a"):
+        assert not _mac_can(p, "file-write*", path), path
 
 
-def test_macos_profile_lets_a_program_in_the_home_folder_find_itself_and_no_more():
-    home, app = P("/Users/v"), P("/Users/v/Downloads/shanidar")
-    p = ossandbox.macos_profile([app, P("/Applications/Shanidar.app")], [], home)
-    rule = p[p.index("(allow file-read-metadata"):p.index("(deny file-write*)")]
-    assert [ln.strip(" )") + ")" for ln in rule.strip().splitlines()[1:]] == ['(literal "/Users/v")', '(literal "/Users/v/Downloads")']
-    assert "subpath" not in rule and "file-read-data" not in p                    # the folders themselves, never what is in them
-    assert p.index('(deny file-read* (subpath "/Users/v"))') < p.index("(allow file-read-metadata")        # the later rule wins
-    assert "file-read-metadata" not in ossandbox.macos_profile([P("/Applications/Shanidar.app")], [], home)
+def test_macos_profile_writable_folder_and_odd_names():
+    p = ossandbox.macos_profile([], [P("/Users/v/out")])
+    assert _mac_can(p, "file-write*", "/Users/v/out/a") and _mac_can(p, "file-read-data", "/Users/v/out/a")
+    assert not _mac_can(p, "file-write*", "/Users/v/a")
+    assert '(subpath "/Volumes/a\\" b")' in ossandbox.macos_profile([P('/Volumes/a" b')], [])     # a name can't end the rule
+
+
+def test_macos_profile_opens_homebrew_only_for_homebrews_python():
+    brew = P("/opt/homebrew/Cellar/python@3.12/3.12.9/Frameworks/Python.framework/Versions/3.12")
+    p = ossandbox.macos_profile([brew], [])
+    assert _mac_can(p, "file-read-data", "/opt/homebrew/opt/gettext/lib/libintl.8.dylib")
+    assert not _mac_can(p, "file-read-data", "/opt/homebrew/etc/a") and not _mac_can(p, "file-read-data", "/opt/homebrew/var/db")
+    assert not _mac_can(ossandbox.macos_profile([P("/opt/homebrew/share/x")], []), "file-read-data", "/opt/homebrew/opt/a")
 
 
 # ---------- Windows: permissions once per folder ----------
@@ -249,16 +298,23 @@ def _selftest_with(monkeypatch, proc=None, exc=None):
 
     def fake_launch(command, read_only, cwd, writable=None, stderr=None):
         seen["command"], seen["read_only"] = command, read_only
-        seen["canary_exists"] = Path(command[-3]).exists()
+        seen["closed"] = json.loads(next(a for a in command if a.startswith("[")))
+        seen["canaries"] = [p for p in seen["closed"] if "canary" in p and "/System/Volumes" not in p]
+        seen["canary_exists"] = all(Path(p).read_text() == ossandbox.CANARY for p in seen["canaries"])
         if exc:
             raise exc
         return proc
     monkeypatch.setattr(ossandbox, "launch", fake_launch)
+    elsewhere = store.HOME.parent / "elsewhere"
+    elsewhere.mkdir(exist_ok=True)
+    monkeypatch.setattr(ossandbox, "_outside_folders", lambda: [store.HOME / "no such folder", elsewhere])
+    monkeypatch.setattr(ossandbox.tempfile, "gettempdir", lambda: str(elsewhere))
     return ossandbox.selftest(), seen
 
 
 @pytest.mark.parametrize("checks,ok,reason", [
     ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": True, "loopback_inside": True, "spawn_child": True}, True, None),
+    ({"internet": False, "host_loopback": False, "read_model": True, "loopback_inside": True, "spawn_child": True}, False, "read_outside"),
     ({"internet": True, "host_loopback": False, "read_outside": False, "read_model": True, "loopback_inside": True, "spawn_child": True}, False, "internet"),
     ({"internet": False, "host_loopback": True, "read_outside": False, "read_model": True, "loopback_inside": True, "spawn_child": True}, False, "host_loopback"),
     ({"internet": False, "host_loopback": False, "read_outside": True, "read_model": True, "loopback_inside": True, "spawn_child": True}, False, "read_outside"),
@@ -273,8 +329,9 @@ def test_selftest_trusts_the_sandbox_only_if_every_check_passes(monkeypatch, che
     assert res["ok"] is ok and res["checks"] == checks
     if reason:
         assert reason in res["reason"]
-    assert seen["canary_exists"]                                     # the canary was there during the test
-    assert not (store.HOME / "sandbox-canary.txt").exists()          # and removed afterwards
+    assert seen["canary_exists"] and len(seen["canaries"]) == 2      # both canaries were there during the test
+    assert [Path(p).parent for p in seen["canaries"]] == [store.HOME, store.HOME.parent / "elsewhere"]
+    assert not any(Path(p).exists() for p in seen["canaries"])       # and removed afterwards
     assert json.loads((store.HOME / "ai-sandbox.json").read_text())["ok"] is ok
 
 
@@ -297,6 +354,60 @@ def test_selftest_on_macos_says_what_went_wrong(monkeypatch):
     proc.stderr = io.BytesIO(b"[PYI-1:ERROR] could not find myself\x1b[2J\nmore\n")
     res, _ = _selftest_with(monkeypatch, proc)
     assert not res["ok"] and res["reason"] == "the self-test produced no answer inside the sandbox ([PYI-1:ERROR] could not find myself [2J)"
+
+
+def test_selftest_says_which_file_was_open(monkeypatch):
+    monkeypatch.setattr(ossandbox, "SYSTEM", "linux")
+    good = {"internet": False, "host_loopback": False, "read_model": True, "loopback_inside": True, "spawn_child": True}
+    res, seen = _selftest_with(monkeypatch, FakeProc(json.dumps({**good, "read_outside": True, "opened": [1]}).encode() + b"\n"))
+    assert not res["ok"] and seen["canaries"][1] in res["reason"] and seen["canaries"][0] not in res["reason"]
+    assert "opened" not in res["checks"]
+    for nonsense in ({"opened": [99]}, {"opened": 3}, {"opened": ["x"]}):
+        assert not _selftest_with(monkeypatch, FakeProc(json.dumps({**good, "read_outside": False, **nonsense}).encode() + b"\n"))[0]["ok"]
+    assert not _selftest_with(monkeypatch, FakeProc(b"[]\n"))[0]["ok"]
+
+
+def test_selftest_fails_if_it_can_put_no_file_outside_the_home_folder(monkeypatch):
+    monkeypatch.setattr(ossandbox, "launch", lambda *a, **kw: pytest.fail("must not be started"))
+    monkeypatch.setattr(ossandbox, "_outside_folders", lambda: [store.HOME / "no such folder"])
+    res = ossandbox.selftest()
+    assert not res["ok"] and "outside your home folder" in res["reason"]
+    assert not (store.HOME / "sandbox-canary.txt").exists()
+
+
+def test_a_folder_above_our_own_is_not_expected_to_be_empty(monkeypatch):
+    monkeypatch.setattr(ossandbox, "SYSTEM", "linux")
+    monkeypatch.setattr(ossandbox.os, "access", lambda p, mode: True)
+    monkeypatch.setattr(ossandbox, "Path", lambda p: types.SimpleNamespace(resolve=lambda: P(p)))
+    closed = ossandbox._must_stay_closed([], ["/mnt/disk/.shanidar/sandbox-check"])
+    assert "/mnt" not in closed and {"/media", "/etc/passwd", "/run/systemd"} <= set(closed)
+
+
+def test_macos_must_not_list_the_folders_above_our_own(monkeypatch):
+    """The profile lets the sandbox see that those folders exist, so the self-test shows that it can't list them."""
+    monkeypatch.setattr(ossandbox, "SYSTEM", "darwin")
+    monkeypatch.setattr(ossandbox.os, "access", lambda p, mode: True)
+    monkeypatch.setattr(ossandbox, "Path", lambda p: types.SimpleNamespace(resolve=lambda: P(p)))
+    canary, py = "/private/tmp/canary.txt", "/Users/v/.local/python"
+    folders = [py, f"{py}/lib/site-packages/shanidar", "/Users/v/.shanidar/sandbox-check", "/opt/homebrew/Cellar/python@3.12/3.12.9/x"]
+    closed = ossandbox._must_stay_closed([canary], folders)
+    assert closed[0] == canary and f"/System/Volumes/Data{canary}" in closed and len(closed) == len(set(closed))
+    assert {"/Users", "/Users/v", "/Users/v/.local", "/Users/v/.shanidar", "/Volumes", "/private/etc/passwd", "/opt/homebrew"} <= set(closed)
+    assert "/" not in closed and not any(p.startswith((py + "/", "/opt/homebrew/Cellar")) or p == py for p in closed)
+    p = ossandbox.macos_profile([P(f) for f in folders], [])
+    assert not [c for c in closed if _mac_can(p, "file-read-data", c)]          # the profile and the check agree
+
+
+def test_the_check_itself_sees_files_and_full_folders(tmp_path):
+    """selftest.py without a sandbox: everything is open, and it must say so for a file and for a folder, not for an empty one."""
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "full").mkdir()
+    (tmp_path / "full" / "a.txt").write_text("x")
+    closed = [str(tmp_path / n) for n in ("full/a.txt", "full", "empty", "missing")]
+    out = subprocess.run([sys.executable, "-I", "-S", str(ossandbox.PKG / "selftest.py"), json.dumps(closed), closed[0], "1"],
+                         capture_output=True, text=True, timeout=60)
+    res = json.loads(out.stdout)
+    assert res["opened"] == [0, 1] and res["read_outside"] is True and res["read_model"] is True
 
 
 def test_selftest_fails_closed(monkeypatch):
@@ -468,7 +579,7 @@ def test_readiness_with_the_os_sandbox():
 @pytest.fixture()
 def real_home(monkeypatch):
     """Like a real worker: Shanidar's folder (and so the canary) inside the user's home, which the sandbox hides.
-    (pytest's temp folder is outside the home on macOS, where only the home is hidden.)"""
+    (The other canary goes where the self-test puts it: outside the home folder.)"""
     import shutil
     import uuid
     home = Path.home() / f".shanidar-sandbox-test-{uuid.uuid4().hex[:8]}"
@@ -485,7 +596,7 @@ def real_home(monkeypatch):
 @pytest.mark.skipif(not LIVE, reason="set SHANIDAR_LIVE_SANDBOX=1 to run the real OS sandbox self-test")
 def test_live_selftest_proves_the_sandbox_closed(real_home):
     res = ossandbox.selftest()
-    assert res["ok"], res
+    assert res["ok"], (res, _mac_refused() if ossandbox.SYSTEM == "darwin" else "")
     inside = {"inbound": True} if ossandbox.SYSTEM == "darwin" else {"loopback_inside": True, "spawn_child": True}
     assert res["checks"] == {"internet": False, "host_loopback": False, "read_outside": False, "read_model": True,
                              **inside}
@@ -566,21 +677,35 @@ def test_live_llama_server_in_the_macos_sandbox(real_home, monkeypatch):
     e = os_engine.OsSandboxEngine(idle_s=0)
     e.device_lines = collections.deque(maxlen=2000)       # level 4 is chatty: keep the early device lines too
     try:
-        url = e.ensure("smollm2:135m")
+        t0 = time.time()
+        try:
+            url = e.ensure("smollm2:135m")
+        except eng.EngineError as err:
+            raise AssertionError(f"{err}\n{list(e.device_lines)}\n{_mac_refused()}") from None
+        load_s = round(time.time() - t0, 1)
         out = chat.stream_chat(url, "smollm2:135m", {"messages": [{"role": "user", "content": "Name one colour."}],
                                                       "options": {"num_predict": 16, "temperature": 0}}, lambda s: None)
         st = e.status()
         lines = list(e.device_lines)
         offload = [ln for ln in lines if "using device" in ln.lower() or "layers to gpu" in ln.lower()]
-        report = {"backend": st.get("backend"), "note": st.get("note"), "tokens_per_s": out.get("tokens_per_s"),
+        report = {"backend": st.get("backend"), "note": st.get("note"), "load_s": load_s, "tokens_per_s": out.get("tokens_per_s"),
                   "offload": offload, "metal_lines": lines[:15], "errors": list(e.errors),
                   "answer": out["message"]["content"].strip()[:60]}
         print("\nMACOS-SANDBOX-REPORT " + json.dumps(report))
         assert report["answer"], report
-        if report["backend"] == "metal":
-            assert _on_gpu(lines), report
+        # closing more files must not quietly cost people their graphics card
+        if report["backend"] != "metal" or not _on_gpu(lines):
+            pytest.fail(f"not on the Metal GPU: {report}\n{_mac_refused()}")
     finally:
         e.stop()
+
+
+def _mac_refused() -> str:
+    """What sandbox-exec refused in the last minutes, from macOS's own log: says which rule is missing."""
+    r = subprocess.run(["/usr/bin/log", "show", "--last", "3m", "--style", "compact", "--predicate",
+                        'eventMessage CONTAINS "deny(1)" AND (eventMessage CONTAINS "llama" OR eventMessage CONTAINS "python")'],
+                       capture_output=True, text=True, timeout=120)
+    return "refused by the sandbox:\n" + "\n".join(sorted({ln.split("Sandbox: ")[-1] for ln in r.stdout.splitlines()})[:60])
 
 
 def _on_gpu(lines: list[str]) -> bool:
@@ -783,6 +908,7 @@ def test_the_selftest_and_the_engine_get_the_same_folders(monkeypatch, tmp_path,
         seen.append([Path(p) for p in read_only])
         raise ossandbox.SandboxUnavailable("only looking")
     monkeypatch.setattr(ossandbox, "launch", fake_launch)
+    monkeypatch.setattr(ossandbox, "_outside_folders", lambda: [tmp_path])
     ossandbox.selftest()
     exe = tmp_path / "llama-server"
     with pytest.raises(ossandbox.SandboxUnavailable):
