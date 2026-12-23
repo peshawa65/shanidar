@@ -98,9 +98,9 @@ function draw(s) {
   if (!local) {
     const p = s.pc || {}, live = p.on || p.starting, use = live ? p.use : 'off', sharing = use === 'share';
     $('#sdot').className = 'dot' + (p.on && !p.paused && !(sharing && p.approved === false) ? ' on' : live ? ' wait' : '');
-    text('#sstate', p.starting ? 'Starting…' : !p.on ? 'Not used' : p.paused ? 'Paused' : sharing && p.approved === false ? 'Waiting for approval' : sharing ? 'Shared' : 'Only for you');
+    text('#sstate', p.starting ? 'Starting…' : !p.on ? 'Not used' : p.paused ? 'Paused' : sharing && p.approved === false ? (p.said_no ? 'The host said no' : 'Waiting for approval') : sharing ? 'Shared' : 'Only for you');
     const sandbox = p.sandbox && p.sandbox !== 'none';
-    text('#swhy', !p.on || p.paused ? '' : !have ? 'It has no model yet, so it can’t answer. Download one below.' : !sharing ? '' : p.approved === false ? 'It works only for you until the person who runs the group approves it.' : p.busy ? 'Answering a question now.' : p.in_use ? 'Waiting: you’re using this PC.' : p.sandbox && !sandbox ? 'The sandbox check didn’t pass on this PC, so it takes no questions from others.' : 'Ready for questions.');
+    text('#swhy', !p.on || p.paused ? '' : !have ? 'It has no model yet, so it can’t answer. Download one below.' : !sharing ? '' : p.approved === false ? p.said_no ? 'It works only for you. Only the person who runs the group can change that.' : 'It works only for you until the person who runs the group approves it.' : p.busy ? 'Answering a question now.' : p.in_use ? 'Waiting: you’re using this PC.' : p.sandbox && !sandbox ? 'The sandbox check didn’t pass on this PC, so it takes no questions from others.' : 'Ready for questions.');
     if (!choosing) for (const r of document.querySelectorAll('[name=use]')) r.checked = r.value === use;
     show('#soff', choosing); show('#scode', !s.joined); show('#son', p.on && sharing); text('#pause', p.paused ? 'Resume' : 'Pause');
     say('#serr', p.error || shareErr);

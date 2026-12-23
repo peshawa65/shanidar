@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -132,11 +133,17 @@ def test_a_pc_in_a_group_is_off_then_its_owners_then_shared_with_a_code(tmp_path
             if app.call("state", url=url)["ok"]["pc"]["approved"] is False:
                 break
             time.sleep(0.2)
-        assert app.call("state", url=url)["ok"]["pc"]["approved"] is False
+        pc = app.call("state", url=url)["ok"]["pc"]
+        assert pc["approved"] is False and pc["said_no"] is False
         ask(url, admin, f"/admin/pcs/{waits['id']}/approve", {"approved": True})
         assert mine(lambda w: w["shares"])
         ask(url, admin, f"/admin/pcs/{waits['id']}/approve", {"approved": False})
         assert mine(lambda w: not w["shares"])
+        for _ in range(100):                                                 # taken back: that is a no, not a "wait"
+            if app.call("state", url=url)["ok"]["pc"]["said_no"]:
+                break
+            time.sleep(0.2)
+        assert app.call("state", url=url)["ok"]["pc"]["said_no"] is True
         code = ask(url, admin, "/admin/join-codes", {"note": "maya", "uses": 1, "expires_in_hours": 1})["code"]
         assert app.call("use_pc", url=url, key=me, use="share", code=code, name="maya-pc")["ok"] == {}
         assert mine(lambda w: w["shares"])["shares"] is True
@@ -196,3 +203,41 @@ def test_only_the_file_picker_can_name_a_file(tmp_path):
             assert app.call("model_page", name=bad)["ok"] is None
     finally:
         assert app.leave() == 0
+
+
+@pytest.mark.parametrize("model", ["ready", "loading"])
+@pytest.mark.parametrize("how", ["signal", "pipe", "both"])
+def test_every_way_out_ends_the_model_engine(tmp_path, how, model):
+    """The app was killed: Linux signals the helper and the pipe closes, in any order. "signal" leaves the pipe open, so the
+    signal always comes first. (On Windows it ends the helper at once.)"""
+    import psutil
+    home = tmp_path / "app"
+    path = os.pathsep.join([str(HERE.parents[1]), os.environ.get("PYTHONPATH", "")])
+    p = subprocess.Popen([sys.executable, str(HERE / "stand_in_app.py"), str(home), model], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, env={**os.environ, "PYTHONPATH": path})
+    engines, too_long = [], threading.Timer(40, p.kill)
+    too_long.start()
+    try:
+        p.stdin.write(b'{"id": 1, "cmd": "start_local"}\n')
+        p.stdin.flush()
+        assert "ok" in json.loads(p.stdout.readline())
+        for _ in range(200):
+            if (home / "engines").exists() and (model == "loading" or (home / "ready").exists()):
+                break
+            time.sleep(0.1)
+        engines = [psutil.Process(int(n)) for n in (home / "engines").read_text().split()]
+        assert len(engines) == 1 and engines[0].is_running()
+        if how != "pipe":
+            p.terminate()
+        if how != "signal":
+            p.stdin.close()
+        p.wait(15)
+        left = psutil.wait_procs(engines, timeout=3)[1]
+        assert not left, "the model engine is still running"
+        assert len((home / "engines").read_text().split()) == 1                 # not started again on the way out
+        assert not list(home.rglob("runner-gpu-failures*.json"))                # nor remembered as failing on this GPU
+    finally:
+        too_long.cancel()
+        for x in [p, *engines]:
+            if x.is_running() if isinstance(x, psutil.Process) else x.poll() is None:
+                x.kill()

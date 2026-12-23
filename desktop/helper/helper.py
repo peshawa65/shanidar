@@ -203,12 +203,17 @@ class PC:
 
     def approved(self) -> bool | None:
         """Does the group's host agree that this PC works for others? None: the group hasn't said."""
+        return self._answer()[0]
+
+    def _answer(self) -> tuple[bool | None, bool]:
+        """(approved, said no). Not approved is either "not answered yet" or the host's no."""
         if self.worker and self.worker.approved is not None:
-            return self.worker.approved
+            return self.worker.approved, self.worker.said_no
         try:
-            return json.loads((self.home / "approval.json").read_text(encoding="utf-8")).get("approved")
+            told = json.loads((self.home / "approval.json").read_text(encoding="utf-8"))
+            return told.get("approved"), bool(told.get("said_no"))
         except (OSError, ValueError, AttributeError):
-            return None
+            return None, False
 
     def leave(self, url: str) -> None:
         """Take this PC out of the group's list before it joins again with a code."""
@@ -234,7 +239,9 @@ class PC:
     def view(self) -> dict:
         w = self.worker
         caps = (w.latest_caps or {}) if w else {}
-        return {"use": self.use, "approved": self.approved(), "starting": self.starting, "on": self.running, "paused": self.paused(), "error": self.error,
+        approved, said_no = self._answer()
+        return {"use": self.use, "approved": approved, "said_no": said_no, "starting": self.starting, "on": self.running,
+                "paused": self.paused(), "error": self.error,
                 "busy": bool(w and w.current_job), "in_use": bool(w and w.auto_reason),
                 "low_memory": bool(w and w.low_memory_reason), "sandbox": caps.get("isolation_ai")}
 

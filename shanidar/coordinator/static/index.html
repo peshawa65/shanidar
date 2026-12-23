@@ -1520,6 +1520,8 @@ function knStatusHTML(c) {
   if (c.state === 'new') return `<p class="note-warn">${ICON('info')}<span>Shanidar hasn’t read these files yet. Press <b>Read files</b> to start.</span></p>`;
   if (c.state === 'error') return `<p class="note-warn bad">${ICON('info')}<span>Reading stopped: ${esc(sentence(c.error || 'something went wrong'))}${knReadable(c) ? ' Questions still use the files that were read before.' : ''} Try <b>Read files again</b> in a moment.</span></p>`;
   if (!knReadable(c)) return `<p class="note-warn">${ICON('info')}<span>None of these files could be read. Shanidar can read text, Markdown, PDF and CSV files with text in them. Add some to the workspace, then press <b>Read files again</b>.</span></p>`;
+  const again = c.files_to_reread || 0;       // read by an older version that couldn't search them well. Nothing starts by itself
+  if (again) return `<p class="note-warn">${ICON('info')}<span>${again === 1 ? '1 file' : again + ' files'} should be read again: an earlier version couldn’t search ${again === 1 ? 'its' : 'their'} Arabic or Kurdish text. Press <b>Read files again</b>.</span></p>`;
   return '';
 }
 function knModelOptions(sel) {
@@ -1604,7 +1606,7 @@ async function renderKnowledge(first) {
   const open = $('#kn-files').open;
   $('#kn-files summary').innerHTML = `What’s in this collection <span class="faint">· ${fl.filter(f => f.status === 'indexed').length} read${fl.some(f => f.status !== 'indexed') ? `, ${fl.filter(f => f.status !== 'indexed').length} not` : ''}</span>`;
   $('#kn-file-list').innerHTML = fl.length ? `<ul class="kn-fl">${fl.map(f => { const [cls, word] = KN_FILE[f.status] || ['', f.status];
-      return `<li><button type="button" class="linkish" data-kn-file="${f.file_id}">${esc(f.name)}</button><span class="status ${cls}">${esc(word)}</span>${f.note ? `<span class="faint kn-note">${esc(sentence(f.note))}</span>` : ''}</li>`; }).join('')}</ul>`
+      return `<li><button type="button" class="linkish" data-kn-file="${f.file_id}">${esc(f.name)}</button><span class="status ${cls}">${esc(word)}</span>${f.note ? `<span class="faint kn-note">${esc(sentence(f.reread ? f.note.replace(/Index this collection again/i, 'Press “Read files again”') : f.note))}</span>` : ''}</li>`; }).join('')}</ul>`
     : `<p class="faint" style="font-size:var(--t-sm)">No files yet. Add files to the workspace in <a href="#files">Files</a>, then read them here.</p>`;
   $('#kn-files').open = open || (fl.some(f => f.status === 'error'));
   $('#kn-index').onclick = async ev => { ev.currentTarget.disabled = true; try { await api(`/knowledge/${c.id}/index`, { method: 'POST' }); knSig = ''; renderKnowledge(); } catch (ex) { toast(sentence(ex.message), true); ev.currentTarget.disabled = false; } };
@@ -1963,8 +1965,10 @@ async function renderJobs() {
 }
 
 /* computers */
-// offered to the group, but the host hasn't agreed yet (one its owner keeps for themselves isn't waiting for anyone)
-const awaits = w => w.approved === false && !w.caps?.only_my_jobs && w.state !== 'left';
+// offered to the group, but the host hasn't answered yet (one its owner keeps for themselves isn't waiting for anyone).
+// said_no comes only with your own PCs, and with all if you run the group. Other people just read that it works only for its owner.
+const awaits = w => w.approved === false && w.said_no === false && !w.caps?.only_my_jobs && w.state !== 'left';
+const refused = w => w.approved === false && !!w.said_no && !w.caps?.only_my_jobs && w.state !== 'left';
 async function renderNetwork() {
   const ws = (await api('/workers')).filter(w => w.state !== 'left' || ME?.is_admin || w.owner_user_id === ME?.id)
     .sort((a, b) => (a.state === 'left') - (b.state === 'left'));
@@ -1974,8 +1978,10 @@ async function renderNetwork() {
   const vram = gpus.reduce((s, w) => s + (w.caps.vram_gb || 0), 0);
   $('#net-note').hidden = online.length > 0;
   const waiting = ws.filter(w => awaits(w) && w.owner_user_id === ME?.id).map(w => w.name);
-  $('#wait-note').hidden = !waiting.length;
-  $('#wait-note span').textContent = `${waiting.join(', ')} ${waiting.length === 1 ? 'is' : 'are'} waiting for the host’s approval. ${waiting.length === 1 ? 'It works' : 'They work'} for you now, and for other people once the person who runs this group agrees. A join code from them does the same.`;
+  const no = ws.filter(w => refused(w) && w.owner_user_id === ME?.id).map(w => w.name);
+  $('#wait-note').hidden = !waiting.length && !no.length;
+  $('#wait-note span').textContent = (!waiting.length ? '' : `${waiting.join(', ')} ${waiting.length === 1 ? 'is' : 'are'} waiting for the host’s approval. ${waiting.length === 1 ? 'It works' : 'They work'} for you now, and for other people once the person who runs this group agrees. A join code from them does the same. `)
+    + (!no.length ? '' : `The host said no to ${no.join(', ')}, so ${no.length === 1 ? 'it works' : 'they work'} only for you. Only the person who runs this group can change that.`);
   $('#mark-note').hidden = ME?.may_use_volunteers !== false;
   $('#mark-what').textContent = ME?.is_admin ? 'You run this group: you can mark accounts, your own too, under Accounts below.' : 'If you are a student or researcher, ask the person who runs this group.';
   $('#net-stats').innerHTML = `
@@ -1991,7 +1997,8 @@ async function renderNetwork() {
     // Code jobs: c.isolation ("vm" | "container"). AI jobs from others: c.isolation_ai ("os-sandbox" | "vm" | "none").
     if (c.isolation) { const iso = String(c.isolation).toLowerCase(); bits.push(`<span class="chip" title="${esc(c.isolation_detail || 'How this PC isolates other people’s code jobs')}">Code: ${esc(iso === 'vm' ? 'VM sandbox' : iso === 'container' ? 'container' : c.isolation)}</span>`); }
     if (awaits(w)) bits.push(`<span class="chip off-chip" title="Until the person who runs this group agrees, this computer works only for its owner.">Waiting for the host’s approval</span>`);
-    else if (w.state !== 'left' && w.shares === false) bits.push(`<span class="chip off-chip" title="Its owner keeps this computer for their own jobs. Nobody else’s work runs on it.">${w.owner_user_id === ME?.id ? 'Only for you' : 'Only for its owner'}</span>`);
+    else if (refused(w)) bits.push(`<span class="chip off-chip" title="The person who runs this group decided that this computer works only for its owner.">${w.owner_user_id !== ME?.id && ME?.is_admin ? 'You said no' : 'The host said no'}</span>`);
+    else if (w.state !== 'left' && w.shares === false) bits.push(`<span class="chip off-chip" title="This computer works only for its owner. Nobody else’s work runs on it.">${w.owner_user_id === ME?.id ? 'Only for you' : 'Only for its owner'}</span>`);
     else if (!w.trusted && w.state !== 'left') {
       const ai = c.ai_sandbox, kind = c.isolation_ai || (c.sandbox_engine ? 'vm' : 'none');   // older workers report only sandbox_engine
       const models = (ai?.models || c.sandbox_engine?.models || []).join(', ') || 'none yet';
@@ -2617,13 +2624,13 @@ async function renderApprovals() {
   const panel = $('#ap-panel');
   if (!ME?.is_admin) { panel.hidden = true; return; }
   let rows; try { rows = await api('/admin/pcs'); } catch { panel.hidden = true; return; }
-  const asks = r => !r.approved && !r.only_my_jobs;
+  const asks = r => !r.approved && !r.only_my_jobs && !r.said_no;
   rows = rows.filter(r => r.how !== 'your own trusted PC').sort((a, b) => asks(b) - asks(a) || a.id - b.id);
   panel.hidden = !rows.length;
   const sig = JSON.stringify(rows); if (sig === apSig) return; apSig = sig;
   const n = rows.filter(asks).length;
   $('#ap-count').textContent = n ? `${n} waiting` : '';
-  $('#ap-list').innerHTML = rows.map(r => `<div class="us-row"><div><b>${esc(r.name)}</b><br><span>${[`belongs to ${esc(r.owner)}`, r.approved ? esc(r.how) : asks(r) ? 'waiting for you' : 'not approved', r.only_my_jobs ? 'its owner keeps it for their own work for now' : '', STATE[r.state] ? esc(STATE[r.state][1].toLowerCase()) : esc(r.state)].filter(Boolean).join(' · ')}</span></div>
+  $('#ap-list').innerHTML = rows.map(r => `<div class="us-row"><div><b>${esc(r.name)}</b><br><span>${[`belongs to ${esc(r.owner)}`, r.approved ? esc(r.how) : asks(r) ? 'waiting for you' : r.said_no ? 'you said no' : 'not approved', r.only_my_jobs ? 'its owner keeps it for their own work for now' : '', STATE[r.state] ? esc(STATE[r.state][1].toLowerCase()) : esc(r.state)].filter(Boolean).join(' · ')}</span></div>
     <button class="btn ${r.approved ? 'ghost ' : ''}sm" type="button" data-ap="${r.id}" data-on="${r.approved ? '' : 1}" aria-label="${r.approved ? 'Take back approval for' : 'Approve'} ${esc(r.name)}">${r.approved ? 'Take back' : 'Approve'}</button></div>`).join('');
   $$('#ap-list [data-ap]').forEach(b => b.onclick = async () => {
     const on = !!b.dataset.on;
