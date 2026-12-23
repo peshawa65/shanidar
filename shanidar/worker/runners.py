@@ -124,7 +124,19 @@ def run_chat_ollama(spec: dict, ctx) -> dict:
         "eval_count": final.get("eval_count", 0),
         "prompt_eval_count": final.get("prompt_eval_count", 0),
         "total_duration_s": final.get("total_duration", 0) / 1e9,
+        "ctx": ollama_context(spec["model"]),
     }
+
+
+def ollama_context(model: str) -> int | None:
+    """The context Ollama runs this model with now. It says nothing when a chat is longer: it drops the beginning."""
+    try:
+        for m in httpx.get(f"{OLLAMA_URL}/api/ps", timeout=2).json().get("models") or []:
+            if model in (m.get("name"), m.get("model")) or f"{model}:latest" == m.get("name"):
+                return m.get("context_length")
+    except Exception:
+        pass                                                # not worth failing an answer for
+    return None
 
 
 def run_embed_ollama(spec: dict, ctx) -> dict:
@@ -247,6 +259,7 @@ def run_chat(spec: dict, ctx) -> dict:
         with eng.use(spec["model"]) as url:
             res = chat.stream_chat(url, spec["model"], {**spec, "options": opts}, on_text, ctx.should_stop,
                                    CHAT_READ_TIMEOUT)
+            res["ctx"] = getattr(eng, "ctx", None)          # how much fits: agents shorten their history to it
         res["engine"] = where
     except InterruptedError:
         raise Released("chat stopped")

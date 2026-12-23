@@ -19,6 +19,11 @@ class Storage:
         p = self.root / "jobs" / str(job_id) / "result.json"
         return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
 
+    def clear_job(self, job_id: int) -> None:
+        d = self.root / "jobs" / str(int(job_id))
+        for p in d.iterdir() if d.is_dir() else ():
+            p.unlink(missing_ok=True)
+
     def save_checkpoint(self, job_id: int, data: bytes) -> None:
         d = self.job_dir(job_id)
         tmp = d / "checkpoint.tmp"

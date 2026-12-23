@@ -57,6 +57,8 @@ def register(app: FastAPI) -> None:
         for r in rows:
             j = jobs.job_view(conn, st.storage, r["id"], with_detail=True)
             spec, res = j.get("spec") or {}, j.get("result") or {}
+            if spec.get("cleared"):                  # deleted here; a copy someone already has on their PC stays theirs
+                continue
             chats.append({"id": j["id"], "name": j.get("name"), "model": spec.get("model"), "state": j["state"],
                           "created_at": j["created_at"], "finished_at": j.get("finished_at"),
                           "messages": spec.get("messages") or [], "answer": (res.get("message") or {}),

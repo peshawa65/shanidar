@@ -23,6 +23,10 @@ Privacy: a run that can read the user's files sends its model calls as PRIVATE j
 ever reach trusted PCs or the user's own (never a volunteer). Runs without file tools are public: a volunteer's PC
 answers their model calls only inside its AI sandbox.
 
+Long histories: before a model call wouldn't fit in the model's context any more, the oldest tool results, and then the oldest
+whole steps, are sent as one line each (shorten()). This is done by rules, not by a model, and only to what is sent: the saved
+steps never change, and a note in the run says so. The goal is always sent as the user wrote it.
+
 Limits: max_steps model calls (hard cap 50) and max_minutes of active time (hard cap 120). Model calls go through
 the normal gateway, so community calls count against the free chat quota exactly like chats do.
 """
@@ -36,7 +40,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.requests import Request as StarletteRequest
 
-from shanidar.coordinator import auth, files, gateway, groups, jobs, plugins, providers
+from shanidar.coordinator import auth, contexts, files, gateway, groups, jobs, plugins, providers
 from shanidar.coordinator.db import TERMINAL, now, row, tx
 
 SCHEMA = """
@@ -82,6 +86,12 @@ CREATE TABLE IF NOT EXISTS agent_results (   -- big tool results, saved as files
     sha256 TEXT NOT NULL,
     PRIMARY KEY (run_id, n)
 );
+CREATE TABLE IF NOT EXISTS agent_jobs (      -- every job a run made: model calls, code, plugins, searches
+    job_id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL,             -- (the run may be gone: see clear)
+    clear INTEGER NOT NULL DEFAULT 0     -- 1: the run was deleted, so this job's content goes as soon as it has ended
+);
+CREATE INDEX IF NOT EXISTS agent_jobs_run ON agent_jobs(run_id);
 CREATE TABLE IF NOT EXISTS agent_last_deleted (id INTEGER NOT NULL);   -- so a deleted run's number is never given out again
 """
 
@@ -137,6 +147,7 @@ def _ready(state) -> None:
         init(state.db.conn)
         plugins.init(state.db.conn)
         files.init(state.db.conn)
+        contexts.init(state.db.conn)
         state.agents_ready = True
 
 
@@ -424,22 +435,50 @@ def _highest_deleted(conn) -> int:
     return conn.execute("SELECT COALESCE(MAX(id), 0) FROM agent_last_deleted").fetchone()[0]
 
 
-def delete_run(conn, root, run: dict) -> int:
-    """The run, its steps and its saved results. A result file the user changed since is theirs now, and stays."""
-    n = 0
+def clear_jobs(conn, storage) -> int:
+    """Clear the content of deleted runs' jobs, those that have ended. A volunteer's result may still be being checked by a second
+    computer: then it waits for that, and the copy is cleared too."""
+    done = 0
+    for a in conn.execute("SELECT job_id FROM agent_jobs WHERE clear = 1").fetchall():
+        both = conn.execute("SELECT id, state FROM jobs WHERE id = ? OR verifies_job_id = ?", (a["job_id"], a["job_id"])).fetchall()
+        if any(j["state"] not in TERMINAL for j in both):
+            continue
+        for j in both:
+            jobs.clear_content(conn, storage, j["id"])
+        with tx(conn):
+            conn.execute("DELETE FROM agent_jobs WHERE job_id = ?", (a["job_id"],))
+        done += 1
+    return done
+
+
+def delete_run(conn, storage, run: dict) -> dict:
+    """The run, its steps, its saved results and the content of the jobs it made. A result file the user changed since is theirs now,
+    and stays."""
+    n, root = 0, storage.root
     for r in conn.execute("SELECT * FROM agent_results WHERE run_id = ?", (run["id"],)).fetchall():
         f = _own_result_file(conn, run, r)
         if f:
             files.delete_file(conn, root, f)             # 409 if it is being read right now: the run is still there to try again
             n += 1
+    steps = _steps(conn, run["id"])
     with tx(conn):
+        for s in steps:                                  # (jobs from before agent_jobs existed are known only by their step)
+            if s["job_id"]:
+                conn.execute("INSERT OR IGNORE INTO agent_jobs(job_id, run_id) VALUES (?,?)", (s["job_id"], run["id"]))
+        conn.execute("UPDATE agent_jobs SET clear = 1 WHERE run_id = ?", (run["id"],))
+        calls = conn.execute("SELECT COUNT(*) FROM agent_jobs a JOIN jobs j ON j.id = a.job_id WHERE a.run_id = ? AND j.type = 'chat'",
+                             (run["id"],)).fetchone()[0]
         for table in ("agent_results", "agent_steps"):
             conn.execute(f"DELETE FROM {table} WHERE run_id = ?", (run["id"],))
         conn.execute("DELETE FROM agent_runs WHERE id = ?", (run["id"],))
         # people keep copies of their runs on their own PC (shanidar sync), by number: a new run must not take the place of an old one
         conn.execute("INSERT INTO agent_last_deleted SELECT ?", (max(run["id"], _highest_deleted(conn)),))
         conn.execute("DELETE FROM agent_last_deleted WHERE rowid < (SELECT MAX(rowid) FROM agent_last_deleted)")
-    return n
+    cleared = clear_jobs(conn, storage)
+    left = conn.execute("SELECT COUNT(*) FROM agent_jobs WHERE run_id = ?", (run["id"],)).fetchone()[0]
+    unknown = sum(1 for s in steps if s["kind"] == "model" and (s["data"] or {}).get("worker_id")) - calls
+    return {"deleted_files": n, "cleared_jobs": cleared, "jobs_cleared_when_they_end": left,
+            **({"older_calls_kept": unknown} if unknown > 0 else {})}        # made before we noted which run a model call belongs to
 
 
 async def run_tool(app, run: dict, user: dict, tool_id: str, args: dict, step_id: int, stop: asyncio.Event,
@@ -567,16 +606,119 @@ async def call_model(app, user: dict, model: str, messages: list, tools: list | 
 
 # ---------- the loop ----------
 
+def _step_messages(s: dict) -> list[dict]:
+    if s["kind"] == "model" and s["data"]:
+        return [s["data"]["message"]]
+    if s["kind"] == "tool" and s["state"] != "running":
+        return [{"role": "tool", "tool_call_id": s["tool_call_id"], "content": (s["content"] or "")[:RESULT_CHARS]}]
+    if s["kind"] == "note" and (s["data"] or {}).get("nudge"):
+        return [{"role": "user", "content": NUDGE}]
+    return []
+
+
 def _messages(run: dict, steps: list[dict]) -> list[dict]:
-    msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": run["goal"]}]
+    return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": run["goal"]}, *(m for s in steps for m in _step_messages(s))]
+
+
+# ---------- histories that no longer fit ----------
+
+FULL = 0.8                       # start shortening at this part of the context, because the count of tokens is an estimate
+KEEP_TURNS = 3                   # the last model steps with their results stay whole, if they fit
+TOKENS_PER_CHAR = 0.35           # until this run's own calls tell (Kurdish and Arabic take more tokens a letter than English)
+SHORTENED = "Older steps were shortened for the model, because its memory is full. Everything is still saved here."
+
+
+def _size(msgs: list[dict], schemas: list[dict]) -> int:
+    return len(json.dumps([msgs, schemas], ensure_ascii=False))
+
+
+def _tokens_per_char(steps: list[dict]) -> float:
+    """Measured at the last model call that says how many tokens it read."""
+    for s in reversed(steps):
+        d = s["data"] if s["kind"] == "model" and s["data"] else {}
+        used, chars = (d.get("usage") or {}).get("prompt_tokens"), d.get("prompt_chars")
+        if used and chars and chars > 500:
+            return min(1.5, max(0.2, used / chars))
+    return TOKENS_PER_CHAR
+
+
+def _line(s: dict) -> str:
+    """One tool step in one line."""
+    given = " ".join((s["input"] or "").split())
+    what = "failed" if s["state"] == "failed" else f"{len(s['content'] or ''):,} characters"
+    again = (s["data"] or {}).get("saved")
+    begin = " ".join((s["content"] or "")[:100].split())
+    return (f"{s['tool']}({given[:120]}{'...' if len(given) > 120 else ''}): {what}"
+            + (f", whole result: read_result with id {again['n']}" if again else "") + f". It began: {begin}")
+
+
+def shorten(run: dict, steps: list[dict], schemas: list[dict], ctx: int, harder: bool = False) -> tuple[list[dict], dict | None]:
+    """The messages for the next model call, made to fit. Second: what was shortened, or None if nothing was.
+    From the oldest on: first results become one line each, then whole steps do. A tool call and its results always go together. The
+    last KEEP_TURNS steps are touched only if they alone are too much, and the very last one keeps at least the start of each result."""
+    msgs = _messages(run, steps)
+    room = int((ctx - min(MAX_TOKENS, ctx // 4)) * FULL * (0.6 if harder else 1) / _tokens_per_char(steps))         # in characters
+    if _size(msgs, schemas) <= room:
+        return msgs, None
+    turns: list[list[dict]] = []                                 # a model step with everything up to the next one
     for s in steps:
         if s["kind"] == "model" and s["data"]:
-            msgs.append(s["data"]["message"])
-        elif s["kind"] == "tool" and s["state"] != "running":
-            msgs.append({"role": "tool", "tool_call_id": s["tool_call_id"], "content": (s["content"] or "")[:RESULT_CHARS]})
-        elif s["kind"] == "note" and (s["data"] or {}).get("nudge"):
-            msgs.append({"role": "user", "content": NUDGE})
-    return msgs
+            turns.append([])
+        if turns:
+            turns[-1].append(s)
+    results: dict[int, str] = {}                                 # step id -> what is sent instead
+    dropped = 0
+
+    def build() -> list[dict]:
+        goal = run["goal"]
+        if dropped:
+            lines = []
+            for n, turn in enumerate(turns[:dropped], 1):
+                said = " ".join((turn[0]["data"]["message"].get("content") or "").split())[:150]
+                lines += [f"{n}. {said}".rstrip()] + [f"   {_line(s)[:220]}" for s in turn if s["kind"] == "tool"]
+            total = "\n".join(lines)
+            if len(total) > room // 3:                           # many steps: the newest of these lines matter most
+                total = "(the first ones are left out)\n" + total[-(room // 3):].split("\n", 1)[-1]
+            goal += f"\n\n[Your first {dropped} steps, shortened because there was no room for all of it:\n{total}\n]"
+        out = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": goal}]
+        for turn in turns[dropped:]:
+            for s in turn:
+                out += [{**m, "content": results[s["id"]]} for m in _step_messages(s)] if s["id"] in results else _step_messages(s)
+        return out
+
+    def fits() -> bool:
+        return _size(build(), schemas) <= room
+    for keep in (KEEP_TURNS, 1):
+        older = turns[:-keep]
+        for s in (s for turn in older for s in turn if s["kind"] == "tool" and len(s["content"] or "") > 300):
+            if s["id"] not in results:
+                results[s["id"]] = f"[shortened: {_line(s)}]"
+                if fits():
+                    break
+        while not fits() and dropped < len(older):
+            dropped += 1
+        if fits():
+            break
+    if not fits() and turns:                                     # the last step alone is too much
+        last = [s for s in turns[-1] if s["kind"] == "tool" and len(s["content"] or "") > 300]
+        over = _size(build(), schemas) - room
+        each = max(150, (sum(len(s["content"][:RESULT_CHARS]) for s in last) - over) // max(1, len(last)) - 80)
+        for s in last:
+            if len(s["content"]) > each:
+                results[s["id"]] = f"[shortened: the first {each} of {len(s['content']):,} characters]\n{s['content'][:each]}"
+    gone = {s["id"] for turn in turns[:dropped] for s in turn if s["kind"] == "tool"}
+    return build(), {"results": len(set(results) - gone), "steps": dropped, "step_ids": sorted(set(results) | gone)}
+
+
+def _note_shortened(conn, run_id: int, steps: list[dict], cut: dict) -> None:
+    """One note in the run, at the place where it first happened; it always tells the present state."""
+    text = (f"{SHORTENED} Now as one line each: {cut['steps']} whole step{'s' if cut['steps'] != 1 else ''} and the results of "
+            f"{cut['results']} more tool call{'s' if cut['results'] != 1 else ''}. Your goal is always sent in full.")
+    old = next((s for s in steps if s["kind"] == "note" and (s["data"] or {}).get("shortened")), None)
+    if old is None:
+        _add_step(conn, run_id, "note", content=text, data={"shortened": cut})
+    elif old["data"]["shortened"] != cut:
+        _update_step(conn, old["id"], content=text, data={"shortened": cut})
 
 
 EMPTY_ANSWER = "the model stopped without answering; thinking models may need more room"
@@ -621,8 +763,10 @@ def _seen_before(steps: list[dict]) -> set[str]:
     """Lookups that finished in EARLIER turns: the model has seen their results already."""
     last = max((i for i, s in enumerate(steps) if s["kind"] == "model"), default=0)
     out = set()
+    # a result that was shortened isn't known any more: reading it again is a new lookup
+    shortened = {i for s in steps if s["kind"] == "note" for i in ((s["data"] or {}).get("shortened") or {}).get("step_ids", [])}
     for s in steps[:last]:
-        if s["kind"] == "tool" and s["state"] == "done" and (s["tool"] or "") not in COMMITTING:
+        if s["id"] not in shortened and s["kind"] == "tool" and s["state"] == "done" and (s["tool"] or "") not in COMMITTING:
             try:
                 out.add(_lookup_key(s["tool"], json.loads(s["input"] or "{}")))
             except ValueError:
@@ -669,6 +813,8 @@ def _args(call: dict) -> dict:
 
 async def loop(app, run_id: int, stop: asyncio.Event) -> None:
     conn = app.state.db.conn
+    # each run is a task of its own, so this holds for this run only
+    jobs.on_created.set(lambda job_id: conn.execute("INSERT OR IGNORE INTO agent_jobs(job_id, run_id) VALUES (?,?)", (job_id, run_id)))
     while True:
         run = _run(conn, run_id)
         if run is None or run["state"] != "running" or stop.is_set():
@@ -744,8 +890,20 @@ async def loop(app, run_id: int, stop: asyncio.Event) -> None:
             _set_state(conn, run_id, "failed", error="step limit reached")
             return
         started = time.monotonic()
-        data, err = await call_model(app, user, run["model"], _messages(run, steps), schemas, stop,
-                                     private=run_is_private(run))
+        private = run_is_private(run)
+        ctx = contexts.known(conn, user["id"], run["model"], private) or contexts.assumed(run["model"])
+        for harder in (False, True):
+            msgs, cut = shorten(run, steps, schemas, ctx, harder)
+            if cut:
+                _note_shortened(conn, run_id, steps, cut)
+                steps = _steps(conn, run_id)
+            data, err = await call_model(app, user, run["model"], msgs, schemas, stop, private=private)
+            full, size = contexts.too_long(err)
+            if not full or stop.is_set():
+                break
+            if size and providers.route(run["model"]).kind == "provider":
+                contexts.note(conn, contexts.provider_id(run["model"], user["id"]), run["model"], size)
+            ctx = min(ctx, size or int(_size(msgs, schemas) * _tokens_per_char(steps)))         # it didn't fit after all: once more, with less
         if stop.is_set():
             return  # paused/cancelled while the model was thinking; this call is simply redone on resume
         with tx(conn):  # count the model call against the step limit
@@ -760,7 +918,7 @@ async def loop(app, run_id: int, stop: asyncio.Event) -> None:
             message.pop("tool_calls")
         info = data.get("shanidar") or {}
         _add_step(conn, run_id, "model", content=message["content"], data={
-            "message": message, "usage": data.get("usage"), "route": info.get("route"), "model": info.get("model"),
+            "message": message, "usage": data.get("usage"), "prompt_chars": _size(msgs, schemas), "route": info.get("route"), "model": info.get("model"),
             "worker_id": info.get("worker_id"), "seconds": round(time.monotonic() - started, 2)})
         if not message.get("tool_calls"):
             if looks_like_tool_call(message["content"]):
@@ -889,7 +1047,8 @@ def register(app: FastAPI) -> None:
 
     @r.delete("/{run_id}")
     async def delete(run_id: int, request: Request, user=user_dep):
-        """Only your own, and only when it has ended. Removes its steps and the big results it saved in your files."""
+        """Only your own, and only when it has ended. Removes its steps, the big results it saved in your files, and what was in
+        the jobs it made (their bare rows stay, for credits and usage)."""
         conn = conn_of(request)
         run = owned(conn, run_id, user)
         if run["user_id"] != user["id"]:
@@ -901,7 +1060,7 @@ def register(app: FastAPI) -> None:
             await asyncio.wait([task], timeout=5)
             if not task.done():
                 raise HTTPException(409, "this run is still stopping. Try again in a few seconds")
-        return {"id": run_id, "deleted": True, "deleted_files": delete_run(conn, request.app.state.storage.root, run)}
+        return {"id": run_id, "deleted": True, **delete_run(conn, request.app.state.storage, run)}
 
     @r.post("/{run_id}/pause")
     async def pause(run_id: int, request: Request, user=user_dep):

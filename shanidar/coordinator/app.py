@@ -16,7 +16,7 @@ import httpx
 
 from shanidar.coordinator import (agents, auth, files, gateway, groups, jobs, leases, ledger, plugins, providers,
                                   history, knowledge, onboarding, pilot, pulls)
-from shanidar.coordinator import access, scheduler
+from shanidar.coordinator import access, contexts, scheduler
 from shanidar.coordinator.db import Database, log_event, now, row, tx
 from shanidar.coordinator.storage import Storage
 
@@ -157,8 +157,10 @@ def _bootstrap_admin(conn, data_dir: Path) -> None:
 
 
 def _sweeper(db: Database, storage: Storage, stop: threading.Event) -> None:
+    agents.init(db.conn)
     while not stop.is_set():
         try:
+            agents.clear_jobs(db.conn, storage)      # of deleted agent runs, once they have ended
             requeued = leases.expire(db.conn, now())
             if requeued:
                 print(f"[sweeper] lease expired -> requeued/failed jobs {requeued}")
@@ -447,6 +449,10 @@ def _routes(app: FastAPI) -> None:
         out = leases.complete(conn, w, job_id, body.result, now(), st)
         if out is None:
             raise HTTPException(409, "lease no longer held (expired or reassigned); result discarded")
+        if body.result.get("ctx"):
+            spec = row(conn.execute("SELECT type, spec FROM jobs WHERE id = ?", (job_id,)).fetchone())
+            if spec["type"] == "chat":
+                contexts.note(conn, w["id"], spec["spec"].get("model"), body.result["ctx"])
         return {"ok": True, "credit": out["credit"]}
 
     def _require_lease(conn, job_id: int, worker_id: int) -> None:

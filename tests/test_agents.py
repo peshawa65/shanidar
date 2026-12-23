@@ -373,7 +373,8 @@ def test_deleting_a_run(tmp_path):
         done, _ = big_run(c, h, fake)
         url, conn = f"/agents/{done['id']}", c.app.state.db.conn
         assert c.delete(url, headers=bob).status_code == 404
-        assert c.delete(url, headers=h).json() == {"id": done["id"], "deleted": True, "deleted_files": 1}
+        assert c.delete(url, headers=h).json() == {"id": done["id"], "deleted": True, "deleted_files": 1, "cleared_jobs": 1,
+                                                       "jobs_cleared_when_they_end": 0}
         assert c.get(url, headers=h).status_code == 404 and c.delete(url, headers=h).status_code == 404
         for table in ("agent_steps", "agent_results", "files"):
             assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
@@ -391,3 +392,50 @@ def test_deleting_a_run(tmp_path):
         c.post(f"/agents/{theirs}/cancel", headers=bob)
         assert c.delete(f"/agents/{theirs}", headers=bob).json()["deleted"] is True
         assert conn.execute("SELECT COUNT(*) FROM agent_steps WHERE run_id = ?", (theirs,)).fetchone()[0] == 0
+
+
+def test_deleting_a_run_clears_what_was_in_its_jobs_and_nothing_else(tmp_path):
+    """Real model calls through the gateway, code, and a check of the volunteer's result by a second computer."""
+    from shanidar.coordinator import agents
+    secret = "the secret plan"
+    with TestClient(make_app(tmp_path)) as c:
+        h, conn, st = headers(tmp_path), c.app.state.db.conn, c.app.state.storage
+        w = c.post("/workers/register", json={"name": "pc", "caps": {**BATCH_CAPS, **CHAT_CAPS, "job_types": ["chat", "batch"]}}, headers=h).json()
+        wh = {"Authorization": f"Bearer {w['token']}"}
+
+        def work(result, log=None):
+            job = wait_for(lambda: (lambda r: r.json() if r.status_code == 200 else None)(c.post("/worker/lease", params={"wait": 0}, headers=wh)))
+            if log:
+                c.post(f"/worker/jobs/{job['id']}/log", json={"text": log}, headers=wh)
+            assert c.post(f"/worker/jobs/{job['id']}/complete", json={"result": result}, headers=wh).status_code == 200
+            return job["id"]
+        call = lambda name, args: {"message": {"content": "", "tool_calls": [{"function": {"name": name, "arguments": args}}]},  # noqa: E731
+                                   "eval_count": 7, "prompt_eval_count": 11}
+        c.post("/jobs", json={"type": "echo", "spec": {"message": secret}}, headers=h)
+        other = conn.execute("SELECT id FROM jobs").fetchone()["id"]
+        conn.execute("UPDATE jobs SET state = 'succeeded' WHERE id = ?", (other,))                  # not the run's: must stay as it is
+        st.save_result(other, {"text": secret})
+        run = c.post("/agents", json={"goal": f"Work on {secret}", "model": "local/llama3.1:8b"}, headers=h).json()
+        mine = [work(call("run_python", {"code": f"print({secret!r})"})), work({"printed": secret}, log=secret), work(call("finish", {"answer": secret}))]
+        assert run_state(c, h, run["id"])["state"] == "succeeded"
+        assert [r["job_id"] for r in conn.execute("SELECT job_id FROM agent_jobs ORDER BY job_id")] == mine
+        copy = conn.execute("INSERT INTO jobs(user_id, type, spec, max_attempts, created_at, queued_at, verifies_job_id, state) "
+                            "VALUES (1, 'batch', ?, 1, 1, 1, ?, 'queued')", (json.dumps({"command": [secret]}), mine[1])).lastrowid
+        before = {r["id"]: tuple(r) for r in conn.execute("SELECT id, type, state, worker_id, created_at, finished_at FROM jobs")}
+        usage = [tuple(r) for r in conn.execute("SELECT * FROM usage")]
+        r = c.delete(f"/agents/{run['id']}", headers=h).json()
+        assert (r["cleared_jobs"], r["jobs_cleared_when_they_end"]) == (2, 1) and "older_calls_kept" not in r
+        conn.execute("UPDATE jobs SET state = 'failed', error = ? WHERE id = ?", (secret, copy))
+        assert agents.clear_jobs(conn, st) == 1 and agents.clear_jobs(conn, st) == 0
+        for j in [*mine, copy]:
+            view = c.get(f"/jobs/{j}", headers=h).json()
+            assert secret not in json.dumps(view) and view["result"] is None and view["log"] == "" and view["spec"]["cleared"]
+            assert not list((tmp_path / "jobs" / str(j)).glob("*"))
+        assert c.get(f"/jobs/{mine[0]}", headers=h).json()["spec"]["model"] == "llama3.1:8b"
+        assert {k: v for k, v in before.items() if k != copy} == {r["id"]: tuple(r) for r in conn.execute(
+            "SELECT id, type, state, worker_id, created_at, finished_at FROM jobs") if r["id"] != copy}
+        assert usage and usage == [tuple(r) for r in conn.execute("SELECT * FROM usage")]
+        untouched = c.get(f"/jobs/{other}", headers=h).json()
+        assert untouched["spec"]["message"] == secret and untouched["result"] == {"text": secret}
+        assert c.get("/history/chats", headers=h).json()["chats"] == []                              # no empty chats for people's own copies
+        assert c.get("/agents", headers=h).json() == []
