@@ -83,6 +83,7 @@ print(json.dumps({
     "host_loopback": can_connect("127.0.0.1", host_port),   # a port the WORKER listens on, outside the sandbox
     "read_outside": bool(opened),                           # e.g. a file next to the worker's own settings, or on another disk
     "opened": opened,
+    "environment": "SHANIDAR_SANDBOX_TEST_MARKER" in os.environ,             # the worker's own variables (people keep keys there)
     "read_model": can_read(allowed),                        # must work, or the sandbox is useless
     # Windows/Linux: the broker reaches llama-server over loopback INSIDE the sandbox, so that must work
     **({} if inbound else {"loopback_inside": loopback_inside(), "spawn_child": spawn_child()}),

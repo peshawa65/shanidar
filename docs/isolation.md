@@ -54,6 +54,13 @@ temp folder:
 So a job could learn which system, and on Windows and Linux which programs, the PC has. It has no internet to send that
 anywhere: only its answer leaves the sandbox.
 
+**Environment variables.** People often keep keys and tokens in them, so the sandbox gets none of the worker's own, except
+the few that say which graphics card to use and where its driver is.
+
+**Known open points on macOS.** The sandbox closes files and the network, not every service of the system: a program inside
+could still ask macOS for the clipboard, send events to other apps, or look up which other programs run and how they were
+started. We have not closed these yet, because doing so can break the graphics card and has to be tried on a real Mac.
+
 **The self-test (fail-closed).** Before the first AI job, and again every week, the worker starts a small check
 inside the sandbox. The sandbox is used only if **all** of these come out right:
 
@@ -63,6 +70,7 @@ inside the sandbox. The sandbox is used only if **all** of these come out right:
 - it can't read a second test file placed **outside** the home folder (in `C:\Users\Public`, `/var/tmp` or `/private/tmp`),
   and on Linux and macOS it can't list other disks or read the PC's list of users either. If no test file can be put
   outside the home folder, the test fails;
+- it can't see a variable the worker puts in its own environment for this test;
 - it **can** read the folder it is meant to read (otherwise the test proves nothing).
 
 If any check fails, or the check gives no answer within a minute, the PC reports no OS sandbox and takes AI

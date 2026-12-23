@@ -21,6 +21,7 @@ PROFILE = "shanidar.ai.sandbox"
 PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002
 PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009
 EXTENDED_STARTUPINFO_PRESENT, CREATE_SUSPENDED, CREATE_NO_WINDOW = 0x00080000, 0x00000004, 0x08000000
+CREATE_UNICODE_ENVIRONMENT = 0x00000400
 STARTF_USESTDHANDLES = 0x00000100
 JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00000008, 0x00002000
 JobObjectExtendedLimitInformation = 9
@@ -159,7 +160,7 @@ def end_with_this_process(proc: subprocess.Popen) -> None:
 class Sandboxed:
     """Enough of subprocess.Popen for the engine: stdin/stdout pipes, poll(), wait(), terminate(), kill()."""
 
-    def __init__(self, argv: list[str], cwd: str, max_processes: int = 4):
+    def __init__(self, argv: list[str], cwd: str, env: dict[str, str], max_processes: int = 4):
         import msvcrt
         sid, _ = container_sid()
         in_r, in_w = _pipe()
@@ -184,8 +185,9 @@ class Sandboxed:
         si.StartupInfo.hStdError = out_w     # the broker never writes to stderr except on a crash
         si.lpAttributeList = ctypes.cast(attrs, ctypes.c_void_p)
         pi = PROCESS_INFORMATION()
+        block = ctypes.create_unicode_buffer("".join(f"{k}={v}\0" for k, v in sorted(env.items(), key=lambda kv: kv[0].upper())) + "\0")
         if not k32.CreateProcessW(None, subprocess.list2cmdline(argv), None, None, True,
-                                  EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW, None, cwd,
+                                  EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, block, cwd,
                                   ctypes.byref(si), ctypes.byref(pi)):
             err = ctypes.WinError(ctypes.get_last_error())
             for h in (in_r, in_w, out_r, out_w):

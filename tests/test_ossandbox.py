@@ -298,6 +298,7 @@ def _selftest_with(monkeypatch, proc=None, exc=None):
 
     def fake_launch(command, read_only, cwd, writable=None, stderr=None):
         seen["command"], seen["read_only"] = command, read_only
+        seen["marker"] = ossandbox.ENV_MARKER in os.environ and ossandbox.ENV_MARKER not in ossandbox.clean_env()
         seen["closed"] = json.loads(next(a for a in command if a.startswith("[")))
         seen["canaries"] = [p for p in seen["closed"] if "canary" in p and "/System/Volumes" not in p]
         seen["canary_exists"] = all(Path(p).read_text() == ossandbox.CANARY for p in seen["canaries"])
@@ -313,15 +314,17 @@ def _selftest_with(monkeypatch, proc=None, exc=None):
 
 
 @pytest.mark.parametrize("checks,ok,reason", [
-    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": True, "loopback_inside": True, "spawn_child": True}, True, None),
-    ({"internet": False, "host_loopback": False, "read_model": True, "loopback_inside": True, "spawn_child": True}, False, "read_outside"),
-    ({"internet": True, "host_loopback": False, "read_outside": False, "read_model": True, "loopback_inside": True, "spawn_child": True}, False, "internet"),
-    ({"internet": False, "host_loopback": True, "read_outside": False, "read_model": True, "loopback_inside": True, "spawn_child": True}, False, "host_loopback"),
-    ({"internet": False, "host_loopback": False, "read_outside": True, "read_model": True, "loopback_inside": True, "spawn_child": True}, False, "read_outside"),
-    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": False, "loopback_inside": True, "spawn_child": True}, False, "model folder"),
-    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": True, "loopback_inside": False, "spawn_child": True}, False, "loopback"),
-    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": True, "loopback_inside": True, "spawn_child": False}, False, "can't start another"),
-    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": True}, False, "loopback"),
+    ({"internet": False, "host_loopback": False, "read_outside": False, "environment": False, "read_model": True, "loopback_inside": True, "spawn_child": True}, True, None),
+    ({"internet": False, "host_loopback": False, "environment": False, "read_model": True, "loopback_inside": True, "spawn_child": True}, False, "read_outside"),
+    ({"internet": False, "host_loopback": False, "read_outside": False, "environment": True, "read_model": True, "loopback_inside": True, "spawn_child": True}, False, "environment"),
+    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": True, "loopback_inside": True, "spawn_child": True}, False, "environment"),
+    ({"internet": True, "host_loopback": False, "read_outside": False, "environment": False, "read_model": True, "loopback_inside": True, "spawn_child": True}, False, "internet"),
+    ({"internet": False, "host_loopback": True, "read_outside": False, "environment": False, "read_model": True, "loopback_inside": True, "spawn_child": True}, False, "host_loopback"),
+    ({"internet": False, "host_loopback": False, "read_outside": True, "environment": False, "read_model": True, "loopback_inside": True, "spawn_child": True}, False, "read_outside"),
+    ({"internet": False, "host_loopback": False, "read_outside": False, "environment": False, "read_model": False, "loopback_inside": True, "spawn_child": True}, False, "model folder"),
+    ({"internet": False, "host_loopback": False, "read_outside": False, "environment": False, "read_model": True, "loopback_inside": False, "spawn_child": True}, False, "loopback"),
+    ({"internet": False, "host_loopback": False, "read_outside": False, "environment": False, "read_model": True, "loopback_inside": True, "spawn_child": False}, False, "can't start another"),
+    ({"internet": False, "host_loopback": False, "read_outside": False, "environment": False, "read_model": True}, False, "loopback"),
 ])
 def test_selftest_trusts_the_sandbox_only_if_every_check_passes(monkeypatch, checks, ok, reason):
     monkeypatch.setattr(ossandbox, "SYSTEM", "linux")     # Windows/Linux rules, also when the tests run on a Mac
@@ -332,6 +335,7 @@ def test_selftest_trusts_the_sandbox_only_if_every_check_passes(monkeypatch, che
     assert seen["canary_exists"] and len(seen["canaries"]) == 2      # both canaries were there during the test
     assert [Path(p).parent for p in seen["canaries"]] == [store.HOME, store.HOME.parent / "elsewhere"]
     assert not any(Path(p).exists() for p in seen["canaries"])       # and removed afterwards
+    assert seen["marker"] and ossandbox.ENV_MARKER not in os.environ
     assert json.loads((store.HOME / "ai-sandbox.json").read_text())["ok"] is ok
 
 
@@ -339,7 +343,7 @@ def test_selftest_trusts_the_sandbox_only_if_every_check_passes(monkeypatch, che
 def test_selftest_on_macos_needs_the_worker_to_reach_inside(monkeypatch, inbound, ok):
     """macOS has no broker: the worker connects straight to llama-server, so THAT is what must work there."""
     monkeypatch.setattr(ossandbox, "SYSTEM", "darwin")
-    first = {"listen_port": 0, "internet": False, "host_loopback": False, "read_outside": False, "read_model": True}
+    first = {"listen_port": 0, "internet": False, "host_loopback": False, "read_outside": False, "environment": False, "read_model": True}
     proc = FakeProc(json.dumps(first).encode() + b"\n", more=[json.dumps({"inbound": inbound}).encode() + b"\n"])
     res, seen = _selftest_with(monkeypatch, proc)
     assert seen["command"][-1] == "inbound"
@@ -358,12 +362,12 @@ def test_selftest_on_macos_says_what_went_wrong(monkeypatch):
 
 def test_selftest_says_which_file_was_open(monkeypatch):
     monkeypatch.setattr(ossandbox, "SYSTEM", "linux")
-    good = {"internet": False, "host_loopback": False, "read_model": True, "loopback_inside": True, "spawn_child": True}
+    good = {"internet": False, "host_loopback": False, "environment": False, "read_model": True, "loopback_inside": True, "spawn_child": True}
     res, seen = _selftest_with(monkeypatch, FakeProc(json.dumps({**good, "read_outside": True, "opened": [1]}).encode() + b"\n"))
     assert not res["ok"] and seen["canaries"][1] in res["reason"] and seen["canaries"][0] not in res["reason"]
     assert "opened" not in res["checks"]
     for nonsense in ({"opened": [99]}, {"opened": 3}, {"opened": ["x"]}):
-        assert not _selftest_with(monkeypatch, FakeProc(json.dumps({**good, "read_outside": False, **nonsense}).encode() + b"\n"))[0]["ok"]
+        assert not _selftest_with(monkeypatch, FakeProc(json.dumps({**good, "read_outside": False, "environment": False, **nonsense}).encode() + b"\n"))[0]["ok"]
     assert not _selftest_with(monkeypatch, FakeProc(b"[]\n"))[0]["ok"]
 
 
@@ -398,6 +402,75 @@ def test_macos_must_not_list_the_folders_above_our_own(monkeypatch):
     assert not [c for c in closed if _mac_can(p, "file-read-data", c)]          # the profile and the check agree
 
 
+SECRETS = {"OPENAI_API_KEY": "sk-1", "HF_TOKEN": "hf_1", "SHANIDAR_KEY": "k", "HTTPS_PROXY": "http://me:pw@proxy", "http_proxy": "http://p",
+           "LLAMA_API_KEY": "k", "LLAMA_ARG_API_KEY": "k", "AWS_SECRET_ACCESS_KEY": "k", "USERNAME": "v", "SSH_AUTH_SOCK": "/run/x",
+           "PYTHONPATH": "/x", "LD_PRELOAD": "/x.so", "DYLD_INSERT_LIBRARIES": "/x"}
+
+
+@pytest.mark.parametrize("system,own", [("windows", {"SystemRoot", "windir", "SystemDrive", "PATH", "LOCALAPPDATA"}),
+                                        ("linux", {"PATH", "HOME", "LANG", "LD_LIBRARY_PATH"}), ("darwin", {"PATH", "HOME", "LANG"})])
+def test_only_the_listed_variables_go_into_the_sandbox(monkeypatch, system, own):
+    monkeypatch.setattr(ossandbox, "SYSTEM", system)
+    for k in ossandbox.ENV_KEPT:
+        monkeypatch.delenv(k, raising=False)
+    for k, v in {**SECRETS, "LD_LIBRARY_PATH": "/opt/driver", "CUDA_VISIBLE_DEVICES": "1", "PATH": "/home/v/secret-project/bin"}.items():
+        monkeypatch.setenv(k, v)
+    env = ossandbox.clean_env()
+    assert set(env) == own | {"CUDA_VISIBLE_DEVICES"} and env["CUDA_VISIBLE_DEVICES"] == "1"
+    assert "secret-project" not in env["PATH"]
+
+
+@pytest.mark.parametrize("system,program", [("linux", "/usr/bin/bwrap"), ("darwin", "/usr/bin/sandbox-exec")])
+def test_every_launch_uses_the_short_list(monkeypatch, tmp_path, system, program):
+    started = {}
+    monkeypatch.setattr(ossandbox, "SYSTEM", system)
+    monkeypatch.setattr(ossandbox, "linux_problem", lambda: None)
+    monkeypatch.setattr(ossandbox.shutil, "which", lambda n: f"/usr/bin/{n}")
+    monkeypatch.setattr(ossandbox.subprocess, "Popen", lambda args, **kw: started.update(kw, program=args[0]))
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-1")
+    ossandbox.launch(["x"], [tmp_path], tmp_path)
+    assert started["env"] == ossandbox.clean_env() and "OPENAI_API_KEY" not in started["env"]
+    assert started["program"] == program                              # found with the worker's PATH, not the short one
+
+
+@pytest.mark.skipif(not LIVE, reason="the real OS sandbox")
+def test_live_no_key_reaches_llama_server(real_home, monkeypatch):
+    """What a program started inside the real sandbox, the way the broker starts llama-server, has in its environment."""
+    for k, v in SECRETS.items():
+        monkeypatch.setenv(k, v)
+    folder = store.HOME / "look"
+    folder.mkdir()
+    (folder / "look.py").write_text("import json, os, subprocess, sys\nchild = 'import json, os; print(json.dumps(sorted(os.environ)))'\n"
+                                    ""
+                                    "p = subprocess.Popen([sys.executable, '-I', '-S', '-c', child], stdin=subprocess.PIPE, stdout=subprocess.PIPE, "
+                                    "stderr=subprocess.PIPE)\np.stdin.close()\n"
+                                    "print(json.dumps([sorted(os.environ), json.loads(p.stdout.read())]), flush=True)\n")
+    proc = ossandbox.launch([str(ossandbox.python_exe()), "-I", "-S", str(folder / "look.py")],
+                            [*ossandbox.own_folders(), folder], folder)
+    try:
+        seen = json.loads(ossandbox._readline(proc, 60))
+    finally:
+        (getattr(proc, "close", None) or proc.kill)()
+    print("\nSANDBOX-ENVIRONMENT " + json.dumps(seen))
+    for names in seen:
+        assert names and not {n.upper() for n in names} & {n.upper() for n in SECRETS}
+
+
+@pytest.mark.skipif(not LIVE or ossandbox.SYSTEM != "darwin", reason="macOS: what other programs' environment can be seen")
+def test_live_report_whether_macos_shows_other_programs_environment(real_home):
+    """No pass or fail yet (docs/isolation.md, open points): prints whether the sandbox can look up the worker's arguments and variables."""
+    folder = store.HOME / "look"
+    folder.mkdir()
+    (folder / "look.py").write_text("import ctypes, sys\nc = ctypes.CDLL(None, use_errno=True)\nmib = (ctypes.c_int * 3)(1, 49, int(sys.argv[1]))\n"
+                                    "size = ctypes.c_size_t(1 << 20)\nbuf = ctypes.create_string_buffer(size.value)\n"
+                                    "r = c.sysctl(mib, 3, buf, ctypes.byref(size), None, 0)\n"
+                                    "print('refused, errno', ctypes.get_errno()) if r else print('visible,', size.value, 'bytes')\nsys.stdout.flush()\n")
+    proc = ossandbox.launch([str(ossandbox.python_exe()), "-I", "-S", str(folder / "look.py"), str(os.getpid())],
+                            [*ossandbox.own_folders(), folder], folder)
+    print("\nMACOS-OTHER-PROGRAMS " + ossandbox._readline(proc, 30).decode("utf-8", "replace").strip())
+    proc.kill()
+
+
 def test_the_check_itself_sees_files_and_full_folders(tmp_path):
     """selftest.py without a sandbox: everything is open, and it must say so for a file and for a folder, not for an empty one."""
     (tmp_path / "empty").mkdir()
@@ -405,8 +478,9 @@ def test_the_check_itself_sees_files_and_full_folders(tmp_path):
     (tmp_path / "full" / "a.txt").write_text("x")
     closed = [str(tmp_path / n) for n in ("full/a.txt", "full", "empty", "missing")]
     out = subprocess.run([sys.executable, "-I", "-S", str(ossandbox.PKG / "selftest.py"), json.dumps(closed), closed[0], "1"],
-                         capture_output=True, text=True, timeout=60)
+                         capture_output=True, text=True, timeout=60, env={**os.environ, ossandbox.ENV_MARKER: "1"})
     res = json.loads(out.stdout)
+    assert res["environment"] is True
     assert res["opened"] == [0, 1] and res["read_outside"] is True and res["read_model"] is True
 
 
@@ -598,7 +672,7 @@ def test_live_selftest_proves_the_sandbox_closed(real_home):
     res = ossandbox.selftest()
     assert res["ok"], (res, _mac_refused() if ossandbox.SYSTEM == "darwin" else "")
     inside = {"inbound": True} if ossandbox.SYSTEM == "darwin" else {"loopback_inside": True, "spawn_child": True}
-    assert res["checks"] == {"internet": False, "host_loopback": False, "read_outside": False, "read_model": True,
+    assert res["checks"] == {"internet": False, "host_loopback": False, "read_outside": False, "environment": False, "read_model": True,
                              **inside}
 
 

@@ -22,6 +22,7 @@ If that can't be shown, this PC takes no AI jobs from others (fail closed).
 import json
 import os
 import platform
+import shutil
 import socket
 import subprocess
 import sys
@@ -37,7 +38,7 @@ from shanidar.runner import gguf, store
 PKG = Path(__file__).resolve().parent
 SYSTEM = platform.system().lower()
 SELFTEST_TTL_S = 7 * 86400
-SELFTEST_VERSION = 4        # raise it when the checks change: a pass saved by an older version no longer counts
+SELFTEST_VERSION = 5        # raise it when the checks change: a pass saved by an older version no longer counts
 
 
 class SandboxUnavailable(Exception):
@@ -99,7 +100,6 @@ def bwrap_args(command: list[str], read_only: list[Path], devices: list[str], ho
 
 def linux_problem() -> str | None:
     """Why bubblewrap can't work here, in words for the PC's owner (we never ask them to weaken their system)."""
-    import shutil
     if not shutil.which("bwrap"):
         return "bubblewrap isn't installed (sudo apt install bubblewrap, or your distribution's package)"
     try:
@@ -157,6 +157,28 @@ def macos_profile(read_only: list[Path], writable: list[Path]) -> str:
 
 
 # ---------- launching, per OS ----------
+# The only environment variables of the worker that a sandboxed process gets: which graphics card to use and where its driver is.
+# Everything else stays outside, because people keep keys and tokens in theirs. Our own settings (SHANIDAR_*) aren't read inside.
+ENV_KEPT = {"CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "GGML_VK_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES",
+            "HSA_OVERRIDE_GFX_VERSION", "ONEAPI_DEVICE_SELECTOR", "VK_ICD_FILENAMES", "VK_DRIVER_FILES", "MESA_VK_DEVICE_SELECT",
+            "LLAMA_ARG_DEVICE", "LLAMA_ARG_LOG_VERBOSITY"}         # (the last one: only our live tests set it)
+ENV_MARKER = "SHANIDAR_SANDBOX_TEST_MARKER"             # the self-test puts it in the worker's own environment
+
+
+def clean_env() -> dict[str, str]:
+    """The whole environment of a sandboxed process."""
+    kept = {k: v for k, v in os.environ.items() if k.upper() in ENV_KEPT}
+    if SYSTEM == "windows":
+        root = os.environ.get("SystemRoot") or r"C:\Windows"
+        kept["LOCALAPPDATA"] = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData/Local")    # Windows starts no AppContainer
+        # without it, and gives the process its own empty folder in its place
+        return {**kept, "SystemRoot": root, "windir": root, "SystemDrive": root[:2], "PATH": rf"{root}\System32;{root}"}
+    if SYSTEM == "linux" and os.environ.get("LD_LIBRARY_PATH"):
+        kept["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]             # some systems find the graphics driver through it
+    # llama.cpp expects a home folder. This one is empty (Linux) or closed (macOS)
+    return {**kept, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/tmp" if SYSTEM == "linux" else "/private/tmp", "LANG": "C.UTF-8"}
+
+
 def launch(command: list[str], read_only: list[Path], cwd: Path, writable: list[Path] | None = None,
            stderr=subprocess.DEVNULL):
     """Start `command` in this OS's sandbox. Returns a Popen-like object with stdin/stdout pipes (and stderr as
@@ -168,7 +190,7 @@ def launch(command: list[str], read_only: list[Path], cwd: Path, writable: list[
             _, sid = w.container_sid()
             for p in read_only:
                 w.grant_read(sid, p)
-            return w.Sandboxed(command, str(cwd))
+            return w.Sandboxed(command, str(cwd), clean_env())
         except w.SandboxUnavailable as e:
             raise SandboxUnavailable(str(e))
     if SYSTEM == "linux":
@@ -176,12 +198,13 @@ def launch(command: list[str], read_only: list[Path], cwd: Path, writable: list[
         if why:
             raise SandboxUnavailable(why)
         devices = [d for d in GPU_DEVICES if os.path.exists(d)]
-        return subprocess.Popen(bwrap_args(command, read_only, devices, Path.home()), stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=stderr, cwd=str(cwd))
+        args = bwrap_args(command, read_only, devices, Path.home())
+        return subprocess.Popen([shutil.which(args[0]) or args[0], *args[1:]], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=stderr, cwd=str(cwd), env=clean_env())
     if SYSTEM == "darwin":
         profile = macos_profile(read_only, [Path(p).resolve() for p in (writable or [])])
-        return subprocess.Popen(["sandbox-exec", "-p", profile, *command], stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=stderr, cwd=str(cwd))
+        return subprocess.Popen(["/usr/bin/sandbox-exec", "-p", profile, *command], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=stderr, cwd=str(cwd), env=clean_env())
     raise SandboxUnavailable(f"no OS sandbox for {SYSTEM}")
 
 
@@ -285,7 +308,8 @@ def _must_stay_closed(canaries: list[Path], allowed: list[Path]) -> list[str]:
 
 def selftest(model_file: Path | None = None) -> dict:
     """Run selftest.py inside the sandbox. ok only if: no internet, no way to a port this worker listens on,
-    no reading canary files outside the allowed folders (one in the home folder, one elsewhere), the allowed file readable,
+    no reading canary files outside the allowed folders (one in the home folder, one elsewhere), nothing of the worker's
+    environment variables, the allowed file readable,
     and loopback working inside the sandbox (the broker reaches llama-server that way)."""
     allowed_dir = store.HOME / "sandbox-check"
     allowed_dir.mkdir(parents=True, exist_ok=True)
@@ -300,6 +324,7 @@ def selftest(model_file: Path | None = None) -> dict:
         if SYSTEM == "windows":
             from shanidar.runner.ossandbox import windows
             windows.forget_grants()      # so a permission that got lost is put back before it is relied on
+        os.environ[ENV_MARKER] = "this must not be visible in the sandbox"
         canaries = _put_canaries()
         folders = [*own_folders(), allowed_dir]
         closed = _must_stay_closed(canaries, folders)
@@ -325,7 +350,7 @@ def selftest(model_file: Path | None = None) -> dict:
         else:
             opened = [closed[i] for i in checks.pop("opened", [])]
             result["checks"] = checks
-            bad = [k for k in ("internet", "host_loopback", "read_outside") if checks.get(k) is not False]        # not answered counts as open
+            bad = [k for k in ("internet", "host_loopback", "read_outside", "environment") if checks.get(k) is not False]        # not answered counts as open
             if bad:
                 result["reason"] = "the sandbox is NOT closed: " + ", ".join(bad) + (f" ({', '.join(opened)})" if opened else "")
             elif not checks.get("read_model"):
@@ -345,6 +370,7 @@ def selftest(model_file: Path | None = None) -> dict:
         result["reason"] = str(e)
     finally:
         host.close()
+        os.environ.pop(ENV_MARKER, None)
         _remove(canaries)
     try:
         _state_file().write_text(json.dumps(result), encoding="utf-8")
