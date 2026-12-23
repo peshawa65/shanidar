@@ -247,3 +247,147 @@ def test_agent_code_wrapper_always_writes_a_result(tmp_path):
         p = subprocess.run([sys.executable, "-c", script, "null"], capture_output=True, text=True, timeout=30)
         assert p.returncode == 0, p.stderr
         assert check(json.loads((out / "result.json").read_text()), p.stdout), (code, p.stdout)
+
+
+# ---------- big results are saved, and read on with read_result ----------
+
+BIG = "".join(f"line {i:05d}\n" for i in range(1200))                       # 12 characters a line
+
+
+def big_run(c, h, fake, tools=None, log=BIG, result=None):
+    """A run whose first tool call printed a lot; the rest of the fake model's replies follow."""
+    seen, t = fake_worker(c, h, BATCH_CAPS, result or {}, log=log)
+    run = c.post("/agents", json={"goal": "look at it", "model": "local/x", **({"tools": tools} if tools else {})}, headers=h).json()
+    done = run_state(c, h, run["id"])
+    t.join(5)
+    return done, seen
+
+
+def shown(fake, call=-1):
+    return fake.calls[call]["messages"][-1]["content"]
+
+
+def test_a_big_result_is_saved_and_can_be_read_on(tmp_path):
+    fake = FakeModel(tool_call("run_python", {"code": "x"}), tool_call("read_result", {"id": 1, "offset": 1500}, 1),
+                     tool_call("read_result", {"id": 1, "offset": 12000}, 2), tool_call("read_result", {"id": 2}, 3),
+                     tool_call("finish", {"answer": "ok"}))
+    with TestClient(make_app(tmp_path, fake)) as c:
+        h = headers(tmp_path)
+        done, _ = big_run(c, h, fake)
+        full = BIG.strip()
+        first = fake.calls[1]["messages"][-1]["content"]
+        assert full[:1500] in first and full[-500:] in first and "read_result with id 1 and offset 1500" in first and len(first) < 2500
+        assert "read_result" not in fake.calls[0]["tools"] and fake.calls[1]["tools"] == ["run_python", "read_result", "finish"]
+        second = fake.calls[2]["messages"][-1]["content"]
+        assert full[1500:5100] in second and "read on with offset 5100" in second and len(second) <= 4000
+        assert "this is the end" in fake.calls[3]["messages"][-1]["content"]
+        assert "no saved result 2. It has: 1" in fake.calls[4]["messages"][-1]["content"]
+        saved = done["steps"][1]["data"]["saved"]
+        assert (saved["n"], saved["chars"]) == (1, len(full))
+        ws = {w["name"]: w["id"] for w in c.get("/files/workspaces", headers=h).json()}
+        assert set(ws) == {"My files", "Agent results"} and saved["workspace_id"] == ws["Agent results"]
+        [f] = c.get(f"/files/workspaces/{ws['Agent results']}/files", headers=h).json()
+        assert f["name"] == saved["name"] and c.get(f"/files/{f['id']}/content", headers=h).text == full
+        assert c.get("/files/usage", headers=h).json()["used_bytes"] == f["size"]           # it counts toward the storage
+
+
+def test_an_error_with_a_lot_of_output_stays_an_error(tmp_path):
+    fake = FakeModel(tool_call("run_python", {"code": "x"}), tool_call("finish", {"answer": "ok"}))
+    with TestClient(make_app(tmp_path, fake)) as c:
+        done, _ = big_run(c, headers(tmp_path), fake, result={"error": "Traceback: boom"})
+    step = done["steps"][1]
+    seen = json.loads(shown(fake))
+    assert step["state"] == "failed" and seen["error"] == "Traceback: boom" and "read_result with id 1" in seen["note"]
+    assert seen["printed"].endswith("line 01199") and step["data"]["saved"]["chars"] == len(BIG.strip())
+
+
+def test_a_full_storage_cuts_the_result_and_says_so(tmp_path, monkeypatch):
+    from shanidar.coordinator import files
+    monkeypatch.setattr(files, "QUOTA_MB", 0.001)
+    fake = FakeModel(tool_call("run_python", {"code": "x"}), tool_call("finish", {"answer": "ok"}))
+    with TestClient(make_app(tmp_path, fake)) as c:
+        done, _ = big_run(c, headers(tmp_path), fake)
+    assert "only part of this result" in shown(fake) and "not enough space" in shown(fake) and len(shown(fake)) <= 4000
+    assert "line 01199" in shown(fake) and "saved" not in done["steps"][1]["data"] and "not enough space" in done["steps"][1]["data"]["not_saved"]
+    assert "read_result" not in fake.calls[1]["tools"] and done["state"] == "succeeded"
+
+
+@pytest.mark.parametrize("what", ["deleted", "changed", "its number is another file's now", "another run's", "another person's"])
+def test_read_result_never_opens_another_file(tmp_path, what):
+    from shanidar.coordinator import agents, files
+    fake = FakeModel(tool_call("run_python", {"code": "x"}), tool_call("finish", {"answer": "ok"}))
+    with TestClient(make_app(tmp_path, fake)) as c:
+        h = headers(tmp_path)
+        done, _ = big_run(c, h, fake)
+        conn, root = c.app.state.db.conn, c.app.state.storage.root
+        run, saved = agents._run(conn, done["id"]), done["steps"][1]["data"]["saved"]
+        assert "line 00000" in agents.read_result(conn, root, run, {"id": 1})
+        url = f"/files/workspaces/{saved['workspace_id']}/upload"
+        if what == "another run's":
+            assert "no saved result 1" in agents.read_result(conn, root, {**run, "id": run["id"] + 1}, {"id": 1})
+            return
+        if what == "another person's":
+            bob = c.post("/users", json={"name": "bob"}, headers=h).json()["id"]
+            conn.execute("UPDATE files SET user_id = ? WHERE id = ?", (bob, saved["file_id"]))
+        elif what == "changed":
+            assert c.post(url, params={"name": saved["name"], "conflict": "replace"}, content=b"SECRET", headers=h).json()["id"] == saved["file_id"]
+        else:
+            assert c.delete(f"/files/{saved['file_id']}", headers=h).status_code == 200
+            if what.startswith("its number"):
+                assert c.post(url, params={"name": "diary.txt"}, content=b"SECRET", headers=h).json()["id"] == saved["file_id"]
+        out = agents.read_result(conn, root, run, {"id": 1})
+        assert "is gone" in json.loads(out)["error"] and "SECRET" not in out
+        for odd in ({}, {"id": "x"}, {"id": None}, {"id": -1}, {"id": 1, "offset": "a"}, {"id": f"1 OR 1=1"}):
+            assert "error" in json.loads(agents.read_result(conn, root, run, odd))
+        if what != "another person's":                                      # deleting the run leaves the user's own file alone
+            assert c.delete(f"/agents/{run['id']}", headers=h).json()["deleted_files"] == 0
+            if what != "deleted":
+                assert files.get_file(conn, saved["file_id"], {"id": run["user_id"]})
+
+
+def test_saved_results_keep_the_runs_own_privacy_rule(tmp_path):
+    """The run that made them goes on as before. Another run that is given the workspace is private, like with any files."""
+    from shanidar.coordinator import agents
+    fake = FakeModel(tool_call("run_python", {"code": "x"}), tool_call("run_python", {"code": "y"}, 1), tool_call("finish", {"answer": "ok"}))
+    with TestClient(make_app(tmp_path, fake)) as c:
+        h = headers(tmp_path)
+        _, t = fake_worker(c, h, BATCH_CAPS, {}, log=BIG)
+        run = c.post("/agents", json={"goal": "look at it", "model": "local/x"}, headers=h).json()
+        t.join(10)
+        seen, t = fake_worker(c, h, BATCH_CAPS, {}, log="1")
+        done = run_state(c, h, run["id"])
+        t.join(5)
+        assert seen["job"]["classification"] == "public" and not agents.run_is_private(agents._run(c.app.state.db.conn, run["id"]))
+        ws = done["steps"][1]["data"]["saved"]["workspace_id"]
+        fake.replies = [tool_call("run_python", {"code": "z"}), tool_call("finish", {"answer": "ok"})]
+        done, seen = big_run(c, h, fake, tools=["run_python", f"workspace:{ws}"], log="1")
+        assert done["state"] == "succeeded" and seen["job"]["classification"] == "private"
+        assert agents.run_is_private(agents._run(c.app.state.db.conn, done["id"]))
+
+
+def test_deleting_a_run(tmp_path):
+    fake = FakeModel(tool_call("run_python", {"code": "x"}), tool_call("finish", {"answer": "ok"}))
+    with TestClient(make_app(tmp_path, fake)) as c:
+        h = headers(tmp_path)
+        bob = {"Authorization": f"Bearer {c.post('/users', json={'name': 'bob'}, headers=h).json()['api_key']}"}
+        done, _ = big_run(c, h, fake)
+        url, conn = f"/agents/{done['id']}", c.app.state.db.conn
+        assert c.delete(url, headers=bob).status_code == 404
+        assert c.delete(url, headers=h).json() == {"id": done["id"], "deleted": True, "deleted_files": 1}
+        assert c.get(url, headers=h).status_code == 404 and c.delete(url, headers=h).status_code == 404
+        for table in ("agent_steps", "agent_results", "files"):
+            assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+        assert not [p for p in (tmp_path / "files").rglob("*") if p.is_file()]
+        fake.replies = [tool_call("finish", {"answer": "ok"})]                       # copies on people's PCs go by number
+        assert c.post("/agents", json={"goal": "next", "model": "local/x"}, headers=h).json()["id"] == done["id"] + 1
+        run_state(c, h, done["id"] + 1)
+        fake.replies = ["hang"]
+        theirs = c.post("/agents", json={"goal": "wait", "model": "local/x"}, headers=bob).json()["id"]
+        assert c.delete(f"/agents/{theirs}", headers=h).status_code == 404                   # not the host's to delete either
+        r = c.delete(f"/agents/{theirs}", headers=bob)
+        assert r.status_code == 409 and "cancel it first" in r.json()["detail"]
+        c.post(f"/agents/{theirs}/pause", headers=bob)
+        assert c.delete(f"/agents/{theirs}", headers=bob).status_code == 409
+        c.post(f"/agents/{theirs}/cancel", headers=bob)
+        assert c.delete(f"/agents/{theirs}", headers=bob).json()["deleted"] is True
+        assert conn.execute("SELECT COUNT(*) FROM agent_steps WHERE run_id = ?", (theirs,)).fetchone()[0] == 0

@@ -12,7 +12,12 @@ Tools (MVP, no internet, nothing runs on the coordinator itself):
                   prompt -> a model call with the plugin's instructions)
   * workspace:<id> - read/list/write text files in one of the user's file workspaces (on trusted storage;
                   the files never go to a volunteer computer)
+  * read_result - reads on in a big result this same run got earlier (offered once there is one)
   * finish      - ends the run with the final answer
+
+Big results (over RESULT_CHARS) are saved as a file in the user's own "Agent results" workspace. The model gets the beginning,
+the end and read_result. That opens nothing but this run's own results, so it shows the model only what this run already produced,
+and the run's own privacy rule goes on. The files count toward the user's storage and are deleted with the run.
 
 Privacy: a run that can read the user's files sends its model calls as PRIVATE jobs, so file contents only
 ever reach trusted PCs or the user's own (never a volunteer). Runs without file tools are public: a volunteer's PC
@@ -69,11 +74,22 @@ CREATE TABLE IF NOT EXISTS agent_steps (
     finished_at REAL
 );
 CREATE INDEX IF NOT EXISTS agent_steps_run ON agent_steps(run_id, id);
+CREATE TABLE IF NOT EXISTS agent_results (   -- big tool results, saved as files
+    run_id INTEGER NOT NULL REFERENCES agent_runs(id),
+    n INTEGER NOT NULL,                  -- the number the model uses: 1, 2, 3 ... within its run
+    step_id INTEGER NOT NULL UNIQUE,
+    file_id INTEGER NOT NULL,            -- file numbers are given out again, so sha256 must match too
+    sha256 TEXT NOT NULL,
+    PRIMARY KEY (run_id, n)
+);
+CREATE TABLE IF NOT EXISTS agent_last_deleted (id INTEGER NOT NULL);   -- so a deleted run's number is never given out again
 """
 
 HARD_MAX_STEPS = 50
 HARD_MAX_MINUTES = 120
 RESULT_CHARS = 4000          # tool output fed back to the model
+RESULT_START, RESULT_END = 1500, 500   # what the model gets of a longer one that was saved
+RESULTS_WORKSPACE = "Agent results"
 MAX_TOKENS = 2048            # per model call, so a model that rambles on can't hold a GPU indefinitely
 MAX_CALLS_PER_TURN = 8       # tool calls run per model turn; small models sometimes emit dozens of copies
 SYSTEM = (
@@ -94,6 +110,12 @@ FINISH = {"type": "function", "function": {
     "name": "finish", "description": "Finish the task and give the user the final answer.",
     "parameters": {"type": "object", "properties": {"answer": {"type": "string", "description": "The final answer"}},
                    "required": ["answer"]}}}
+READ_RESULT = {"type": "function", "function": {
+    "name": "read_result",
+    "description": "Read on in a big tool result of this task that was saved. You were told its id and which offset comes next.",
+    "parameters": {"type": "object", "properties": {
+        "id": {"type": "integer", "description": "The result's id"},
+        "offset": {"type": "integer", "description": "First character to read"}}, "required": ["id"]}}}
 
 
 class NewRun(BaseModel):
@@ -304,23 +326,128 @@ def agent_code(code: str) -> str:
     ])
 
 
-def _sandbox_result(j: dict) -> str:
+def _sandbox_result(j: dict) -> tuple[str, str | None]:
+    """(what the model gets, everything if that is more)."""
+    lines = [ln.split("] ", 1)[-1] for ln in (j.get("log") or "").splitlines()]
     if j["state"] != "succeeded":
-        log = (j.get("log") or "")[-1500:]
-        return json.dumps({"error": j.get("error") or j["state"], "log": log})
+        log = j.get("log") or ""
+        return json.dumps({"error": j.get("error") or j["state"], "log": log[-1500:]}), log if len(log) > 1500 else None
     res = {k: v for k, v in (j.get("result") or {}).items()
            if k not in ("normalized_seconds", "cpu_score", "wall_seconds")}
-    lines = [ln.split("] ", 1)[-1] for ln in (j.get("log") or "").splitlines()]
     printed = "\n".join(ln for ln in lines if ln and not ln.startswith(("downloaded", "uploading"))).strip()
     if isinstance(res.get("error"), str) and set(res) == {"error"}:  # the code raised (see agent_code)
-        return json.dumps({"error": res["error"], "printed": printed[-1500:]})
-    return json.dumps({"printed": printed[-2500:], **({"output": res} if res else {})})
+        return json.dumps({"error": res["error"], "printed": printed[-1500:]}), printed if len(printed) > 1500 else None
+    short = json.dumps({"printed": printed[-2500:], **({"output": res} if res else {})})
+    if len(printed) <= 2500 and len(short) <= RESULT_CHARS:
+        return short, None
+    return short, "\n\n".join(x for x in (printed, "output: " + json.dumps(res, ensure_ascii=False, indent=1) if res else "") if x)
+
+
+# ---------- big results ----------
+
+def fit_result(conn, root, user: dict, run: dict, step_id: int, tool: str, short: str, full: str | None) -> tuple[str, dict]:
+    """What the model gets of a result, and what to note in the step. A long one is saved as a file first."""
+    full = full if full is not None else short if len(short) > RESULT_CHARS else None
+    if full is None:
+        return short, {}
+    chars = len(full)
+    whole = full.encode("utf-8")
+    if len(whole) > files.MAX_TEXT_BYTES:
+        full = whole[:files.MAX_TEXT_BYTES].decode("utf-8", "ignore")
+    try:
+        ws = next((w for w in files.workspaces(conn, user) if w["name"] == RESULTS_WORKSPACE), None) or files.create_workspace(conn, user, RESULTS_WORKSPACE)
+        f = files.save_text(conn, root, user, ws, f"task {run['id']}, step {step_id}, {tool}.txt"[-200:], full, source="agent")
+    except HTTPException as e:                           # most often: no storage left
+        note = f"only part of this result ({chars:,} characters); the rest couldn't be saved: {e.detail}"
+        cut = _with_note(short, note) or f"[{note}]\n{short[:RESULT_CHARS - len(note) - 10]}"
+        return cut, {"not_saved": str(e.detail), "chars": chars}
+    sha = conn.execute("SELECT sha256 FROM files WHERE id = ?", (f["id"],)).fetchone()["sha256"]
+    with tx(conn):
+        n = conn.execute("SELECT COALESCE(MAX(n), 0) + 1 FROM agent_results WHERE run_id = ?", (run["id"],)).fetchone()[0]
+        conn.execute("INSERT OR REPLACE INTO agent_results(run_id, n, step_id, file_id, sha256) VALUES (?,?,?,?,?)",
+                     (run["id"], n, step_id, f["id"], sha))
+    saved = {"saved": {"n": n, "file_id": f["id"], "workspace_id": f["workspace_id"], "name": f["name"], "chars": len(full)},
+             **({"cut_at_bytes": files.MAX_TEXT_BYTES} if len(full) < chars else {})}
+    first = " (only its first part could be kept)" if len(full) < chars else ""
+    asked = _with_note(short, f"everything it printed, {len(full):,} characters{first}, is saved: read_result with id {n}")
+    if asked:
+        return asked, saved
+    return (f"[big result, {len(full):,} characters{first}, saved as result {n}. Here are its beginning and its end. To read on, call "
+            f"read_result with id {n} and offset {RESULT_START}]\n{full[:RESULT_START]}\n[... {len(full) - RESULT_START - RESULT_END:,} "
+            f"characters left out ...]\n{full[-RESULT_END:]}"), saved
+
+
+def _with_note(short: str, note: str) -> str | None:
+    """An error stays an error (the model must see that first), with a note. None if this result isn't one."""
+    if '"error"' not in short[:12]:
+        return None
+    try:
+        d = json.loads(short)
+        return json.dumps({"error": str(d.pop("error"))[:1800], "note": note, **d})
+    except (ValueError, AttributeError, KeyError):
+        return None
+
+
+def _own_result_file(conn, run: dict, r) -> dict | None:
+    """The file of a saved result, if it is still that file: the user may have deleted or changed it, and its number may be another
+    file's by now."""
+    f = conn.execute("SELECT * FROM files WHERE id = ? AND user_id = ? AND sha256 = ?", (r["file_id"], run["user_id"], r["sha256"])).fetchone()
+    return dict(f) if f else None
+
+
+def read_result(conn, root, run: dict, args: dict) -> str:
+    try:
+        n, off = int(args.get("id") or 0), max(0, int(args.get("offset") or 0))
+    except (TypeError, ValueError):
+        return json.dumps({"error": "give the result's id and the offset as numbers"})
+    r = conn.execute("SELECT * FROM agent_results WHERE run_id = ? AND n = ?", (run["id"], n)).fetchone()
+    if r is None:
+        have = [x["n"] for x in conn.execute("SELECT n FROM agent_results WHERE run_id = ? ORDER BY n", (run["id"],))]
+        return json.dumps({"error": f"this task has no saved result {n}. It has: {', '.join(map(str, have)) or 'none'}"})
+    gone = json.dumps({"error": f"result {n} is gone: the user deleted or changed its file. Run the tool again if you need it"})
+    f = _own_result_file(conn, run, r)
+    if f is None:
+        return gone
+    try:
+        text = files._path(root, f).read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return gone
+    if off >= len(text):
+        return f"[result {n}: end. It has {len(text)} characters.]"
+    part = text[off:off + files.READ_CHUNK]
+    end = off + len(part)
+    return (f"[result {n}: characters {off}-{end} of {len(text)}" + (f"; read on with offset {end}" if end < len(text) else "; this is the end")
+            + f"]\n{part}")
+
+
+def _highest_deleted(conn) -> int:
+    return conn.execute("SELECT COALESCE(MAX(id), 0) FROM agent_last_deleted").fetchone()[0]
+
+
+def delete_run(conn, root, run: dict) -> int:
+    """The run, its steps and its saved results. A result file the user changed since is theirs now, and stays."""
+    n = 0
+    for r in conn.execute("SELECT * FROM agent_results WHERE run_id = ?", (run["id"],)).fetchall():
+        f = _own_result_file(conn, run, r)
+        if f:
+            files.delete_file(conn, root, f)             # 409 if it is being read right now: the run is still there to try again
+            n += 1
+    with tx(conn):
+        for table in ("agent_results", "agent_steps"):
+            conn.execute(f"DELETE FROM {table} WHERE run_id = ?", (run["id"],))
+        conn.execute("DELETE FROM agent_runs WHERE id = ?", (run["id"],))
+        # people keep copies of their runs on their own PC (shanidar sync), by number: a new run must not take the place of an old one
+        conn.execute("INSERT INTO agent_last_deleted SELECT ?", (max(run["id"], _highest_deleted(conn)),))
+        conn.execute("DELETE FROM agent_last_deleted WHERE rowid < (SELECT MAX(rowid) FROM agent_last_deleted)")
+    return n
 
 
 async def run_tool(app, run: dict, user: dict, tool_id: str, args: dict, step_id: int, stop: asyncio.Event,
-                   existing_job: int | None = None) -> tuple[str, dict]:
-    """Executes one tool call. Returns (result text for the model, extra data to store)."""
+                   existing_job: int | None = None) -> tuple[str | tuple[str, str | None], dict]:
+    """Executes one tool call. Returns (result text for the model, or that and everything, see fit_result; extra data to store)."""
     conn = app.state.db.conn
+    if tool_id == "read_result":
+        return read_result(conn, app.state.storage.root, run, args), {}
     if tool_id.startswith("workspace:"):
         return files.agent_call(conn, app.state.storage.root, user, run, _workspace_ids(run["tools"]), tool_id,
                                 args), {}
@@ -471,6 +598,7 @@ def looks_like_tool_call(text: str) -> bool:
     return bool(lines) and sum(bool(_TOOL_TEXT.match(ln)) for ln in lines) * 2 >= len(lines)
 
 
+ALREADY_IN_PARTS = {"workspace:read", "read_result"}      # these have an offset of their own: nothing to save again
 COMMITTING = {"finish", "write_workspace_file"}
 HELD_BACK = ("not done: you asked for this in the same step as reading data, so it couldn't use what you read. "
              "Look at the results above, then call it again.")
@@ -553,6 +681,9 @@ async def loop(app, run_id: int, stop: asyncio.Event) -> None:
             return
         try:
             schemas, names = tool_schemas(conn, user, run["tools"])
+            if conn.execute("SELECT 1 FROM agent_results WHERE run_id = ?", (run_id,)).fetchone():
+                schemas.insert(-1, READ_RESULT)
+                names["read_result"] = "read_result"
         except HTTPException as e:
             _add_step(conn, run_id, "error", content=f"A tool isn't available any more: {e.detail}")
             _set_state(conn, run_id, "failed", error=str(e.detail))
@@ -597,6 +728,12 @@ async def loop(app, run_id: int, stop: asyncio.Event) -> None:
                     return  # paused or cancelled mid-tool; the step stays 'running' and resumes later
                 except HTTPException as e:
                     result, extra = json.dumps({"error": str(e.detail)}), {}
+                short, full = result if isinstance(result, tuple) else (result, None)
+                if tool_id in ALREADY_IN_PARTS:
+                    result = short
+                else:
+                    result, saved = fit_result(conn, app.state.storage.root, user, run, step_id, name, short, full)
+                    extra = {**extra, **saved}
                 failed = '"error"' in result[:12]
                 _update_step(conn, step_id, content=result, state="failed" if failed else "done", finished_at=now(),
                              data={**extra, "seconds": round(time.monotonic() - started, 2)})
@@ -731,9 +868,9 @@ def register(app: FastAPI) -> None:
         t = now()
         with tx(conn):
             cur = conn.execute(
-                "INSERT INTO agent_runs(user_id, goal, model, tools, max_steps, max_seconds, state, run_started_at,"
-                " created_at, updated_at) VALUES (?,?,?,?,?,?,'running',?,?,?)",
-                (user["id"], body.goal.strip(), body.model, json.dumps(tools_), body.max_steps,
+                "INSERT INTO agent_runs(id, user_id, goal, model, tools, max_steps, max_seconds, state, run_started_at,"
+                " created_at, updated_at) VALUES ((SELECT MAX(?, COALESCE(MAX(id), 0)) + 1 FROM agent_runs),?,?,?,?,?,?,'running',?,?,?)",
+                (_highest_deleted(conn), user["id"], body.goal.strip(), body.model, json.dumps(tools_), body.max_steps,
                  body.max_minutes * 60, t, t, t))
         runner(request).start(cur.lastrowid)
         return _view(conn, _run(conn, cur.lastrowid))
@@ -749,6 +886,22 @@ def register(app: FastAPI) -> None:
     async def detail(run_id: int, request: Request, user=user_dep):
         conn = conn_of(request)
         return _view(conn, owned(conn, run_id, user), with_steps=True)
+
+    @r.delete("/{run_id}")
+    async def delete(run_id: int, request: Request, user=user_dep):
+        """Only your own, and only when it has ended. Removes its steps and the big results it saved in your files."""
+        conn = conn_of(request)
+        run = owned(conn, run_id, user)
+        if run["user_id"] != user["id"]:
+            raise HTTPException(404, "agent run not found")
+        task = runner(request).tasks.get(run_id)
+        if run["state"] in ("running", "paused"):
+            raise HTTPException(409, f"this run is {run['state']}: cancel it first, then delete it")
+        if task and not task.done():                         # cancelled a moment ago: its last step is still being written
+            await asyncio.wait([task], timeout=5)
+            if not task.done():
+                raise HTTPException(409, "this run is still stopping. Try again in a few seconds")
+        return {"id": run_id, "deleted": True, "deleted_files": delete_run(conn, request.app.state.storage.root, run)}
 
     @r.post("/{run_id}/pause")
     async def pause(run_id: int, request: Request, user=user_dep):
