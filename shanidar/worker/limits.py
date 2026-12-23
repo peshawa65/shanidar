@@ -166,18 +166,24 @@ class LiveLimits:
     """Cached view of limits.json, re-read at most every `every` seconds."""
 
     def __init__(self, home: Path, every: float = 5.0):
-        self.home, self.every, self._at, self._mtime = Path(home), every, 0.0, None
+        self.home, self.every, self._at, self._seen = Path(home), every, 0.0, None
         self.limits, self.problems = Limits(), []
 
     def get(self) -> Limits:
         if time.monotonic() - self._at >= self.every:
             self._at = time.monotonic()
-            p = self.home / FILE_NAME
-            mtime = p.stat().st_mtime if p.exists() else None
-            if mtime != self._mtime:
-                self._mtime = mtime
+            # The text itself is compared, not the time it was saved: two edits within one clock tick have the same time, and the
+            # second one ("only my jobs", for example) would never be noticed.
+            try:
+                seen = (self.home / FILE_NAME).read_bytes()
+            except FileNotFoundError:
+                seen = None
+            except OSError as e:
+                seen = str(e)                       # load() says what that means
+            if seen != self._seen:
+                self._seen = seen
                 self.limits, self.problems = load(self.home)
-                if mtime is not None and not self.problems:
+                if seen is not None and not self.problems:
                     remember(self.home, self.limits)
                 for msg in self.problems:
                     print(f"[limits] {msg}")

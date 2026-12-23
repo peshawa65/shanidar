@@ -243,7 +243,6 @@ def test_worker_pauses_outside_hours_and_uses_the_owners_ram_threshold(tmp_path,
     now = datetime.now()
     closed = f"{(now.hour + 2) % 24:02d}:00-{(now.hour + 3) % 24:02d}:00"     # a window that excludes now
     (tmp_path / "limits.json").write_text(json.dumps({"hours": closed, "min_free_ram_mb": 800}))
-    w.live_limits._mtime = -1  # force a re-read in this test
     assert w.paused and "outside the owner's hours" in w.outside_hours()
     seen = {}
     monkeypatch.setattr(idle, "low_memory", lambda **kw: seen.update(kw))

@@ -1,5 +1,6 @@
 """A mistake in limits.json must never make a PC share more than its owner meant."""
 import json
+import os
 
 import pytest
 
@@ -44,10 +45,18 @@ def test_the_last_good_settings_stay_in_use_also_after_a_restart(tmp_path):
     good = live.get()
     for text in BROKEN:
         write(tmp_path, text)
-        live._mtime = -1                                                        # (two edits within one clock tick)
         assert live.get() == good and "last good settings stay" in live.problems[0]
         assert LiveLimits(tmp_path, every=0).get() == good                       # a worker started now, and `worker status`
         assert load(tmp_path)[0] == good
+
+
+def test_two_edits_saved_at_the_same_moment_are_both_noticed(tmp_path):
+    """The second one used to be missed for good, because only the time of saving was compared."""
+    live = LiveLimits(tmp_path, every=0)
+    for only_mine in (False, True, False):
+        write(tmp_path, {"only_my_jobs": only_mine})
+        os.utime(tmp_path / FILE_NAME, (1_800_000_000, 1_800_000_000))
+        assert live.get().only_my_jobs is only_mine
 
 
 def test_one_mistake_does_not_undo_the_rest_of_the_edit(tmp_path):
@@ -55,7 +64,6 @@ def test_one_mistake_does_not_undo_the_rest_of_the_edit(tmp_path):
     write(tmp_path, {"hours": "22:00-07:00", "use_gpu": False})
     live.get()
     write(tmp_path, {"hours": "22-7", "only_my_jobs": True, "max_cpus": 1})        # the owner tightens two things and mistypes one
-    live._mtime = -1
     lim = live.get()
     assert (lim.hours, lim.only_my_jobs, lim.max_cpus, lim.use_gpu) == ("22:00-07:00", True, 1, True)
     assert live.problems == ['hours must look like "22:00-07:00" (or null for any time) (the last good value stays in use)']
