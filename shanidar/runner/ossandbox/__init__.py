@@ -38,7 +38,7 @@ from shanidar.runner import gguf, store
 PKG = Path(__file__).resolve().parent
 SYSTEM = platform.system().lower()
 SELFTEST_TTL_S = 7 * 86400
-SELFTEST_VERSION = 5        # raise it when the checks change: a pass saved by an older version no longer counts
+SELFTEST_VERSION = 6        # raise it when the checks change: a pass saved by an older version no longer counts
 
 
 class SandboxUnavailable(Exception):
@@ -122,6 +122,13 @@ MACOS_FILES = ("/", "/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/d
 MACOS_LINKS = ("/etc", "/tmp", "/var", "/private", "/private/etc", "/private/var", "/private/var/db")
 
 
+# Other programs of this Mac: which ones run, how they were started and their environment variables (people keep keys there). Two
+# ways lead to them, process-info and sysctl (kern.proc.*, kern.procargs2.*). Only looking at itself is allowed.
+MACOS_OTHER_PROGRAMS = """(deny process-info*)
+(allow process-info* (target self))
+(deny sysctl-read (sysctl-name-prefix "kern.proc"))"""
+
+
 def _homebrew(read_only: list[Path]) -> list[Path]:
     """Homebrew's Python loads libraries from Homebrew's other programs. They are opened only if that is the Python in use."""
     roots = {p for own in read_only for p in own.parents if str(p) in ("/opt/homebrew", "/usr/local") and p / "Cellar" in own.parents}
@@ -153,6 +160,7 @@ def macos_profile(read_only: list[Path], writable: list[Path]) -> str:
 (deny file-write*)
 (allow file-write* (literal "/dev/null"))
 {rw}
+{MACOS_OTHER_PROGRAMS}
 """
 
 
@@ -309,7 +317,7 @@ def _must_stay_closed(canaries: list[Path], allowed: list[Path]) -> list[str]:
 def selftest(model_file: Path | None = None) -> dict:
     """Run selftest.py inside the sandbox. ok only if: no internet, no way to a port this worker listens on,
     no reading canary files outside the allowed folders (one in the home folder, one elsewhere), nothing of the worker's
-    environment variables, the allowed file readable,
+    environment variables, on macOS no looking at other programs either, the allowed file readable,
     and loopback working inside the sandbox (the broker reaches llama-server that way)."""
     allowed_dir = store.HOME / "sandbox-check"
     allowed_dir.mkdir(parents=True, exist_ok=True)
@@ -330,7 +338,7 @@ def selftest(model_file: Path | None = None) -> dict:
         closed = _must_stay_closed(canaries, folders)
         inbound = SYSTEM == "darwin"     # macOS: the worker connects straight to llama-server, no broker
         proc = launch([str(python_exe()), "-I", "-S", str(PKG / "selftest.py"), json.dumps(closed), str(allowed),
-                       str(host.getsockname()[1]), *(["inbound"] if inbound else [])],
+                       str(host.getsockname()[1]), *(["inbound", str(os.getpid())] if inbound else [])],
                       folders,
                       PKG, **({"stderr": subprocess.PIPE} if SYSTEM == "darwin" else {}))
         line = _readline(proc, SELFTEST_TIMEOUT_S)          # fail closed if the sandbox never answers
@@ -350,7 +358,8 @@ def selftest(model_file: Path | None = None) -> dict:
         else:
             opened = [closed[i] for i in checks.pop("opened", [])]
             result["checks"] = checks
-            bad = [k for k in ("internet", "host_loopback", "read_outside", "environment") if checks.get(k) is not False]        # not answered counts as open
+            closed_ways = ("internet", "host_loopback", "read_outside", "environment", *(["other_programs"] if inbound else []))
+            bad = [k for k in closed_ways if checks.get(k) is not False]        # not answered counts as open
             if bad:
                 result["reason"] = "the sandbox is NOT closed: " + ", ".join(bad) + (f" ({', '.join(opened)})" if opened else "")
             elif not checks.get("read_model"):

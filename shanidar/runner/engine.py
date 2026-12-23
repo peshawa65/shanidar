@@ -231,6 +231,10 @@ class Engine:
             return None                                   # your own build: not asked
         if not download and not store.server_installed(backend):
             return None
+        if backend == "metal":
+            # Asking means compiling all of Metal's shaders, and the real start compiles them again: 30 s twice on a small Mac
+            # (measured 2026-12-23). Every Apple Silicon Mac has this GPU; that it works in the sandbox is tested in CI.
+            return None
         exe = store.server_binary(backend)
         at, devices = self._devices.get(exe, (-DEVICES_TTL_S, None))
         if time.monotonic() - at > DEVICES_TTL_S:

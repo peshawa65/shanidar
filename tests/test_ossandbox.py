@@ -343,13 +343,34 @@ def test_selftest_trusts_the_sandbox_only_if_every_check_passes(monkeypatch, che
 def test_selftest_on_macos_needs_the_worker_to_reach_inside(monkeypatch, inbound, ok):
     """macOS has no broker: the worker connects straight to llama-server, so THAT is what must work there."""
     monkeypatch.setattr(ossandbox, "SYSTEM", "darwin")
-    first = {"listen_port": 0, "internet": False, "host_loopback": False, "read_outside": False, "environment": False, "read_model": True}
+    first = {"listen_port": 0, "internet": False, "host_loopback": False, "read_outside": False, "environment": False, "other_programs": False,
+             "read_model": True}
     proc = FakeProc(json.dumps(first).encode() + b"\n", more=[json.dumps({"inbound": inbound}).encode() + b"\n"])
     res, seen = _selftest_with(monkeypatch, proc)
-    assert seen["command"][-1] == "inbound"
+    assert seen["command"][-2:] == ["inbound", str(os.getpid())]
     assert res["ok"] is ok and res["checks"]["inbound"] is inbound and "listen_port" not in res["checks"]
     if not ok:
         assert "can't connect to a program listening inside the sandbox" in res["reason"]
+
+
+@pytest.mark.parametrize("answer", [{"other_programs": True}, {}])
+def test_selftest_on_macos_fails_if_other_programs_can_be_seen(monkeypatch, answer):
+    monkeypatch.setattr(ossandbox, "SYSTEM", "darwin")
+    first = {"listen_port": 0, "internet": False, "host_loopback": False, "read_outside": False, "environment": False, "read_model": True, **answer}
+    res, _ = _selftest_with(monkeypatch, FakeProc(json.dumps(first).encode() + b"\n", more=[b'{"inbound": true}\n']))
+    assert not res["ok"] and res["reason"] == "the sandbox is NOT closed: other_programs"
+
+
+def test_macos_profile_lets_a_program_look_only_at_itself():
+    lines = ossandbox.macos_profile([P("/Users/v/m")], []).strip().splitlines()
+    assert lines[-3:] == ["(deny process-info*)", "(allow process-info* (target self))", '(deny sysctl-read (sysctl-name-prefix "kern.proc"))']
+
+
+def test_metal_is_not_asked_for_its_devices(monkeypatch):
+    """It would compile every shader once more than needed (30 s on a small Mac)."""
+    monkeypatch.setattr(store, "server_installed", lambda b: True)
+    monkeypatch.setattr(store, "server_binary", lambda b=None, progress=None: pytest.fail("not needed"))
+    assert os_engine.OsSandboxEngine(idle_s=0).gpu_devices("metal") is None
 
 
 def test_selftest_on_macos_says_what_went_wrong(monkeypatch):
@@ -456,19 +477,118 @@ def test_live_no_key_reaches_llama_server(real_home, monkeypatch):
         assert names and not {n.upper() for n in names} & {n.upper() for n in SECRETS}
 
 
-@pytest.mark.skipif(not LIVE or ossandbox.SYSTEM != "darwin", reason="macOS: what other programs' environment can be seen")
-def test_live_report_whether_macos_shows_other_programs_environment(real_home):
-    """No pass or fail yet (docs/isolation.md, open points): prints whether the sandbox can look up the worker's arguments and variables."""
+# What a program in the macOS sandbox can find out about another program of the same user. Run with that program's process id.
+LOOK = """
+import ctypes, json, os, subprocess, sys
+pid, c, out = int(sys.argv[1]), ctypes.CDLL(None, use_errno=True), {}
+def sysctl(name, *mib):
+    size, buf = ctypes.c_size_t(1 << 22), ctypes.create_string_buffer(1 << 22)
+    if c.sysctl((ctypes.c_int * len(mib))(*mib), len(mib), buf, ctypes.byref(size), None, ctypes.c_size_t(0)):
+        out[name] = 'refused ' + str(ctypes.get_errno())
+    else:
+        out[name] = size.value
+        if b'MARKER-IN-ANOTHER-PROGRAM' in buf.raw[:size.value]:
+            out[name + ' shows its environment'] = True
+sysctl('procargs2', 1, 49, pid)
+sysctl('proc.pid', 1, 14, 1, pid)
+sysctl('proc.all', 1, 14, 0)
+sysctl('own procargs2', 1, 49, os.getpid())
+buf = ctypes.create_string_buffer(4096)
+out['pidpath'] = c.proc_pidpath(pid, buf, 4096)
+out['listallpids'] = c.proc_listallpids(ctypes.create_string_buffer(1 << 16), 1 << 16)
+try:
+    os.kill(pid, 0); out['signal'] = 'allowed'
+except OSError as e:
+    out['signal'] = 'refused ' + str(e.errno)
+try:
+    r = subprocess.run(['/bin/ps', 'eww', '-p', str(pid)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+    out['ps'] = [r.returncode, len(r.stdout), b'MARKER-IN-ANOTHER-PROGRAM' in r.stdout]
+except Exception as e:
+    out['ps'] = type(e).__name__
+print(json.dumps(out), flush=True)
+"""
+SELF_ONLY = "(deny process-info*)\n(allow process-info* (target self))"
+VARIANTS = {
+    "0 nothing closed": "",
+    "1 process-info": SELF_ONLY,
+    "2 sysctl kern.proc": '(deny sysctl-read (sysctl-name-prefix "kern.proc"))',
+    "3 both (what Shanidar uses)": ossandbox.MACOS_OTHER_PROGRAMS,
+    "4 sysctl by regex": SELF_ONLY + '\n(deny sysctl-read (sysctl-name-regex #"^kern[.]proc"))',
+    "5 both, and signals": ossandbox.MACOS_OTHER_PROGRAMS + "\n(deny signal)\n(allow signal (target self))",
+    "6 all sysctl except hardware and system": SELF_ONLY + '\n(deny sysctl-read)\n(allow sysctl-read (sysctl-name-prefix "hw.") '
+    '(sysctl-name-prefix "machdep.") (sysctl-name-prefix "kern.os") (sysctl-name-prefix "vm.") (sysctl-name "kern.version") '
+    '(sysctl-name "kern.hostname") (sysctl-name "kern.argmax") (sysctl-name "kern.bootargs") (sysctl-name "kern.usrstack64"))',
+}
+
+
+@pytest.fixture()
+def someone_else():
+    """Another program of the same user, with a "key" in its environment."""
+    p = subprocess.Popen([sys.executable, "-c", "import time; print('up', flush=True); time.sleep(600)"], stdout=subprocess.PIPE,
+                         env={**os.environ, "MY_API_KEY": "MARKER-IN-ANOTHER-PROGRAM"})
+    p.stdout.readline()
+    yield p
+    p.kill()
+    p.wait()
+
+
+def _look(folder: Path, pid: int) -> dict:
+    proc = ossandbox.launch([str(ossandbox.python_exe()), "-I", "-S", str(folder / "look.py"), str(pid)],
+                            [*ossandbox.own_folders(), folder], folder, stderr=subprocess.PIPE)
+    line = ossandbox._readline(proc, 30)
+    proc.kill()
+    if not line.strip():
+        return {"no answer": proc.stderr.read(400).decode("utf-8", "replace")}
+    return json.loads(line)
+
+
+@pytest.mark.skipif(not LIVE or ossandbox.SYSTEM != "darwin", reason="macOS: other programs, for real")
+def test_live_macos_shows_no_other_program(real_home, someone_else):
     folder = store.HOME / "look"
     folder.mkdir()
-    (folder / "look.py").write_text("import ctypes, sys\nc = ctypes.CDLL(None, use_errno=True)\nmib = (ctypes.c_int * 3)(1, 49, int(sys.argv[1]))\n"
-                                    "size = ctypes.c_size_t(1 << 20)\nbuf = ctypes.create_string_buffer(size.value)\n"
-                                    "r = c.sysctl(mib, 3, buf, ctypes.byref(size), None, 0)\n"
-                                    "print('refused, errno', ctypes.get_errno()) if r else print('visible,', size.value, 'bytes')\nsys.stdout.flush()\n")
-    proc = ossandbox.launch([str(ossandbox.python_exe()), "-I", "-S", str(folder / "look.py"), str(os.getpid())],
-                            [*ossandbox.own_folders(), folder], folder)
-    print("\nMACOS-OTHER-PROGRAMS " + ossandbox._readline(proc, 30).decode("utf-8", "replace").strip())
-    proc.kill()
+    (folder / "look.py").write_text(LOOK)
+    outside = json.loads(subprocess.run([sys.executable, str(folder / "look.py"), str(someone_else.pid)], capture_output=True, timeout=30).stdout)
+    inside = _look(folder, someone_else.pid)
+    print("\nMACOS-OTHER-PROGRAMS " + json.dumps({"outside": outside, "inside": inside}))
+    assert outside.get("procargs2 shows its environment"), outside            # or this test would prove nothing
+    assert "MARKER" not in json.dumps(inside) and "no answer" not in inside, inside
+    assert not [k for k in inside if "shows its environment" in k] and inside["ps"] != [0, inside["ps"][1], True], inside
+    for way in ("procargs2", "proc.pid", "proc.all"):
+        assert str(inside[way]).startswith("refused") or inside[way] == 0, (way, inside)
+    assert inside["pidpath"] <= 0, inside
+
+
+@pytest.mark.skipif(not LIVE or ossandbox.SYSTEM != "darwin", reason="macOS: which rule closes what, and what it costs")
+def test_live_macos_report_every_variant(real_home, someone_else, monkeypatch):
+    """No pass or fail: one run prints, for every variant of the rules, what stays visible and whether llama.cpp still finds Metal. Asking
+    llama.cpp for its devices compiles all shaders, so the first two lines also say what the closed shader cache costs."""
+    folder = store.HOME / "look"
+    folder.mkdir()
+    (folder / "look.py").write_text(LOOK)
+    exe = store.server_binary("metal")
+    ask = [str(exe), "--list-devices"]
+    for n in (1, 2):
+        t0 = time.time()
+        subprocess.run(ask, capture_output=True, timeout=90, cwd=exe.parent)
+        print(f"\nMACOS-METAL outside the sandbox, time {n}: {time.time() - t0:.1f} s")
+    for name, rules in VARIANTS.items():
+        monkeypatch.setattr(ossandbox, "MACOS_OTHER_PROGRAMS", rules)
+        seen = _look(folder, someone_else.pid)
+        t0, out = time.time(), []
+        proc = ossandbox.launch(ask, [exe.parent], exe.parent, stderr=subprocess.PIPE)
+        errors = threading.Thread(target=lambda p=proc: out.append(p.stderr.read()), daemon=True)      # or a full pipe would stop it
+        errors.start()
+        killer = threading.Timer(75, proc.kill)
+        killer.start()
+        listing = proc.stdout.read().decode("utf-8", "replace")
+        killer.cancel()
+        errors.join(5)
+        gpu = [ln.strip() for ln in listing.splitlines() if "MTL" in ln or "Metal" in ln]
+        report = {"sees": seen, "metal": gpu[:1] or "NOT FOUND", "seconds": round(time.time() - t0, 1)}
+        if not gpu or "no answer" in seen:
+            report["stderr"] = b"".join(out).decode("utf-8", "replace")[-600:]
+        print(f"\nMACOS-VARIANT {name}: {json.dumps(report)}")
+    print("\nMACOS-REFUSED " + _mac_refused("5m"))
 
 
 def test_the_check_itself_sees_files_and_full_folders(tmp_path):
@@ -725,7 +845,7 @@ def real_home(monkeypatch):
 def test_live_selftest_proves_the_sandbox_closed(real_home):
     res = ossandbox.selftest()
     assert res["ok"], (res, _mac_refused() if ossandbox.SYSTEM == "darwin" else "")
-    inside = {"inbound": True} if ossandbox.SYSTEM == "darwin" else {"loopback_inside": True, "spawn_child": True}
+    inside = {"inbound": True, "other_programs": False} if ossandbox.SYSTEM == "darwin" else {"loopback_inside": True, "spawn_child": True}
     assert res["checks"] == {"internet": False, "host_loopback": False, "read_outside": False, "environment": False, "read_model": True,
                              **inside}
 
@@ -828,9 +948,9 @@ def test_live_llama_server_in_the_macos_sandbox(real_home, monkeypatch):
         e.stop()
 
 
-def _mac_refused() -> str:
+def _mac_refused(last: str = "3m") -> str:
     """What sandbox-exec refused in the last minutes, from macOS's own log: says which rule is missing."""
-    r = subprocess.run(["/usr/bin/log", "show", "--last", "3m", "--style", "compact", "--predicate",
+    r = subprocess.run(["/usr/bin/log", "show", "--last", last, "--style", "compact", "--predicate",
                         'eventMessage CONTAINS "deny(1)" AND (eventMessage CONTAINS "llama" OR eventMessage CONTAINS "python")'],
                        capture_output=True, text=True, timeout=120)
     return "refused by the sandbox:\n" + "\n".join(sorted({ln.split("Sandbox: ")[-1] for ln in r.stdout.splitlines()})[:60])
