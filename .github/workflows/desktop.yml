@@ -78,8 +78,14 @@ jobs:
 
       # Open it, chat, try a Hugging Face model in the system's sandbox, kill it, and check that nothing is left.
       - name: Try the real app (Windows, macOS)
+        id: try
         if: runner.os != 'Linux'
         run: uv run --no-sync python desktop/smoke.py "${{ matrix.app }}" --chat --outside
+
+      # Also when the step above failed: the two together show where the sandbox leaves files readable.
+      - name: Try it again with its data in the home folder (macOS)
+        if: runner.os == 'macOS' && !cancelled() && steps.try.outcome != 'skipped'
+        run: uv run --no-sync python desktop/smoke.py "${{ matrix.app }}" --outside --in-home
 
       - name: Try the real app (Linux, installed from the .deb)
         if: runner.os == 'Linux'

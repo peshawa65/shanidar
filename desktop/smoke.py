@@ -1,10 +1,12 @@
-"""End-to-end check of the packaged desktop app, on any system: python desktop/smoke.py <the app's program> [--chat] [--outside]
+"""End-to-end check of the packaged desktop app, on any system: python desktop/smoke.py <the app's program> [--chat] [--outside] [--in-home]
 
 It opens the real app with its own empty folder, in "Use AI on this PC" mode, and checks that the window loads, the gateway
 answers on 127.0.0.1 only, a second launch ends itself, and that nothing is left after the app is killed.
 --chat also downloads smollm2:135m (145 MB) and asks it something, so the model engine is running when the app is killed.
---outside also adds a model from Hugging Face, which runs only inside the system's sandbox. If this system's sandbox can't be
-used, the app must say so instead of running it.
+--outside also adds a model from Hugging Face, which runs only inside the system's sandbox. If the app says the sandbox can't be
+used here, that is a failure too: the app is right to refuse, but the sandbox has a gap.
+--in-home keeps the app's data in the home folder, where people have it, instead of the temporary folder. Test both: the sandbox
+must hide the owner's files wherever they are.
 Needs psutil and httpx."""
 import json
 import os
@@ -117,7 +119,7 @@ def look(app: Path, chat: bool, outside: bool, home: Path, env: dict, began: flo
         assert found["state"] == "succeeded", found["error"]
         found = found["result"]
         if found["problem"]:
-            return f"can't run here, and the app says so: {found['problem']}"
+            raise AssertionError(f"not run, because the sandbox can't be used here. The app refuses and says: {found['problem']}")
         pull({"model": found["name"], "lookup_id": found["lookup_id"]})
         return ask(found["name"])
 
@@ -147,7 +149,8 @@ def look(app: Path, chat: bool, outside: bool, home: Path, env: dict, began: flo
 
 if __name__ == "__main__":
     flags = set(sys.argv[2:])
-    with tempfile.TemporaryDirectory(prefix="shanidar-smoke-", ignore_cleanup_errors=True) as d:
+    where = Path.home() if "--in-home" in flags else None
+    with tempfile.TemporaryDirectory(prefix="shanidar-smoke-", ignore_cleanup_errors=True, dir=where) as d:
         try:
             main(Path(sys.argv[1]).resolve(), "--chat" in flags, "--outside" in flags, Path(d))
         except BaseException:
