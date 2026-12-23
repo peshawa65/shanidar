@@ -23,5 +23,5 @@ $bin = (& $uv tool dir --bin).Trim()
 Write-Host ''
 Write-Host "Shanidar is installed in $bin" -ForegroundColor Green
 Write-Host 'Open a NEW terminal, then for example:'
-Write-Host '  shanidar pull gemma3:4b      download an AI model (3.3 GB, plus up to 0.7 GB for the engine)'
+Write-Host '  shanidar pull gemma3:4b      download an AI model (3.3 GB)'
 Write-Host '  shanidar run gemma3:4b       chat with it, on this PC only'

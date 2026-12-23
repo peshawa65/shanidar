@@ -24,10 +24,11 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 from shanidar import frozen
-from shanidar.runner import store
+from shanidar.runner import gguf, store
 
 PKG = Path(__file__).resolve().parent
 SYSTEM = platform.system().lower()
@@ -95,6 +96,11 @@ def macos_profile(read_only: list[Path], writable: list[Path], home: Path) -> st
     """Seatbelt profile: no outgoing network at all (also not to this Mac's own services), only accepting the
     worker's connection on localhost; nothing in the user's home folder readable except what's listed."""
     ro = "\n".join(f'  (subpath "{p}")' for p in read_only)
+    # A program started from inside the home folder looks at the folders above itself to find out where it is. It may see THAT they
+    # exist (type, size, dates), one by one, but not what is in them: no list of files, no contents.
+    above = sorted({str(q) for p in read_only for q in p.parents if q == home or home in q.parents})
+    up = "\n".join(f'  (literal "{q}")' for q in above)
+    up = f"(allow file-read-metadata\n{up})" if above else ""
     rw = "\n".join(f'  (subpath "{p}")' for p in writable)
     return f"""(version 1)
 (allow default)
@@ -104,6 +110,7 @@ def macos_profile(read_only: list[Path], writable: list[Path], home: Path) -> st
 (deny file-read* (subpath "{home}"))
 (allow file-read*
 {ro})
+{up}
 (deny file-write*)
 (allow file-write*
 {rw}
@@ -193,11 +200,14 @@ def selftest(model_file: Path | None = None) -> dict:
     host.listen(1)
     result = {"ok": False, "system": SYSTEM, "at": time.time(), "version": SELFTEST_VERSION}
     try:
+        if SYSTEM == "windows":
+            from shanidar.runner.ossandbox import windows
+            windows.forget_grants()      # so a permission that got lost is put back before it is relied on
         inbound = SYSTEM == "darwin"     # macOS: the worker connects straight to llama-server, no broker
         proc = launch([str(python_exe()), "-I", "-S", str(PKG / "selftest.py"), str(canary), str(allowed),
                        str(host.getsockname()[1]), *(["inbound"] if inbound else [])],
                       [*own_folders(), allowed_dir],
-                      PKG)
+                      PKG, **({"stderr": subprocess.PIPE} if SYSTEM == "darwin" else {}))
         line = _readline(proc, SELFTEST_TIMEOUT_S)          # fail closed if the sandbox never answers
         if inbound and line.strip():
             line = _check_inbound(proc, line)
@@ -209,7 +219,9 @@ def selftest(model_file: Path | None = None) -> dict:
             proc.close()
         checks = json.loads(line) if line.strip() else None
         if checks is None:
-            result["reason"] = "the self-test produced no answer inside the sandbox"
+            said = _readline(types.SimpleNamespace(stdout=proc.stderr, kill=proc.kill), 2) if SYSTEM == "darwin" and proc.stderr else b""
+            result["reason"] = "the self-test produced no answer inside the sandbox" + (
+                f" ({gguf.plain(said.decode('utf-8', 'replace').strip(), 200)})" if said.strip() else "")
         else:
             result["checks"] = checks
             bad = [k for k in ("internet", "host_loopback", "read_outside") if checks.get(k)]

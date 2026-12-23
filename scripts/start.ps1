@@ -52,7 +52,10 @@ Save-PidFile $pidFile $pids
 $ts = 'C:\Program Files\Tailscale\tailscale.exe'
 $remote = $null
 if (-not $NoTailscale -and (Test-Path $ts)) {
+    # Windows PowerShell stops at anything a program writes to its error output, and Tailscale writes warnings there
+    $ErrorActionPreference = 'Continue'
     $st = & $ts status --json 2>$null | ConvertFrom-Json
+    $ErrorActionPreference = 'Stop'
     if ($st.BackendState -eq 'Running') {
         & $ts serve --bg 8000 | Out-Null
         $remote = 'https://' + $st.Self.DNSName.TrimEnd('.')

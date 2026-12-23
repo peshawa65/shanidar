@@ -51,12 +51,17 @@ VULKAN_HEADROOM = 0.85   # Vulkan/Metal can't tell us what's free right now: lea
 
 
 def gpu_free_mb(backend: str) -> int | None:
-    """Memory the model may use on the GPU: measured free VRAM for NVIDIA (CUDA); for AMD/Intel (Vulkan) and Apple
-    Silicon (Metal) the detected size with headroom. None if unknown (then a modest context is chosen)."""
+    """Memory the model may use on the GPU: measured free VRAM for NVIDIA (with CUDA or Vulkan); for AMD/Intel and Apple
+    Silicon the detected size with headroom. None if unknown (then a modest context is chosen)."""
     if backend == "cuda":
         return free_vram_mb()
     from shanidar.runner import gpu
-    mb = gpu.usable_mb(gpu.detect())
+    found = gpu.detect()
+    if found["vendor"] == "nvidia" and not os.environ.get("SHANIDAR_GPU_MEMORY_MB"):
+        free = free_vram_mb()
+        if free is not None:
+            return free
+    mb = gpu.usable_mb(found)
     return int(mb * VULKAN_HEADROOM) if mb else None
 
 
@@ -183,6 +188,10 @@ class Engine:
         model_file = next(d / f["path"] for f in meta["files"] if f["role"] == "model")
         mmproj = next((d / f["path"] for f in meta["files"] if f["role"] == "mmproj"), None)
         backend = self.backend or store.pick_backend()
+        if backend == "vulkan" and not self.backend and self.use_gpu and store.cuda_works() and self.gpu_devices(backend) == []:
+            # an NVIDIA card with a good driver, but no Vulkan on this PC (some Linux systems): CUDA doesn't need it
+            print("[runner] llama.cpp sees no graphics card through Vulkan here: using NVIDIA's CUDA engine instead (a bigger download)")
+            backend = "cuda"
         gpu_backend = backend in GPU_BACKENDS and os.environ.get("SHANIDAR_RUNNER_CPU") != "1"
         failed = gpu_failures(self.FAILURES).get(name)
         if gpu_backend and not self.use_gpu:

@@ -21,7 +21,7 @@ main() {
   echo
   echo "Shanidar is installed in $("$UV" tool dir --bin)"
   echo "Open a NEW terminal, then for example:"
-  echo "  shanidar pull gemma3:4b      download an AI model (3.3 GB, plus up to 0.7 GB for the engine)"
+  echo "  shanidar pull gemma3:4b      download an AI model (3.3 GB)"
   echo "  shanidar run gemma3:4b       chat with it, on this PC only"
 }
 main

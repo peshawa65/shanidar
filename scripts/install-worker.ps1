@@ -109,7 +109,9 @@ $cli = Join-Path $venv 'Scripts\shanidar.exe'
 Say ''
 Say "Testing this PC's AI sandbox (about 20 seconds)..."
 $state = $null
+$ErrorActionPreference = 'Continue'      # Windows PowerShell stops at anything a program writes to its error output
 try { $state = (& $cli sandbox status --json 2>$null) | ConvertFrom-Json } catch { }
+$ErrorActionPreference = 'Stop'
 if ($state -and $state.os_sandbox.ok) {
     Say '  AI sandbox: ready. It is built into Windows, and the test passed: from inside it there is no internet, no' 'Green'
     Say '  way back to this PC, and none of your files. Other members'' AI questions only ever run there.' 'Green'
@@ -132,8 +134,8 @@ if ($state -and -not $state.models) {
     if ($Model -eq 'ask') {
         $Model = 'no'
         Say ''
-        Say 'To answer AI questions, this PC needs an AI model. gemma3:4b is 3.3 GB, plus up to 0.7 GB for the engine. You can use it too.' 'Cyan'
-        if (Yes 'Download gemma3:4b now (up to 4 GB)?') { $Model = 'gemma3:4b' }
+        Say 'To answer AI questions, this PC needs an AI model. gemma3:4b is a 3.3 GB download. You can use it too.' 'Cyan'
+        if (Yes 'Download gemma3:4b now (3.3 GB)?') { $Model = 'gemma3:4b' }
     }
     if ($Model -ne 'no') {
         & $cli pull $Model

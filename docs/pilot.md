@@ -63,7 +63,7 @@ shanidar admin join-code --uses 5 --pilot "Club pilot"         # one code for th
 > **2. Sign up (1 minute).** Open your sign-up link, choose a name and a password. Try a chat. Don't put anything
 > private in it: community answers run on other members' computers.
 >
-> **3. Share your PC (optional; 5 minutes plus a download of up to 4 GB).** On Windows, open PowerShell:
+> **3. Share your PC (optional; 5 minutes plus a download of about 3.4 GB).** On Windows, open PowerShell:
 >
 > ```
 > winget install --id astral-sh.uv -e

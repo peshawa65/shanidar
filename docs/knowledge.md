@@ -63,9 +63,9 @@ A: This isn't in your documents.
 - **Word and PowerPoint files** aren't read yet. Save them as PDF first.
 - Each question stands alone: it doesn't remember your previous question yet.
 - Finding the passages is exact (every one is compared), and runs beside everything else: other people's requests don't wait
-  for it. On the dev laptop it takes about 0.4 s for 5,000 passages.
-- Limits per person: 20 collections, 5,000 passages per collection, 20,000 in total. A typical 10-page document
-  is about 20-40 passages.
+  for it. On the dev laptop it takes about 0.4 s for 5,000 passages, and about 1.5 s for 20,000.
+- Limits per person: 20 collections, 20,000 passages per collection, 60,000 in total (on the coordinator's disk, up to about
+  300 MB). A typical 10-page document is about 20-40 passages, so one collection holds roughly 5,000 pages.
 
 ## For administrators
 

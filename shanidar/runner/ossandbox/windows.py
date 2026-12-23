@@ -11,6 +11,7 @@
   * GPU: Direct3D/Vulkan/CUDA work inside AppContainers; verified with CUDA on an RTX 3070.
 """
 import ctypes
+import json
 import os
 import subprocess
 from ctypes import wintypes
@@ -96,14 +97,38 @@ def container_sid() -> tuple[ctypes.c_void_p, str]:
     return sid, text.value
 
 
+def _grants() -> Path:
+    from shanidar.runner import store
+    return store.HOME / "sandbox-grants.json"
+
+
+def forget_grants() -> None:
+    _grants().unlink(missing_ok=True)
+
+
 def grant_read(sid_text: str, path: Path) -> None:
     """Read-and-execute for the sandbox on one folder (and what's in it). Only the container's SID gains it.
-    The real folder is used: a grant on a junction (uv's Python folders are junctions) doesn't reach its target."""
+    The real folder is used: a grant on a junction (uv's Python folders are junctions) doesn't reach its target.
+    Going through every file takes seconds (Python has thousands), so it is done once per folder: files that appear in it later
+    inherit it. Done again if the folder was replaced, and before every self-test (forget_grants)."""
     path = Path(path).resolve()
+    try:
+        done = json.loads(_grants().read_text(encoding="utf-8"))
+        done = done if isinstance(done, dict) else {}
+    except (OSError, ValueError):
+        done = {}
+    if done.get(str(path)) == sid_text:
+        now = subprocess.run(["icacls", str(path)], capture_output=True, text=True, timeout=30)
+        if now.returncode == 0 and f"{sid_text}:(OI)(CI)(RX)" in now.stdout:
+            return
     r = subprocess.run(["icacls", str(path), "/grant", f"*{sid_text}:(OI)(CI)RX", "/T", "/Q"], capture_output=True,
                        text=True, timeout=300)
     if r.returncode != 0:
         raise SandboxUnavailable(f"couldn't let the sandbox read {path}: {(r.stderr or r.stdout).strip()[:200]}")
+    try:
+        _grants().write_text(json.dumps({**{p: s for p, s in done.items() if Path(p).exists()}, str(path): sid_text}), encoding="utf-8")
+    except OSError:
+        pass                                             # then it is simply done again next time
 
 
 def _pipe():

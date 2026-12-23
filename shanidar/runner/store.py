@@ -161,10 +161,29 @@ def nvidia_driver() -> str | None:
         return None
 
 
+def has_cuda() -> bool:
+    """Is a CUDA build already on this PC, of this or an earlier version? Then it stays with CUDA, also after an update."""
+    return any((HOME / "llama").glob("*-cuda/.complete"))
+
+
+def cuda_works(host: str | None = None, driver: str | None = "probe") -> bool:
+    """Is NVIDIA's driver new enough for our CUDA builds? (CUDA 12.4 needs 551+ on Windows, 12.8 needs 570+ on Linux.) Not asked
+    if SHANIDAR_LLAMA_BACKEND decides."""
+    host = host or host_key()
+    if host not in ("windows", "linux") or os.environ.get("SHANIDAR_LLAMA_BACKEND"):
+        return False
+    drv = nvidia_driver() if driver == "probe" else driver
+    try:
+        return bool(drv) and int(drv.split(".")[0]) >= (551 if host == "windows" else 570)
+    except ValueError:
+        return False
+
+
 def pick_backend(host: str | None = None, driver: str | None = "probe", vendor: str | None = "probe") -> str:
     """The llama.cpp build for this PC's GPU:
-      NVIDIA with a new enough driver  -> CUDA (CUDA 12.4 needs driver 551+ on Windows, 12.8 needs 570+ on Linux)
-      AMD or Intel GPU, or an NVIDIA GPU with an older driver -> Vulkan (one build works on all three)
+      NVIDIA, AMD or Intel -> Vulkan: one small build (39 MB) works on all three. On NVIDIA it answers about 10% slower than
+        CUDA (measured 2026-12-22, docs/runner.md), which is a download of about 760 MB
+      NVIDIA where a CUDA build is already on this PC -> CUDA, if the driver is new enough for it
       Apple Silicon -> Metal (unified memory)
       no usable GPU -> CPU
     SHANIDAR_LLAMA_BACKEND forces one (e.g. "cpu", "vulkan"), if this OS has a pinned build for it."""
@@ -178,12 +197,8 @@ def pick_backend(host: str | None = None, driver: str | None = "probe", vendor: 
         return "metal"
     if host in ("windows", "linux"):
         drv = nvidia_driver() if driver == "probe" else driver
-        need = 551 if host == "windows" else 570
-        try:
-            if drv and int(drv.split(".")[0]) >= need:
-                return "cuda"
-        except ValueError:
-            pass
+        if has_cuda() and cuda_works(host, drv):
+            return "cuda"
         if vendor == "probe":
             from shanidar.runner import gpu
             vendor = gpu.detect()["vendor"]

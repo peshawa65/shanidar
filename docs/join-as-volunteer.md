@@ -11,8 +11,7 @@ and how to stop at any time.
   lab) and expires after a few days.
 - **uv**, a small tool that installs Python programs. On Windows: `winget install --id astral-sh.uv -e`, then
   open a **new** terminal. The installer tells you if it's missing.
-- **Free space:** about 0.2 GB for Shanidar itself. To answer AI questions, also 3.3 GB for the usual model and up
-  to 0.7 GB for the engine (the most on PCs with an NVIDIA card).
+- **Free space:** about 0.3 GB for Shanidar and its engine. To answer AI questions, also 3.3 GB for the usual model.
 - Optional: **Docker**. You don't need it for AI questions. If it's running, other people's training jobs can run
   on your PC too (read "What runs on your PC" first).
 

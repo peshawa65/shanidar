@@ -21,7 +21,7 @@ the folder `.shanidar` in your user folder until you delete it.
 ## First steps
 
 ```
-shanidar pull gemma3:4b           # download an AI model (3.3 GB, plus up to 0.7 GB for the engine)
+shanidar pull gemma3:4b           # download an AI model (3.3 GB)
 shanidar run gemma3:4b            # chat with it, on this PC only
 shanidar pull hf.co/ORG/REPO      # any open GGUF model from Hugging Face (runner.md explains what is checked)
 shanidar serve                    # an OpenAI-compatible API for your own programs, at http://127.0.0.1:11435/v1

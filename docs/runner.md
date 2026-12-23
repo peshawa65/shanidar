@@ -23,8 +23,8 @@ shanidar serve               # OpenAI-compatible API at http://127.0.0.1:11435/v
 
   | This PC has | Backend | Memory a model may use |
   | --- | --- | --- |
-  | NVIDIA GPU, driver new enough (551+ Windows, 570+ Linux) | CUDA (Windows also gets the CUDA runtime archive) | free VRAM, measured |
-  | AMD Radeon or Intel GPU, or NVIDIA with an older driver | Vulkan | the card's VRAM, minus 15% headroom |
+  | NVIDIA GPU | Vulkan (39 MB), or CUDA if this PC already has it | free VRAM, measured |
+  | AMD Radeon or Intel GPU | Vulkan | the card's VRAM, minus 15% headroom |
   | Apple Silicon Mac | Metal | 2/3 of the unified memory (`SHANIDAR_UNIFIED_MEMORY_SHARE`), minus 15% |
   | no usable GPU (incl. Intel Macs) | CPU | — |
 
@@ -32,6 +32,17 @@ shanidar serve               # OpenAI-compatible API at http://127.0.0.1:11435/v
   (`shanidar/runner/gpu.py`); with several, the strongest real one wins. `SHANIDAR_GPU_MEMORY_MB` overrides the
   memory figure, `SHANIDAR_LLAMA_BACKEND=cpu|vulkan|cuda|metal` forces a backend, `SHANIDAR_RUNNER_CPU=1` keeps
   models off the GPU, and `SHANIDAR_LLAMA_SERVER` points to your own build. ROCm isn't pinned: AMD uses Vulkan.
+- **CUDA or Vulkan on NVIDIA?** New PCs get Vulkan: it is a 39 MB download instead of about 760 MB, and costs about 10% of the
+  speed. Measured on an RTX 3070 Laptop, plugged in, 22 December 2026 (medians of 3 alternating runs):
+
+  | | CUDA | Vulkan |
+  | --- | --- | --- |
+  | gemma3:4b, answering | 96 tok/s | 88 tok/s |
+  | qwen2.5:7b, answering | 65 tok/s | 57 tok/s |
+  | qwen2.5:7b, reading a 3,500-token question | 2,320 tok/s | 2,050 tok/s |
+
+  To use CUDA, set `SHANIDAR_LLAMA_BACKEND=cuda` once and start a model (driver 551+ on Windows, 570+ on Linux). A PC that has CUDA
+  keeps using it, also after updates. If an NVIDIA PC has no working Vulkan (some Linux systems), Shanidar takes CUDA by itself.
 - **If the GPU won't start a model** (an old driver, not enough memory), the runner tries once more on the CPU,
   slower but answering, and says so. It remembers that model's GPU failure, so it doesn't fail the same way every
   time: `shanidar run MODEL --retry-gpu` tries the GPU again. Failures inside the OS sandbox (other people's AI

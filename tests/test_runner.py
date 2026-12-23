@@ -16,6 +16,7 @@ import httpx
 import pytest
 
 from shanidar.runner import catalog, chat, engine, store
+from shanidar.runner import gpu
 from shanidar.worker import probe, runners
 
 FAKE = Path(__file__).with_name("fake_llama_server.py")
@@ -38,12 +39,12 @@ def test_catalogue_is_fully_pinned():
 
 
 @pytest.mark.parametrize("host,driver,vendor,want", [
-    ("windows", "617.42", "nvidia", "cuda"),       # NVIDIA, new driver
-    ("windows", "531.10", "nvidia", "vulkan"),     # NVIDIA, driver too old for CUDA 12.4: Vulkan still uses the GPU
+    ("windows", "617.42", "nvidia", "vulkan"),     # NVIDIA: the small build, about 10% slower than CUDA
+    ("windows", "531.10", "nvidia", "vulkan"),     # NVIDIA, driver too old for CUDA 12.4
     ("windows", None, "amd", "vulkan"),            # Radeon
     ("windows", None, "intel", "vulkan"),          # Intel Arc / iGPU
     ("windows", None, "none", "cpu"),
-    ("linux", "575.51", "nvidia", "cuda"), ("linux", "560.0", "nvidia", "vulkan"),
+    ("linux", "575.51", "nvidia", "vulkan"), ("linux", "560.0", "nvidia", "vulkan"),
     ("linux", None, "amd", "vulkan"), ("linux", None, "none", "cpu"),
     ("darwin-arm64", None, "apple", "metal"),      # Apple Silicon
     ("darwin-x64", None, "none", "cpu")])          # Intel Mac
@@ -51,6 +52,48 @@ def test_backend_choice(host, driver, vendor, want, monkeypatch):
     monkeypatch.delenv("SHANIDAR_LLAMA_BACKEND", raising=False)
     assert store.pick_backend(host, driver, vendor) == want
     assert (host, want) in catalog.LLAMA_BUILDS                        # there is a pinned build for it
+
+
+@pytest.mark.parametrize("tag", [catalog.LLAMA_TAG, "b10000"])            # also a build from before an update
+@pytest.mark.parametrize("driver,want", [("617.42", "cuda"), ("531.10", "vulkan"), (None, "vulkan")])
+def test_a_pc_that_has_cuda_keeps_it(monkeypatch, tag, driver, want):
+    monkeypatch.delenv("SHANIDAR_LLAMA_BACKEND", raising=False)
+    d = store.HOME / "llama" / f"{tag}-cuda"
+    d.mkdir(parents=True)
+    assert store.pick_backend("windows", "617.42", "nvidia") == "vulkan"          # an unfinished download doesn't count
+    (d / ".complete").write_text(tag)
+    assert store.pick_backend("windows", driver, "nvidia") == want
+    monkeypatch.setenv("SHANIDAR_LLAMA_BACKEND", "vulkan")
+    assert store.pick_backend("windows", "617.42", "nvidia") == "vulkan"           # the owner's choice wins
+
+
+@pytest.mark.parametrize("vulkan_sees,driver,want", [(["Vulkan0"], "575.51", "vulkan"), ([], "575.51", "cuda"), ([], "560.0", "cpu"),
+                                                     ([], None, "cpu"), (None, "575.51", "vulkan")])
+def test_nvidia_without_a_working_vulkan_takes_cuda(monkeypatch, vulkan_sees, driver, want):
+    """A Linux PC with NVIDIA's driver but no Vulkan loader must not end up on the slow processor without a word."""
+    monkeypatch.delenv("SHANIDAR_LLAMA_BACKEND", raising=False)
+    monkeypatch.setattr(store, "host_key", lambda: "linux")
+    monkeypatch.setattr(store, "nvidia_driver", lambda: driver)
+    monkeypatch.setattr(gpu, "detect", lambda: {"vendor": "nvidia", "memory_mb": 8192, "unified": False})
+    install("gemma3:4b")
+    e, ran = engine.Engine(idle_s=0), []
+    monkeypatch.setattr(e, "gpu_devices", lambda b, download=True: vulkan_sees if b == "vulkan" else ["CUDA0"])
+    monkeypatch.setattr(e, "_launch", lambda n, m, f, mm, backend, on_gpu: ran.append((backend, on_gpu)))
+    e._start("gemma3:4b")
+    assert ran == [(want, want != "cpu")]
+
+
+def test_free_memory_is_measured_on_nvidia_with_vulkan_too(monkeypatch):
+    monkeypatch.delenv("SHANIDAR_GPU_MEMORY_MB", raising=False)
+    card = {"vendor": "nvidia", "memory_mb": 8192, "unified": False}
+    monkeypatch.setattr(gpu, "detect", lambda: card)
+    monkeypatch.setattr(engine, "free_vram_mb", lambda: 3100)                       # a game is using the rest
+    assert engine.gpu_free_mb("vulkan") == engine.gpu_free_mb("cuda") == 3100
+    monkeypatch.setattr(engine, "free_vram_mb", lambda: None)                       # NVIDIA's tool doesn't answer: estimate
+    assert engine.gpu_free_mb("vulkan") == int(8192 * engine.VULKAN_HEADROOM)
+    card["vendor"] = "amd"
+    monkeypatch.setattr(engine, "free_vram_mb", lambda: 1)                          # another card's memory says nothing about this one
+    assert engine.gpu_free_mb("vulkan") == int(8192 * engine.VULKAN_HEADROOM)
 
 
 def test_forced_backend_must_exist(monkeypatch):

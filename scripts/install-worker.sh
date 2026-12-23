@@ -148,8 +148,8 @@ if [ -n "$STATE" ] && [ "$NMODELS" = "0" ]; then
   if [ "$MODEL" = "ask" ]; then
     MODEL="no"
     say ""
-    say "To answer AI questions, this PC needs an AI model. gemma3:4b is 3.3 GB, plus up to 0.7 GB for the engine. You can use it too."
-    if yes_to "Download gemma3:4b now (up to 4 GB)?"; then MODEL="gemma3:4b"; fi
+    say "To answer AI questions, this PC needs an AI model. gemma3:4b is a 3.3 GB download. You can use it too."
+    if yes_to "Download gemma3:4b now (3.3 GB)?"; then MODEL="gemma3:4b"; fi
   fi
   if [ "$MODEL" != "no" ]; then
     "$SHORT" pull "$MODEL" || say "The download didn't finish. Try again any time (it continues): $SHORT pull $MODEL"

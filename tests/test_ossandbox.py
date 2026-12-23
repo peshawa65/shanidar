@@ -182,6 +182,47 @@ def test_macos_profile_denies_network_and_the_home_folder():
     assert p.index('(deny file-read* (subpath "/Users/v"))') < p.index('(allow file-read*')
 
 
+def test_macos_profile_lets_a_program_in_the_home_folder_find_itself_and_no_more():
+    home, app = P("/Users/v"), P("/Users/v/Downloads/shanidar")
+    p = ossandbox.macos_profile([app, P("/Applications/Shanidar.app")], [], home)
+    rule = p[p.index("(allow file-read-metadata"):p.index("(deny file-write*)")]
+    assert [ln.strip(" )") + ")" for ln in rule.strip().splitlines()[1:]] == ['(literal "/Users/v")', '(literal "/Users/v/Downloads")']
+    assert "subpath" not in rule and "file-read-data" not in p                    # the folders themselves, never what is in them
+    assert p.index('(deny file-read* (subpath "/Users/v"))') < p.index("(allow file-read-metadata")        # the later rule wins
+    assert "file-read-metadata" not in ossandbox.macos_profile([P("/Applications/Shanidar.app")], [], home)
+
+
+# ---------- Windows: permissions once per folder ----------
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access lists")
+def test_permissions_are_given_once_and_again_when_needed(monkeypatch, tmp_path):
+    import shutil
+
+    from shanidar.runner.ossandbox import windows as w
+    _, sid = w.container_sid()
+    folder, ran, real = tmp_path / "python", [], subprocess.run
+    allowed = lambda f: sid in real(["icacls", str(f)], capture_output=True, text=True).stdout  # noqa: E731
+    monkeypatch.setattr(w, "subprocess", types.SimpleNamespace(run=lambda a, **k: ran.append("/T" in a) or real(a, **k)))
+
+    def fresh():
+        (folder / "lib").mkdir(parents=True)
+        (folder / "lib" / "a.py").write_text("x")
+    fresh()
+    w.grant_read(sid, folder)
+    w.grant_read(sid, folder)
+    assert ran == [True, False] and allowed(folder / "lib" / "a.py")          # the second time only a quick look
+    (folder / "lib" / "new.py").write_text("y")
+    assert allowed(folder / "lib" / "new.py")                                 # what comes later inherits it
+    shutil.rmtree(folder)
+    fresh()                                                                   # the same path, but another folder (an update)
+    ran.clear()
+    w.grant_read(sid, folder)
+    assert ran == [False, True] and allowed(folder / "lib" / "a.py")
+    w.forget_grants()                                                         # what the self-test does
+    ran.clear()
+    w.grant_read(sid, folder)
+    assert ran == [True]
+
+
 # ---------- the fail-closed self-test ----------
 class FakeProc:
     def __init__(self, line: bytes = b"", block=False, more: list[bytes] | None = None):
@@ -206,7 +247,7 @@ class FakeProc:
 def _selftest_with(monkeypatch, proc=None, exc=None):
     seen = {}
 
-    def fake_launch(command, read_only, cwd, writable=None):
+    def fake_launch(command, read_only, cwd, writable=None, stderr=None):
         seen["command"], seen["read_only"] = command, read_only
         seen["canary_exists"] = Path(command[-3]).exists()
         if exc:
@@ -248,6 +289,14 @@ def test_selftest_on_macos_needs_the_worker_to_reach_inside(monkeypatch, inbound
     assert res["ok"] is ok and res["checks"]["inbound"] is inbound and "listen_port" not in res["checks"]
     if not ok:
         assert "can't connect to a program listening inside the sandbox" in res["reason"]
+
+
+def test_selftest_on_macos_says_what_went_wrong(monkeypatch):
+    monkeypatch.setattr(ossandbox, "SYSTEM", "darwin")
+    proc = FakeProc(b"")
+    proc.stderr = io.BytesIO(b"[PYI-1:ERROR] could not find myself\x1b[2J\nmore\n")
+    res, _ = _selftest_with(monkeypatch, proc)
+    assert not res["ok"] and res["reason"] == "the self-test produced no answer inside the sandbox ([PYI-1:ERROR] could not find myself [2J)"
 
 
 def test_selftest_fails_closed(monkeypatch):
@@ -619,6 +668,7 @@ def test_engine_never_claims_a_gpu_llama_cpp_cannot_see(monkeypatch, tmp_path, l
         asked.append(command[1:])
         return types.SimpleNamespace(stdout=io.BytesIO(listing.encode()), kill=lambda: None)
     monkeypatch.setattr(ossandbox, "launch", fake_launch)
+    monkeypatch.setattr(store, "nvidia_driver", lambda: None)       # an AMD or Intel PC (NVIDIA would fall back to CUDA)
     e = os_engine.OsSandboxEngine(idle_s=0)
     launched = []
     monkeypatch.setattr(e, "_launch", lambda name, meta, mf, mm, b, on_gpu: launched.append((b, on_gpu)))
