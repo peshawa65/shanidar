@@ -261,3 +261,80 @@ def test_agent_runs_at_most_a_few_calls_per_turn(tmp_path):
         tools = [s for s in done["steps"] if s["kind"] == "tool"]
         assert done["state"] == "succeeded" and len(tools) == 30
         assert sum(s["state"] == "done" for s in tools) == 8
+
+
+@pytest.mark.parametrize("moment", ["before the old bytes go", "after"])
+def test_deleting_one_file_never_removes_a_new_one(tmp_path, monkeypatch, moment):
+    """SQLite gives a freed number to the next file at once. If that new file is saved while the old one is being deleted, the delete
+    must not take the new file's bytes (seen once in a backup test, 2026-12-22)."""
+    from pathlib import Path
+
+    from shanidar.coordinator import files
+    from shanidar.coordinator.db import Database
+    conn = Database(tmp_path / "shanidar.db").conn
+    conn.execute("INSERT INTO users(name, api_key_hash, created_at) VALUES ('a', 'x', 1)")
+    files._ready(__import__("types").SimpleNamespace(db=__import__("types").SimpleNamespace(conn=conn)))
+    user = {"id": 1}
+    ws = files.workspaces(conn, user)[0]
+    old = files.save_text(conn, tmp_path, user, ws, "old.txt", "old")
+    real, new = Path.unlink, {}
+
+    def unlink(self, missing_ok=False):
+        def save():
+            if not new and not self.name.startswith(".upload"):
+                new.update(files.save_text(conn, tmp_path, user, ws, "new.txt", "precious"))
+        if moment.startswith("before"):
+            save()
+        real(self, missing_ok=missing_ok)
+        save()
+    monkeypatch.setattr(Path, "unlink", unlink)
+    files.delete_file(conn, tmp_path, {**old, "user_id": 1})
+    assert new and new["id"] == old["id"]                                       # the number really is given out again
+    assert files._path(tmp_path, {"id": new["id"], "user_id": 1}).read_text() == "precious"
+    assert [p.name for p in (tmp_path / "files" / "1").iterdir()] == [str(new["id"])]          # and nothing is left over
+
+
+def test_a_delete_that_fails_keeps_the_file(tmp_path, monkeypatch):
+    from shanidar.coordinator import files
+    from shanidar.coordinator.db import Database
+    import types
+    conn = Database(tmp_path / "shanidar.db").conn
+    conn.execute("INSERT INTO users(name, api_key_hash, created_at) VALUES ('a', 'x', 1)")
+    files._ready(types.SimpleNamespace(db=types.SimpleNamespace(conn=conn)))
+    ws = files.workspaces(conn, {"id": 1})[0]
+    f = files.save_text(conn, tmp_path, {"id": 1}, ws, "a.txt", "keep me")
+    from contextlib import contextmanager
+    real = files.tx
+
+    @contextmanager
+    def failing(c):
+        with real(c):
+            yield
+            raise OSError("disk full")
+    monkeypatch.setattr(files, "tx", failing)
+    with pytest.raises(OSError, match="disk full"):
+        files.delete_file(conn, tmp_path, {**f, "user_id": 1})
+    assert files._path(tmp_path, {"id": f["id"], "user_id": 1}).read_text() == "keep me"
+    assert conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 1
+
+
+def test_deleting_a_workspace_erases_its_files_and_a_crash_leaves_none(env):
+    import os
+
+    from shanidar.coordinator import files
+    c, user, _ = env
+    a = user("alice")
+    ws = c.post("/files/workspaces", json={"name": "gone soon"}, headers=a).json()["id"]
+    for n in ("a.txt", "b.txt"):
+        assert upload(c, a, ws, n, b"secret plans").status_code == 200
+    root = c.app.state.storage.root
+    assert c.delete(f"/files/workspaces/{ws}", headers=a).json()["deleted_files"] == 2
+    left = [p for p in (root / "files").rglob("*") if p.is_file()]
+    assert not any(b"secret plans" in p.read_bytes() for p in left)
+    old = root / "files" / "1" / ".deleted-0123"                              # the program died between deleting and erasing
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text("secret plans")
+    os.utime(old, (1, 1))
+    c.app.state.files_ready = False
+    files._ready(c.app.state)
+    assert not old.exists()

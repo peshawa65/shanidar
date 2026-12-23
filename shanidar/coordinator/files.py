@@ -16,6 +16,7 @@ import mimetypes
 import os
 import secrets
 import unicodedata
+from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
@@ -72,6 +73,10 @@ def _ready(state) -> None:
     if not getattr(state, "files_ready", False):
         init(state.db.conn)
         state.files_ready = True
+        root = getattr(getattr(state, "storage", None), "root", None)
+        for p in (root / "files").glob("*/.deleted-*") if root else ():      # a crash between deleting and erasing
+            if now() - p.stat().st_mtime > 3600:
+                p.unlink(missing_ok=True)
 
 
 def quota_bytes() -> int:
@@ -228,10 +233,35 @@ def save_text(conn, root: Path, user: dict, ws: dict, name: str, content: str, c
     return store(conn, root, user, ws, name, tmp, len(data), hashlib.sha256(data).hexdigest(), conflict, source)
 
 
+@contextmanager
+def _deleting(conn, root: Path, gone: list[dict]):
+    """A transaction that deletes the rows of these files (in its body) and their bytes. SQLite gives a freed number to the next new
+    file as soon as this commits, so the old bytes leave their place before that: otherwise the delete could take a new file."""
+    aside: list[tuple[Path, Path]] = []
+    try:
+        with tx(conn):
+            yield
+            for f in gone:
+                here = _path(root, f)
+                there = here.with_name(f".deleted-{secrets.token_hex(8)}")
+                try:
+                    os.replace(here, there)
+                except FileNotFoundError:
+                    continue
+                except PermissionError:                     # Windows: someone is reading it right now
+                    raise HTTPException(409, "a file is being used at the moment. Try again in a few seconds") from None
+                aside.append((here, there))
+    except BaseException:
+        for here, there in aside:                           # nothing was deleted, so everything goes back
+            os.replace(there, here)
+        raise
+    for _, there in aside:
+        there.unlink(missing_ok=True)
+
+
 def delete_file(conn, root: Path, f: dict) -> None:
-    with tx(conn):
+    with _deleting(conn, root, [f]):
         conn.execute("DELETE FROM files WHERE id = ?", (f["id"],))
-    _path(root, f).unlink(missing_ok=True)
 
 
 def _fmt(b: int) -> str:
@@ -386,12 +416,11 @@ def register(app: FastAPI) -> None:
     def delete_workspace(ws_id: int, request: Request, user=user_dep):
         conn, root = conn_of(request), root_of(request)
         ws = get_workspace(conn, ws_id, user)
-        fs = [dict(f) for f in conn.execute("SELECT * FROM files WHERE workspace_id = ?", (ws["id"],))]
-        with tx(conn):
+        fs: list[dict] = []
+        with _deleting(conn, root, fs):
+            fs += [dict(f) for f in conn.execute("SELECT * FROM files WHERE workspace_id = ?", (ws["id"],))]
             conn.execute("DELETE FROM files WHERE workspace_id = ?", (ws["id"],))
             conn.execute("DELETE FROM workspaces WHERE id = ?", (ws["id"],))
-        for f in fs:
-            _path(root, f).unlink(missing_ok=True)
         return {"ok": True, "deleted_files": len(fs)}
 
     @r.get("/workspaces/{ws_id}/files")
