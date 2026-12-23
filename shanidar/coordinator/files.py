@@ -14,6 +14,7 @@ import hashlib
 import json
 import mimetypes
 import os
+import re
 import secrets
 import unicodedata
 from contextlib import contextmanager
@@ -74,9 +75,33 @@ def _ready(state) -> None:
         init(state.db.conn)
         state.files_ready = True
         root = getattr(getattr(state, "storage", None), "root", None)
-        for p in (root / "files").glob("*/.deleted-*") if root else ():      # a crash between deleting and erasing
-            if now() - p.stat().st_mtime > 3600:
-                p.unlink(missing_ok=True)
+        if root:
+            _after_a_crash(state.db.conn, root)
+
+
+def _after_a_crash(conn, root: Path) -> None:
+    """Files that were moved aside to be deleted (_deleting) when the program died. If the delete was never saved, the file still has
+    its row: its bytes go back. Otherwise they are erased. The row must match the bytes, because its number may be a new file's by
+    now, and a file that is in its place is never touched."""
+    aside = list((root / "files").glob("*/.deleted-*"))
+    if not aside:
+        return
+    with tx(conn):                                       # so no delete is halfway while we look
+        for p in aside:
+            m = re.fullmatch(r"\.deleted-(\d+)-[0-9a-f]+", p.name)
+            row = m and conn.execute("SELECT * FROM files WHERE id = ? AND user_id = ?", (int(m[1]), int(p.parent.name))).fetchone()
+            try:
+                if row and not (p.parent / m[1]).exists() and p.stat().st_size == row["size"] and _sha256(p) == row["sha256"]:
+                    os.replace(p, p.parent / m[1])
+                else:
+                    p.unlink(missing_ok=True)
+            except OSError:
+                continue                                 # in use, or erased just now by the delete itself
+
+
+def _sha256(p: Path) -> str:
+    with open(p, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def quota_bytes() -> int:
@@ -238,22 +263,31 @@ def _deleting(conn, root: Path, gone: list[dict]):
     """A transaction that deletes the rows of these files (in its body) and their bytes. SQLite gives a freed number to the next new
     file as soon as this commits, so the old bytes leave their place before that: otherwise the delete could take a new file."""
     aside: list[tuple[Path, Path]] = []
+
+    def put_back():
+        while aside:
+            here, there = aside.pop()
+            if not here.exists():
+                os.replace(there, here)
     try:
         with tx(conn):
-            yield
-            for f in gone:
-                here = _path(root, f)
-                there = here.with_name(f".deleted-{secrets.token_hex(8)}")
-                try:
-                    os.replace(here, there)
-                except FileNotFoundError:
-                    continue
-                except PermissionError:                     # Windows: someone is reading it right now
-                    raise HTTPException(409, "a file is being used at the moment. Try again in a few seconds") from None
-                aside.append((here, there))
+            try:
+                yield
+                for f in gone:
+                    here = _path(root, f)
+                    there = here.with_name(f".deleted-{here.name}-{secrets.token_hex(8)}")     # its number: see _after_a_crash
+                    try:
+                        os.replace(here, there)
+                    except FileNotFoundError:
+                        continue
+                    except PermissionError:                 # Windows: someone is reading it right now
+                        raise HTTPException(409, "a file is being used at the moment. Try again in a few seconds") from None
+                    aside.append((here, there))
+            except BaseException:
+                put_back()                                  # while no one else can save a file in its place
+                raise
     except BaseException:
-        for here, there in aside:                           # nothing was deleted, so everything goes back
-            os.replace(there, here)
+        put_back()                                          # saving the delete itself failed: nothing was deleted
         raise
     for _, there in aside:
         there.unlink(missing_ok=True)

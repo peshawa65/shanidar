@@ -331,10 +331,75 @@ def test_deleting_a_workspace_erases_its_files_and_a_crash_leaves_none(env):
     assert c.delete(f"/files/workspaces/{ws}", headers=a).json()["deleted_files"] == 2
     left = [p for p in (root / "files").rglob("*") if p.is_file()]
     assert not any(b"secret plans" in p.read_bytes() for p in left)
-    old = root / "files" / "1" / ".deleted-0123"                              # the program died between deleting and erasing
-    old.parent.mkdir(parents=True, exist_ok=True)
-    old.write_text("secret plans")
-    os.utime(old, (1, 1))
-    c.app.state.files_ready = False
-    files._ready(c.app.state)
-    assert not old.exists()
+    assert left == [] or all(".deleted-" not in p.name for p in left)
+
+
+class Died(BaseException):
+    """The program ends here: nothing after this line runs, no cleaning up either."""
+
+
+@pytest.mark.parametrize("moment", ["before the delete is saved", "after"])
+def test_a_crash_while_deleting_loses_nothing_and_leaves_nothing(tmp_path, monkeypatch, moment):
+    import os
+    import types
+
+    from shanidar.coordinator import files
+    from shanidar.coordinator.db import Database
+
+    def start():
+        state = types.SimpleNamespace(db=Database(tmp_path / "shanidar.db"), storage=types.SimpleNamespace(root=tmp_path))
+        files._ready(state)
+        return state.db.conn
+    conn = start()
+    conn.execute("INSERT INTO users(name, api_key_hash, created_at) VALUES ('a', 'x', 1)")
+    ws = files.workspaces(conn, {"id": 1})[0]
+    f = {**files.save_text(conn, tmp_path, {"id": 1}, ws, "a.txt", "precious"), "user_id": 1}
+    here = files._path(tmp_path, f)
+    os.utime(here, (1, 1))                                       # saved long ago: that must not decide anything
+    # die at that moment: stop there, and undo what the clean-up in Python did, since a dead program does none
+    aside = []
+    real_replace, real_unlink = os.replace, files.Path.unlink
+
+    def replace(a, b):
+        if ".deleted-" in str(a):
+            return None                                          # the putting back never happens
+        real_replace(a, b)
+        aside.append(b)
+        if moment.startswith("before"):
+            raise Died()
+    monkeypatch.setattr(files.os, "replace", replace)
+    monkeypatch.setattr(files.Path, "unlink", lambda self, missing_ok=False: (_ for _ in ()).throw(Died()))
+    with pytest.raises(Died):
+        files.delete_file(conn, tmp_path, f)
+    monkeypatch.setattr(files.os, "replace", real_replace)
+    monkeypatch.setattr(files.Path, "unlink", real_unlink)
+    assert aside[0].exists() and not here.exists()
+    conn = start()                                               # the next start
+    names = [p.name for p in here.parent.iterdir()]
+    if moment.startswith("before"):
+        assert names == [str(f["id"])] and here.read_text() == "precious"
+        assert conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 1
+    else:
+        assert names == [] and conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 0
+
+
+def test_after_a_crash_a_new_file_with_the_same_number_is_never_touched(tmp_path):
+    import types
+
+    from shanidar.coordinator import files
+    from shanidar.coordinator.db import Database
+    db = Database(tmp_path / "shanidar.db")
+    state = types.SimpleNamespace(db=db, storage=types.SimpleNamespace(root=tmp_path))
+    files._ready(state)
+    db.conn.execute("INSERT INTO users(name, api_key_hash, created_at) VALUES ('a', 'x', 1)")
+    ws = files.workspaces(db.conn, {"id": 1})[0]
+    new = files.save_text(db.conn, tmp_path, {"id": 1}, ws, "new.txt", "new")
+    lost = files.save_text(db.conn, tmp_path, {"id": 1}, ws, "lost.txt", "lost")
+    folder = tmp_path / "files" / "1"
+    (folder / str(lost["id"])).unlink()                                         # this row's own bytes are gone for good
+    for n in (new["id"], lost["id"], 99):
+        (folder / f".deleted-{n}-00ff").write_text("someone's old file")
+    (folder / ".deleted-0123456789abcdef").write_text("named by an earlier version")
+    state.files_ready = False
+    files._ready(state)
+    assert {p.name: p.read_text() for p in folder.iterdir()} == {str(new["id"]): "new"}      # and "lost" isn't given a stranger's text
