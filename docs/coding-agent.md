@@ -40,6 +40,22 @@ Only `y`/`yes` approves; Enter, anything else, or end of input means no.
 `edit_file` fails (and tells the model why) if `old_string` is missing, appears more than once, or equals
 `new_string`, so a guessed edit cannot silently change the wrong place.
 
+## AGENTS.md: notes from the project
+
+If the folder you start in has an `AGENTS.md`, the assistant reads it: many projects use that file to say how their code is
+written, built and tested. You see a line saying it was loaded. Only the first 8,000 characters are used, and only a real file in that folder
+(not a link to somewhere else). `--no-agents-md` leaves it out.
+
+Whoever wrote the project wrote that text, not you, and it could be hostile. So it only informs the model:
+
+- it can't approve anything: every change and every command still asks **you**, showing exactly what will happen;
+- it can't open hidden files: naming `.env` in `AGENTS.md` doesn't unlock it, only naming it in your own message does;
+- it can't choose the model or the PC your code goes to, and with a model that isn't on this PC you are asked before the
+  file is sent, like for any other file.
+
+These rules are in the program, not just in what the model is told. A hostile file can still talk a model into *proposing* something bad,
+so read what you approve.
+
 ## Safety rules
 
 - Paths outside the folder are refused (`..`, absolute paths, and symlinks that point out — paths are resolved
@@ -82,4 +98,4 @@ the CLI is the same either way.
 
 `tests/test_code_agent.py`: path escapes, symlinks, hidden/secret files, exact-match edits, approve/reject via
 stdin, command timeout and truncation, off-PC warning, a scripted fake model doing read → edit → run → done,
-batch guards, JSON-text tool calls, REPL commands, CLI wiring.
+a hostile `AGENTS.md`, batch guards, JSON-text tool calls, REPL commands, CLI wiring.

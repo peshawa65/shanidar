@@ -264,6 +264,7 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     co = sub.add_parser("code", help="terminal coding assistant in the current folder (tools run on this PC)")
     co.add_argument("--model", help="default local/qwen2.5-coder:7b (or $SHANIDAR_CODE_MODEL): stays on your PC")
     co.add_argument("-p", "--prompt", help="one task, then exit (otherwise an interactive session)")
+    co.add_argument("--no-agents-md", action="store_true", help="don't give the project's AGENTS.md to the model")
     co.add_argument("--yes-reads", action="store_true",
                     help="with a non-local model, share file reads without asking each time")
     kn = sub.add_parser("knowledge", help="ask questions about your own documents (with sources)")
@@ -418,7 +419,7 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
         from shanidar.cli import code
         code.run(client or httpx.Client(base_url=a.url, headers={"Authorization": f"Bearer {_key(a)}"},
                                         timeout=httpx.Timeout(600, connect=10)),
-                 a.model, a.prompt, a.yes_reads)
+                 a.model, a.prompt, a.yes_reads, notes=not a.no_agents_md)
         return
 
     http = client or httpx.Client(base_url=a.url, headers={"Authorization": f"Bearer {_key(a)}"}, timeout=30)
