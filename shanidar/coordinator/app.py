@@ -358,11 +358,14 @@ def _routes(app: FastAPI) -> None:
     # ----- read-only views -----
     @app.get("/workers")
     def list_workers(user=Depends(auth.current_user), conn=Depends(db)):
-        """`approved`: did the host agree that this PC works for others? `shares`: does this PC work for anyone but its owner? `for_you`: may YOUR jobs run on it?"""
+        """`approved`: did the host agree that this PC works for others? `shares`: does this PC work for anyone but its owner? `for_you`: may YOUR jobs run on it?
+        `said_no` (only on your own PCs, and for the host): the host answered no, so it isn't waiting."""
         out, may = [], access.may_use_volunteers(conn, user["id"])
         for r in conn.execute("SELECT * FROM workers ORDER BY id"):
             w = row(r)
             w.pop("token_hash")
+            if w["owner_user_id"] == user["id"] or user["is_admin"]:
+                w["said_no"] = scheduler.host_refused(w)
             w["approved"] = scheduler.host_agreed(w)
             w["shares"] = w["approved"] and not (w["caps"] or {}).get("only_my_jobs")
             w["for_you"] = scheduler.open_to(w, w["caps"], user["id"], may)[0]
@@ -405,7 +408,7 @@ def _routes(app: FastAPI) -> None:
                 conn.execute("UPDATE workers SET caps = ? WHERE id = ?", (json.dumps(body.caps), w["id"]))
             conn.execute("UPDATE workers SET state = ? WHERE id = ?", (state, w["id"]))
         held = leases.renew(conn, w["id"], now())
-        return {"state": state, "jobs": held, "approved": scheduler.host_agreed(w)}
+        return {"state": state, "jobs": held, "approved": scheduler.host_agreed(w), "said_no": scheduler.host_refused(w)}
 
     @app.post("/worker/lease")
     def lease(w=Depends(auth.current_worker), conn=Depends(db), wait: float = config.LONG_POLL_S,

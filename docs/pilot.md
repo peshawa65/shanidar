@@ -117,7 +117,7 @@ Whoever owns a PC can read what it is asked. So a PC only works for other member
 
 - **It joined with your join code.** That is your agreement.
 - **It was added with only an account** (for example from the desktop app or an older installation): it works for its owner alone, and
-  is shown as waiting, until you approve it.
+  is shown as waiting, until you approve it. If you say no, its owner is told that instead of "waiting". You can still change it later.
 
 ```
 shanidar admin pcs               # every PC, whose it is, and whether you agreed

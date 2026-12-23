@@ -57,6 +57,11 @@ def host_agreed(worker: dict) -> bool:
     return worker.get("join_code_id") is not None
 
 
+def host_refused(worker: dict) -> bool:
+    """The host answered no (or took the approval back), so this PC isn't waiting for an answer."""
+    return not worker.get("trusted") and worker.get("approved") is not None and not worker["approved"]
+
+
 def open_to(worker: dict, caps: dict, user_id: int | None, may_use_volunteers: bool) -> tuple[bool, str]:
     """Whose work may this PC do at all? Its owner's always. "Only my jobs" shuts everyone else out, on trusted PCs too. A
     volunteer's PC works only for accounts that may use volunteers' computers (access.py); trusted ones for everyone."""

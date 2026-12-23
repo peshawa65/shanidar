@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 
 from shanidar.worker import idle
-from shanidar.worker.agent import HOME, WAITING, paused_flag
+from shanidar.worker.agent import HOME, SAID_NO, WAITING, paused_flag
 from shanidar.worker.limits import FILE_NAME, load, within_hours
 
 
@@ -88,21 +88,23 @@ def status(home: Path = HOME, docker="probe") -> str:
     if lim.only_my_jobs:
         reasons.append("only for you: other people's jobs never run here (only_my_jobs in limits.json)")
     try:
-        waiting = not json.loads((home / "approval.json").read_text(encoding="utf-8"))["approved"] and not cfg.get("trusted")
+        told = json.loads((home / "approval.json").read_text(encoding="utf-8"))
+        not_agreed = not told["approved"] and not cfg.get("trusted")
+        why_not = SAID_NO if told.get("said_no") else WAITING
     except (OSError, ValueError, KeyError, TypeError):
-        waiting = False
-    if waiting and not lim.only_my_jobs:
-        reasons.append(WAITING)
+        not_agreed = False
+    if not_agreed and not lim.only_my_jobs:
+        reasons.append(why_not)
     if paused_flag(home).exists():
         reasons.append("paused by you (shanidar worker resume to continue)")
     if not within_hours(lim.hours):
         reasons.append(f"outside your hours {lim.hours}")
     if cfg.get("token"):
-        lines.append("State: " + (("yours alone; your own jobs run. " if (lim.only_my_jobs or waiting) and len(reasons) == 1 else "not taking new work: ")
+        lines.append("State: " + (("yours alone; your own jobs run. " if (lim.only_my_jobs or not_agreed) and len(reasons) == 1 else "not taking new work: ")
                                   + "; ".join(reasons) if reasons
                                   else "sharing while its start-worker window is open"
                                   + ("" if lim.share_while_in_use else "; while you use this PC, only your own jobs run")))
-        if not lim.only_my_jobs and not waiting:
+        if not lim.only_my_jobs and not not_agreed:
             lines.append(ai_jobs_line(cfg, docker))
         gpu = None if lim.only_my_jobs else gpu_code_line(cfg, lim, docker)
         if gpu:

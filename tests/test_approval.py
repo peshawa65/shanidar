@@ -127,6 +127,11 @@ def test_a_no_is_an_answer_and_stops_the_waiting(env):
     log = lambda: [e["detail"] for e in env.c.get("/admin/marks/history", headers=env.admin).json()]  # noqa: E731
     assert log() == [f"PC {wid} (laptop): not approved, by admin"]
     assert env.beat(wh) is False
+    beat = env.c.post("/worker/heartbeat", json={}, headers=wh).json()             # the owner hears it, other members don't
+    assert (beat["approved"], beat["said_no"]) == (False, True)
+    assert [p["said_no"] for p in env.c.get("/models/mine", headers=owner).json()] == [True, False]
+    see = lambda h: {w["name"]: w.get("said_no") for w in env.c.get("/workers", headers=h).json()}  # noqa: E731
+    assert see(owner)["laptop"] is True and see(env.admin)["laptop"] is True and see(env.user("other"))["laptop"] is None
     env.approve(joined, False)
     assert said_no()["joined"] is True and "no longer approved" in log()[0]
     env.approve(wid)                                                             # and the host may change their mind
@@ -174,5 +179,10 @@ def test_the_pc_tells_its_owner(tmp_path, capsys):
     assert capsys.readouterr().out.count("waiting for the host's approval") == 1
     out = worker_cmd.status(tmp_path, docker=None)
     assert "State: yours alone; your own jobs run. waiting for the host's approval" in out and "AI jobs from others" not in out
+    w.note_approval(False, True)
+    w.note_approval(False, True)
+    assert capsys.readouterr().out.count("the host said no") == 1
+    out = worker_cmd.status(tmp_path, docker=None)
+    assert "State: yours alone; your own jobs run. the host said no" in out and "waiting" not in out
     w.note_approval(True)
     assert "waiting" not in worker_cmd.status(tmp_path, docker=None)

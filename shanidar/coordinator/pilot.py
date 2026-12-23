@@ -276,7 +276,7 @@ def register(app: FastAPI) -> None:
             how = ("your own trusted PC" if w["trusted"] else "approved by the host" if w["approved"] else
                    "joined with a join code" if w["approved"] is None and w["join_code_id"] else None)
             out.append({"id": w["id"], "name": w["name"], "owner": w["owner"], "state": w["state"], "approved": how is not None, "how": how,
-                        "said_no": not w["trusted"] and w["approved"] == 0,
+                        "said_no": scheduler.host_refused(w),
                         "only_my_jobs": bool((w["caps"] or {}).get("only_my_jobs"))})
         return out
 

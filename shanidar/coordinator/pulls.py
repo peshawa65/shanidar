@@ -128,7 +128,7 @@ def register(app: FastAPI) -> None:
             why_not = (UPDATE_FIRST if not caps.get("model_sources") else NOT_FROM_HERE if not caps.get("models_from_group")
                        else None if w["state"] in scheduler.WORKING_STATES else f"{w['name']} is {w['state']}")
             out.append({"worker_id": w["id"], "worker": w["name"], "state": w["state"], "can_add": why_not is None, "why_not": why_not,
-                        "approved": scheduler.host_agreed(w),
+                        "approved": scheduler.host_agreed(w), "said_no": scheduler.host_refused(w),
                         "sources": caps.get("model_sources") or [], "free_disk_gb": caps.get("free_disk_gb"), "models": models})
         return out
 
