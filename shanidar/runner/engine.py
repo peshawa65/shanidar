@@ -14,7 +14,7 @@ from pathlib import Path
 
 import httpx
 
-from shanidar.runner import gguf, store
+from shanidar.runner import gguf, store, together
 
 IDLE_S = float(os.environ.get("SHANIDAR_RUNNER_IDLE_S", "300"))   # unload a model unused for this long
 START_TIMEOUT_S = float(os.environ.get("SHANIDAR_RUNNER_START_S", "300"))
@@ -292,9 +292,7 @@ class Engine:
         proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                                 encoding="utf-8", errors="replace", cwd=str(exe.parent),
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        if os.name == "nt":
-            from shanidar.runner.ossandbox import windows
-            windows.end_with_this_process(proc)
+        together.end_with_this_process(proc)
         threading.Thread(target=self._drain, args=(proc,), daemon=True).start()
         return proc, f"http://127.0.0.1:{port}"
 

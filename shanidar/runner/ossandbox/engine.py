@@ -5,7 +5,7 @@ import threading
 from pathlib import Path
 
 from shanidar.runner import engine as eng
-from shanidar.runner import ossandbox, store
+from shanidar.runner import ossandbox, store, together
 from shanidar.runner.gguf import plain
 from shanidar.runner.ossandbox import relay
 from shanidar.runner.ossandbox.broker import DEVICE_WORDS
@@ -69,6 +69,7 @@ class OsSandboxEngine(eng.Engine):
         if ossandbox.SYSTEM == "darwin":
             # macOS: the profile lets llama-server accept the worker's connection on localhost and nothing else
             proc = ossandbox.launch(args, read_only, exe.parent, stderr=subprocess.PIPE)
+            together.end_with_this_process(proc)      # (elsewhere the broker ends with its pipe, or Windows ends everything)
             threading.Thread(target=self._drain_bytes, args=(proc,), daemon=True).start()
             return _Proc(proc, None), f"http://127.0.0.1:{port}"
         # Windows/Linux: unreachable over the network, so through the broker over pipes

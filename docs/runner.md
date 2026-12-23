@@ -32,6 +32,8 @@ shanidar serve               # OpenAI-compatible API at http://127.0.0.1:11435/v
   (`shanidar/runner/gpu.py`); with several, the strongest real one wins. `SHANIDAR_GPU_MEMORY_MB` overrides the
   memory figure, `SHANIDAR_LLAMA_BACKEND=cpu|vulkan|cuda|metal` forces a backend, `SHANIDAR_RUNNER_CPU=1` keeps
   models off the GPU, and `SHANIDAR_LLAMA_SERVER` points to your own build. ROCm isn't pinned: AMD uses Vulkan.
+- **A model never outlives Shanidar.** If the program is force-killed, its llama-server ends too: Windows does that itself, and on
+  Linux and macOS a tiny helper process waits for it.
 - **CUDA or Vulkan on NVIDIA?** New PCs get Vulkan: it is a 39 MB download instead of about 760 MB, and costs about 10% of the
   speed. Measured on an RTX 3070 Laptop, plugged in, 22 December 2026 (medians of 3 alternating runs):
 

@@ -514,6 +514,58 @@ def test_status_reuses_a_recent_result_and_reruns_a_stale_one(monkeypatch):
     assert REAL_STATUS()["ok"] is False                              # never raises
 
 
+# ---------- no model engine without its program (here, because CI runs this file on macOS too) ----------
+STARTER = """
+import subprocess, sys, threading, time
+from shanidar.runner import together
+def start():
+    global engine
+    engine = subprocess.Popen(["sleep", "120"])
+    together.end_with_this_process(engine)
+t = threading.Thread(target=start); t.start(); t.join()        # the thread that started it is gone, the program isn't
+print(engine.pid, flush=True)
+if sys.stdin.readline().strip() == "end the engine":
+    engine.terminate()
+    print(engine.wait(5), flush=True)
+    sys.stdin.readline()
+"""
+
+
+def _alive(pid: int) -> bool:
+    import psutil
+    try:
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux and macOS; Windows does it with a job object")
+@pytest.mark.parametrize("how", ["killed", "engine ends first"])
+def test_an_engine_never_outlives_its_program(how):
+    import psutil
+    p = subprocess.Popen([sys.executable, "-c", STARTER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        engine = int(p.stdout.readline())
+        watcher = [c for c in psutil.Process(p.pid).children() if c.pid != engine]
+        assert len(watcher) == 1
+        time.sleep(1)
+        assert _alive(engine)                                        # the end of the starting thread changes nothing
+        if how == "killed":
+            p.kill()
+        else:
+            p.stdin.write("end the engine\n")
+            p.stdin.flush()
+            assert int(p.stdout.readline()) == -15                   # ended by us, normally
+        for _ in range(50):
+            if not _alive(engine) and not _alive(watcher[0].pid):
+                break
+            time.sleep(0.1)
+        assert not _alive(engine) and not _alive(watcher[0].pid)     # and the watcher doesn't stay behind either
+        assert p.poll() is None or how == "killed"
+    finally:
+        p.kill()
+
+
 # ---------- the engine ----------
 def test_engine_refuses_without_a_passed_selftest():
     e = os_engine.OsSandboxEngine()
@@ -558,9 +610,11 @@ def test_engine_on_macos_runs_llama_server_directly(monkeypatch, tmp_path):
            b"srv  load_model: error: failed to load something\n", b"main: model loaded\n"]
     monkeypatch.setattr(ossandbox, "launch", lambda c, ro, cwd, writable=None, stderr=None: seen.update(
         c=c, stderr=stderr) or types.SimpleNamespace(poll=lambda: None, stderr=iter(log)))
+    monkeypatch.setattr(os_engine.together, "end_with_this_process", lambda proc: seen.update(watched=proc))
     exe = tmp_path / "llama-server"
     e = os_engine.OsSandboxEngine()
     _, url = e._spawn([str(exe), "--port", "8124"], exe, 8124, [])
+    assert seen["watched"].stderr is not None                        # it ends with the worker, also if that is force-killed
     assert url == "http://127.0.0.1:8124" and seen["c"] == [str(exe), "--port", "8124"]
     assert seen["stderr"] == subprocess.PIPE
     deadline = time.time() + 5
