@@ -132,6 +132,73 @@ def test_pdf_csv_and_markdown_are_read():
         knowledge.extract("broken.pdf", b"%PDF-1.4 garbage")
 
 
+def drawn_pdf(drawn: str) -> bytes:
+    """A PDF that stores the shapes of its letters, in the order they stand on the page from left to right, like many programs do."""
+    codes = "".join(f"<{i:02x}> <{ord(ch):04x}>\n" for i, ch in enumerate(drawn, 0x21))
+    cmap = ("/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X def /CMapType 2 def\n1 begincodespacerange\n<00> <ff>\n"
+            f"endcodespacerange\n{len(drawn)} beginbfchar\n{codes}endbfchar\nendcmap end end")
+    text = "".join(f"{i:02x}" for i in range(0x21, 0x21 + len(drawn)))
+    stream = f"BT /F1 11 Tf 50 750 Td <{text}> Tj ET"
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [5 0 R] /Count 1 >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>",
+            f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>",
+            f"<< /Length {len(cmap)} >>\nstream\n{cmap}\nendstream"]
+    out, offsets = "%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n{o}\nendobj\n"
+    xref = len(out)
+    out += "xref\n0 7\n0000000000 65535 f \n" + "".join(f"{o:010d} 00000 n \n" for o in offsets)
+    return (out + f"trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").encode()
+
+
+KURDISH = "\u06a9\u0648\u0631\u062f\u0633\u062a\u0627\u0646"                             # "Kurdistan", as people type it
+KURDISH_SHAPES = "\ufb90\ufeee\ufead\ufea9\ufeb3\ufe98\ufe8e\ufee5"                      # the same word as shapes
+SALAM, SALAM_SHAPES = "\u0633\u0644\u0627\u0645", "\ufeb3\ufefc\ufee1"                    # with the lam-alef ligature
+
+
+@pytest.mark.parametrize("shapes,word", [(KURDISH_SHAPES, KURDISH), (SALAM_SHAPES, SALAM)])
+def test_kurdish_and_arabic_pdfs_are_read_as_the_letters_people_type(shapes, word):
+    from pypdf import PdfReader
+    data = drawn_pdf(shapes[::-1])
+    raw = PdfReader(__import__("io").BytesIO(data)).pages[0].extract_text()
+    assert knowledge.FORMS.search(raw) and word not in raw                       # the PDF really stores shapes
+    assert knowledge.extract("a.pdf", data)[0][1].strip() == word
+
+
+def test_only_the_shapes_of_letters_are_changed():
+    for same in ("\ufb01ne x\u00b2 \u00bd \u2122 \u2460 \uff21", KURDISH, "\u064a\u0654", "a \u064b", "\ufd3e1\ufd3f"):    # NFKC on everything would change these
+        assert knowledge.letters(same) == same
+    assert knowledge.letters(f"H\u2082O {KURDISH_SHAPES} 5 m\u00b2") == f"H\u2082O {KURDISH} 5 m\u00b2"
+    assert knowledge.letters("\ufeb3\ufe77\ufefc\ufee1") == "\u0633\u064e\u0644\u0627\u0645"            # a vowel sign doesn't split the word
+
+
+def test_files_read_by_an_earlier_version_are_marked_and_read_again_only_when_asked(env):
+    c, app, admin, calls = env
+    u, ws, done = make_collection(c, app, admin)
+    add_files(app, u, ws, {"kurdish.pdf": drawn_pdf(KURDISH_SHAPES[::-1])})
+    index = lambda: c.post(f"/knowledge/{done['id']}/index", params={"wait": "true"}, headers=admin).json()  # noqa: E731
+    index()
+    conn = app.state.db.conn                                      # now make the database what the earlier version left
+    fid = conn.execute("SELECT id FROM files WHERE name = 'kurdish.pdf'").fetchone()[0]
+    conn.execute("UPDATE knowledge_chunks SET text = ? WHERE file_id = ?", (KURDISH_SHAPES, fid))
+    conn.execute("UPDATE knowledge_chunks SET text = text || ? WHERE file_id != ?", ("\ufd3e", fid))       # a sign that stays as it is
+    conn.execute("ALTER TABLE knowledge_files DROP COLUMN reread")
+    conn.commit()
+    app.state.knowledge_ready = False
+    calls["embed"].clear()
+    seen = c.get(f"/knowledge/{done['id']}", headers=admin).json()
+    assert seen["files_to_reread"] == 1 and calls["embed"] == []                                         # told, not done
+    assert {f["name"]: f["note"] for f in seen["file_list"] if f["reread"]} == {"kurdish.pdf": knowledge.REREAD}
+    after = index()
+    assert after["files_to_reread"] == 0 and len(calls["embed"]) == 1                                     # only that file
+    assert conn.execute("SELECT text FROM knowledge_chunks WHERE file_id = ?", (fid,)).fetchone()[0].strip() == KURDISH
+    calls["embed"].clear()
+    index()
+    assert calls["embed"] == []
+
+
 def test_chunks_keep_their_heading_and_overlap():
     chunks = knowledge.chunk([("", NOTES)])
     assert any(loc == "Opening hours" and "closed on Fridays" in t for loc, t in chunks)

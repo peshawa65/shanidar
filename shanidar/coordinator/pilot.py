@@ -183,7 +183,7 @@ def stats(conn, since: float, until: float, pilot: str | None = None, include_ad
     online_hours = one(f"SELECT COUNT(*) FROM worker_hours WHERE worker_id IN ({marks}) AND hour >= ? AND hour < ?",
                        *ids, int(since // 3600), int(until // 3600) + 1)
     with_sandbox = sum(1 for p in pcs if has_ai_sandbox(c := json.loads(p["caps"] or "{}")) and not c.get("only_my_jobs") and scheduler.host_agreed(p))
-    waiting = sum(1 for p in pcs if not scheduler.host_agreed(p))
+    waiting = sum(1 for p in pcs if not scheduler.host_agreed(p) and p["approved"] is None)
     only_owner = sum(1 for p in pcs if json.loads(p["caps"] or "{}").get("only_my_jobs"))
 
     moved_sql = f"SELECT DISTINCT job_id FROM events WHERE kind = ? AND job_id IN (SELECT id {jobs_in})"
@@ -267,7 +267,8 @@ def register(app: FastAPI) -> None:
 
     @app.get("/admin/pcs")
     def pcs(user=Depends(admin), conn=Depends(db)):
-        """Every PC in the group, whose it is, and how the host agreed that it works for others (null: not yet)."""
+        """Every PC in the group, whose it is, and how the host agreed that it works for others (null: it doesn't). `said_no`: the host
+        answered no, so it isn't waiting for an answer."""
         out = []
         for r in conn.execute("SELECT w.*, u.name AS owner FROM workers w JOIN users u ON u.id = w.owner_user_id "
                               "WHERE w.state != 'left' ORDER BY w.id"):
@@ -275,6 +276,7 @@ def register(app: FastAPI) -> None:
             how = ("your own trusted PC" if w["trusted"] else "approved by the host" if w["approved"] else
                    "joined with a join code" if w["approved"] is None and w["join_code_id"] else None)
             out.append({"id": w["id"], "name": w["name"], "owner": w["owner"], "state": w["state"], "approved": how is not None, "how": how,
+                        "said_no": not w["trusted"] and w["approved"] == 0,
                         "only_my_jobs": bool((w["caps"] or {}).get("only_my_jobs"))})
         return out
 

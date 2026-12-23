@@ -36,10 +36,11 @@ def set_approved(conn, worker: dict, yes: bool, by: str) -> None:
     """The host lets a PC work for other people, or takes that back. Other people's jobs that run on it now go back to the queue."""
     from shanidar.coordinator import leases          # leases uses this module
     with tx(conn):
-        if scheduler.host_agreed(worker) != yes:
+        before = scheduler.host_agreed(worker)
+        if before != yes or (not yes and worker["approved"] is None):            # a "no" to a PC that waits is an answer too
             conn.execute("UPDATE workers SET approved = ? WHERE id = ?", (int(yes), worker["id"]))
             log_event(conn, "pc_approval", None, worker["id"], f"PC {worker['id']} ({worker['name']}): "
-                      f"{'approved' if yes else 'no longer approved'}, by {by}")
+                      f"{'approved' if yes else 'no longer approved' if before else 'not approved'}, by {by}")
         held = [] if yes else [row(r) for r in conn.execute(
             "SELECT j.* FROM jobs j JOIN leases l ON l.job_id = j.id WHERE l.worker_id = ? AND l.status = 'active'", (worker["id"],))]
     for j in held:

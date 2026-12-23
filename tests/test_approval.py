@@ -113,6 +113,27 @@ def test_only_the_host_decides_and_it_is_on_record(env):
     assert log == [f"PC {wid} (laptop): no longer approved, by admin", f"PC {wid} (laptop): approved, by admin"]
 
 
+def test_a_no_is_an_answer_and_stops_the_waiting(env):
+    owner = env.user("owner")
+    wh, wid = env.add(owner, "laptop")
+    _, joined = env.add(owner, "joined", code=True)
+    env.add(env.admin, "host")
+    said_no = lambda: {p["name"]: p["said_no"] for p in env.c.get("/admin/pcs", headers=env.admin).json()}  # noqa: E731
+    waiting = lambda: env.c.get("/admin/stats", headers=env.admin).json()["volunteers"]["pcs_waiting_for_approval"]  # noqa: E731
+    assert said_no() == {"laptop": False, "joined": False, "host": False} and waiting() == 1
+    env.approve(wid, False)
+    env.approve(wid, False)                                                      # said twice: on record once
+    assert said_no() == {"laptop": True, "joined": False, "host": False} and waiting() == 0
+    log = lambda: [e["detail"] for e in env.c.get("/admin/marks/history", headers=env.admin).json()]  # noqa: E731
+    assert log() == [f"PC {wid} (laptop): not approved, by admin"]
+    assert env.beat(wh) is False
+    env.approve(joined, False)
+    assert said_no()["joined"] is True and "no longer approved" in log()[0]
+    env.approve(wid)                                                             # and the host may change their mind
+    pc = next(p for p in env.c.get("/admin/pcs", headers=env.admin).json() if p["id"] == wid)
+    assert (pc["approved"], pc["how"], pc["said_no"]) == (True, "approved by the host", False)
+
+
 def test_everyone_sees_it_as_it_is(env):
     owner, other = env.user("owner"), env.user("other")
     env.add(owner, "waiting", models=["qwen3:4b"], ai_sandbox={"kind": "os-sandbox", "models": ["qwen3:4b"]})

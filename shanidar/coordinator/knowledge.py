@@ -23,6 +23,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -65,6 +66,7 @@ CREATE TABLE IF NOT EXISTS knowledge_files (
     status TEXT NOT NULL,                       -- indexed | skipped | error
     note TEXT,
     indexed_at REAL NOT NULL,
+    reread INTEGER NOT NULL DEFAULT 0,          -- 1: an older version read it badly; reading it again helps
     PRIMARY KEY (collection_id, file_id)
 );
 CREATE TABLE IF NOT EXISTS knowledge_chunks (
@@ -86,6 +88,14 @@ class KnowledgeError(Exception):
 
 def init(conn) -> None:
     conn.executescript(SCHEMA)
+    if "reread" not in {r["name"] for r in conn.execute("PRAGMA table_info(knowledge_files)")}:
+        with tx(conn):                                     # once: find the files read before letters() existed
+            if "reread" in {r["name"] for r in conn.execute("PRAGMA table_info(knowledge_files)")}:
+                return
+            conn.execute("ALTER TABLE knowledge_files ADD COLUMN reread INTEGER NOT NULL DEFAULT 0")
+            bad = {(r["collection_id"], r["file_id"]) for r in conn.execute("SELECT collection_id, file_id, text FROM knowledge_chunks")
+                   if letters(r["text"]) != r["text"]}
+            conn.executemany("UPDATE knowledge_files SET reread = 1 WHERE collection_id = ? AND file_id = ? AND name LIKE '%.pdf'", bad)
 
 
 def _ready_conn(conn) -> None:
@@ -103,6 +113,17 @@ def _ready(state) -> None:
 
 
 # ---------- reading files into text ----------
+# Many PDFs store Arabic and Kurdish text as the shapes that were drawn (a letter at the start, middle or end of a word), which are
+# other characters than the ones people type, so no question would match them.
+FORMS = re.compile("[\ufb50-\ufdff\ufe70-\ufefc]+")
+LONE_MARK = re.compile("[ \u0640](?=[\u064b-\u0652\u0670])")          # a vowel sign's shape becomes "space + sign": not a new word
+
+
+def letters(text: str) -> str:
+    """Arabic presentation forms as ordinary letters. Everything else stays exactly as it is."""
+    return FORMS.sub(lambda m: LONE_MARK.sub("", unicodedata.normalize("NFKC", m[0])), text)
+
+
 def extract(name: str, data: bytes) -> list[tuple[str, str]]:
     """(location, text) sections of a file. Raises KnowledgeError for files it can't read."""
     kind = SUPPORTED.get(os.path.splitext(name)[1].lower())
@@ -130,7 +151,7 @@ def extract(name: str, data: bytes) -> list[tuple[str, str]]:
                 reader.decrypt("")
             except Exception:
                 raise KnowledgeError("the PDF is password-protected")
-        pages = [(f"page {i}", p.extract_text() or "") for i, p in enumerate(reader.pages, 1)]
+        pages = [(f"page {i}", letters(p.extract_text() or "")) for i, p in enumerate(reader.pages, 1)]
     except (PdfReadError, ValueError, KeyError) as e:
         raise KnowledgeError(f"the PDF couldn't be read ({e})")
     if not any(t.strip() for _, t in pages):
@@ -232,17 +253,20 @@ def _collection(conn, cid: int, user: dict) -> dict:
     return dict(c)
 
 
+REREAD = "read by an earlier version that couldn't search its Arabic or Kurdish text. Index this collection again to fix that"
+
+
 def view(conn, c: dict, with_files: bool = False) -> dict:
     d = {k: c[k] for k in ("id", "name", "workspace_id", "embed_model", "state", "error", "created_at",
                            "updated_at", "indexed_at")}
     d["progress"] = json.loads(c["progress"]) if c["progress"] else None
     r = conn.execute("SELECT COUNT(*) AS n, COALESCE(SUM(chunks), 0) AS ch, "
-                     "SUM(CASE WHEN status = 'indexed' THEN 1 ELSE 0 END) AS ok FROM knowledge_files "
+                     "SUM(CASE WHEN status = 'indexed' THEN 1 ELSE 0 END) AS ok, COALESCE(SUM(reread), 0) AS again FROM knowledge_files "
                      "WHERE collection_id = ?", (c["id"],)).fetchone()
-    d.update(files=r["n"], files_indexed=r["ok"] or 0, chunks=r["ch"])
+    d.update(files=r["n"], files_indexed=r["ok"] or 0, chunks=r["ch"], files_to_reread=r["again"])
     if with_files:
-        d["file_list"] = [dict(f) for f in conn.execute(
-            "SELECT file_id, name, chunks, status, note, indexed_at FROM knowledge_files WHERE collection_id = ? "
+        d["file_list"] = [{**dict(f), "note": f["note"] or (REREAD if f["reread"] else None)} for f in conn.execute(
+            "SELECT file_id, name, chunks, status, note, indexed_at, reread FROM knowledge_files WHERE collection_id = ? "
             "ORDER BY name", (c["id"],))]
     return d
 
@@ -258,13 +282,13 @@ def _set(conn, cid: int, **kw) -> None:
 
 async def index(app, user: dict, cid: int) -> dict:
     """Bring a collection up to date with its workspace: new and changed files are (re)read, deleted ones dropped,
-    unchanged ones (same sha256) left alone."""
+    unchanged ones (same sha256) left alone, unless an earlier version read them badly."""
     conn, root = app.state.db.conn, app.state.storage.root
     c = _collection(conn, cid, user)
     ws_files = {f["id"]: dict(f) for f in conn.execute("SELECT * FROM files WHERE workspace_id = ? AND user_id = ?",
                                                        (c["workspace_id"], user["id"]))}
     known = {f["file_id"]: dict(f) for f in conn.execute("SELECT * FROM knowledge_files WHERE collection_id = ?", (cid,))}
-    todo = [f for fid, f in ws_files.items() if known.get(fid, {}).get("sha256") != f["sha256"]]
+    todo = [f for fid, f in ws_files.items() if known.get(fid, {}).get("sha256") != f["sha256"] or known[fid]["reread"]]
     _set(conn, cid, state="indexing", error=None, progress={"files_done": 0, "files_total": len(todo)})
     try:
         with tx(conn):   # files no longer in the workspace

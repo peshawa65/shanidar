@@ -448,7 +448,7 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
             print(f"{c['id']:>3}  {c['name']:<24} {c['state']}{extra}: {c['files_indexed']} of {c['files']} files, "
                   f"{c['chunks']} passages" + (f"  error: {c['error']}" if c.get("error") else ""))
             for f in c.get("file_list") or []:
-                if f["status"] != "indexed":
+                if f["status"] != "indexed" or f.get("reread"):
                     print(f"       {f['name']}: {f['status']} - {f['note']}")
 
         if a.kcmd == "create":
@@ -506,7 +506,7 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
         elif a.admcmd == "pcs":
             for w in call("GET", "/admin/pcs"):
                 print(f"{w['id']:>4}  {w['name']:<24} {w['owner']:<20} {w['state']:<10} "
-                      + (w["how"] or f"WAITING for you: shanidar admin approve {w['id']}") + ("  (only its owner's jobs)" if w["only_my_jobs"] else ""))
+                      + (w["how"] or (f"you said no (to change it: shanidar admin approve {w['id']})" if w.get("said_no") else "") or f"WAITING for you: shanidar admin approve {w['id']}") + ("  (only its owner's jobs)" if w["only_my_jobs"] else ""))
         elif a.admcmd == "approve":
             w = call("POST", f"/admin/pcs/{a.id}/approve", json={"approved": not a.revoke})
             print(f"{w['name']}: " + ("may now work for other members. Its owner could read what it is asked." if w["approved"]
