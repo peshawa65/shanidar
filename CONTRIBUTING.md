@@ -68,6 +68,7 @@ git clone https://github.com/peshawa65/shanidar.git shanidar
 cd shanidar
 uv sync                 # creates .venv with Python 3.12 and the dev dependencies
 uv run pytest -q        # the whole suite, about 4 minutes; no Ollama, Docker or network needed
+uv run ruff check --exit-zero shanidar tests  # lint, report-only for now
 ```
 
 To run the app itself see the [quick start](README.md#quick-start). Useful details:

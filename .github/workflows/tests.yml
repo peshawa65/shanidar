@@ -39,6 +39,10 @@ jobs:
       - name: Install
         run: uv sync --locked
 
+      - name: Lint (report only)
+        if: matrix.os == 'ubuntu-latest'
+        run: uv run ruff check --exit-zero shanidar tests
+
       - name: Test
         run: uv run pytest -q -o faulthandler_timeout=300 -p no:cacheprovider
 
