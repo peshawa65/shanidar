@@ -11,6 +11,7 @@ import json
 import os
 import platform
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -81,7 +82,8 @@ class Gateway:
             return r
         sock = _listen(port)
         port = sock.getsockname()[1]
-        self.server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
+        # The worker's open request for work would hold the server for up to 20 s when we close it, so it gets one second.
+        self.server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False, timeout_graceful_shutdown=1))
         self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": [sock]}, daemon=True)
         self.thread.start()
         until = time.monotonic() + timeout
@@ -99,6 +101,7 @@ class Gateway:
         if self.server:
             self.server.should_exit = True
             self.thread.join(3)
+            print("[gateway] " + ("still busy" if self.thread.is_alive() else "closed"))
         self.server = self.url = None
 
 
@@ -578,10 +581,10 @@ class Helper:
     def stop(self) -> None:
         """Back to nothing running (used when changing how the app is used, and at the end)."""
         self._models.cancel.set()
+        self._gateway.stop()                            # first: stopping the worker waits for a model that is still loading
         if self._pc:
             self._pc.stop()
             self._pc = None
-        self._gateway.stop()
 
 
 def main() -> None:
@@ -611,15 +614,24 @@ def main() -> None:
                 answers.flush()
             except OSError:
                 pass                                    # the app is gone; the closed stdin ends us
+    leaving = threading.Lock()
+
+    def leave() -> None:
+        with leaving:                                   # never given back: a signal and the closed pipe often come together
+            threading.Timer(5, os._exit, (0,)).start()  # never hang on the way out
+            try:
+                helper.stop()
+            finally:
+                os._exit(0)                             # threads still waiting for work must not keep us alive
+    # On a thread of its own, because Python runs this in the middle of whatever the main thread is doing.
+    signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=leave, daemon=True).start())
     for line in commands:                               # ends when the app quits, crashes or is killed
         try:
             msg = json.loads(line)
         except ValueError:
             continue
         threading.Thread(target=answer, args=(msg,), daemon=True).start()
-    threading.Timer(5, os._exit, (0,)).start()          # never hang on the way out
-    helper.stop()
-    os._exit(0)                                         # threads still waiting for work must not keep us alive
+    leave()
 
 
 if __name__ == "__main__":

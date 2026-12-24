@@ -209,7 +209,8 @@ def test_only_the_file_picker_can_name_a_file(tmp_path):
 @pytest.mark.parametrize("how", ["signal", "pipe", "both"])
 def test_every_way_out_ends_the_model_engine(tmp_path, how, model):
     """The app was killed: Linux signals the helper and the pipe closes, in any order. "signal" leaves the pipe open, so the
-    signal always comes first. (On Windows it ends the helper at once.)"""
+    signal always comes first. On Windows there is no such signal: the helper is ended at once, and Windows ends the engine. So
+    what the helper and together.py do after a signal is checked on Linux and macOS only."""
     import psutil
     home = tmp_path / "app"
     path = os.pathsep.join([str(HERE.parents[1]), os.environ.get("PYTHONPATH", "")])
@@ -236,6 +237,8 @@ def test_every_way_out_ends_the_model_engine(tmp_path, how, model):
         assert not left, "the model engine is still running"
         assert len((home / "engines").read_text().split()) == 1                 # not started again on the way out
         assert not list(home.rglob("runner-gpu-failures*.json"))                # nor remembered as failing on this GPU
+        if how == "pipe" or os.name != "nt":
+            assert "[gateway] closed" in (home / "helper.log").read_text(encoding="utf-8")
     finally:
         too_long.cancel()
         for x in [p, *engines]:

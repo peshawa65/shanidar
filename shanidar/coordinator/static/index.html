@@ -504,6 +504,7 @@ tr.left-pc td { opacity: .55; }
 .us-row b { font-weight: 500; overflow-wrap: anywhere; }
 .us-row span { font-size: var(--t-xs); color: var(--muted); }
 .us-row select { width: auto; flex: none; }
+.ap-do { display: flex; gap: var(--s2); flex: none; }
 .mm-pc + .mm-pc { border-top: 1px solid var(--line); }
 .mm-h { padding: var(--s3) var(--s4) 0; font-size: var(--t-xs); color: var(--muted); }
 .mm-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--s4); align-items: center; padding: var(--s3) var(--s4); }
@@ -1035,6 +1036,11 @@ td.what { min-width: 10rem; }
   </form>
 </dialog>
 
+<dialog id="ad-dialog" aria-labelledby="ad-title">
+  <div class="dlg-head"><div><h2 id="ad-title" tabindex="-1"></h2><p id="ad-goal"></p></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div class="jc-body" id="ad-body"></div>
+  <div class="dlg-foot" id="ad-foot"></div>
+</dialog>
 <dialog class="wide" id="pv-dialog" aria-labelledby="pv-title">
   <div class="dlg-head"><div style="min-width:0"><h2 id="pv-title" style="overflow-wrap:anywhere"></h2><p id="pv-meta"></p></div><div style="display:flex;gap:var(--s2)"><button class="btn sm" type="button" id="pv-dl" aria-label="Download" title="Download"><svg class="ico" aria-hidden="true"><use href="#i-down"/></svg><span class="hide-xs">Download</span></button><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div></div>
   <div class="pv-body" id="pv-body"></div>
@@ -1554,7 +1560,11 @@ document.addEventListener('click', async e => {
     return;
   }
   const f = e.target.closest('[data-kn-file]');
-  if (f) { try { openPreview(await api('/files/' + f.dataset.knFile)); } catch (ex) { toast(/not found|404/i.test(ex.message) ? 'That file isn’t in your workspace any more.' : sentence(ex.message), true); } }
+  if (f) { try {
+    const file = await api('/files/' + f.dataset.knFile);
+    if (f.dataset.named && file.name !== f.dataset.named) { toast('That file was deleted or renamed.', true); return; }
+    openPreview(file);
+  } catch (ex) { toast(/not found|404/i.test(ex.message) ? 'That file isn’t in your workspace any more.' : sentence(ex.message), true); } }
 });
 async function renderKnowledge(first) {
   if (first && !$('#kn-list').children.length) $('#kn-list').innerHTML = [1, 2].map(() => '<li style="padding:12px"><span class="skel" style="width:70%"></span></li>').join('');
@@ -2179,9 +2189,16 @@ let agSel = Number(store.get('shanidar_agent_sel', 0)) || null, agListSig = '', 
 const agOpen = new Set();  // step ids whose details the user opened (kept across live re-renders)
 const AG_STATE = { running: ['run', 'Working'], paused: ['wait', 'Paused'], succeeded: ['ok', 'Done'], failed: ['bad', 'Stopped'], cancelled: ['', 'Cancelled'] };
 const agStatus = st => { const [c, w] = AG_STATE[st] || ['', st]; return `<span class="status ${c}">${esc(w)}</span>`; };
-const WS_TOOL = { list_workspace_files: 'List files', read_workspace_file: 'Read file', write_workspace_file: 'Save file' };
+const WS_TOOL = { read_result: 'Read saved result', list_workspace_files: 'List files', read_workspace_file: 'Read file', write_workspace_file: 'Save file' };
 const toolLabel = n => n === 'run_python' ? 'Run Python' : n === 'finish' ? 'Finish' : WS_TOOL[n] || (n?.startsWith('plugin_') ? 'Plugin ' + n.slice(7).replace(/_/g, '-') : n);
 function prettyJSON(t) { try { const v = JSON.parse(t); return JSON.stringify(v, null, 2); } catch { return t || ''; } }
+/* a tool result too big for the model: kept whole as a file. File numbers are given out again, so the link also carries the name */
+function resultLine(d) {
+  const f = d?.saved, n = x => (+x || 0).toLocaleString('en');
+  if (f) return `<p class="ag-saved">${ICON('save')}<span>${d.cut_at_bytes ? `The first ${n(f.chars)} characters of this big result are` : `The whole result (${n(f.chars)} characters) is`} in your files: <button type="button" class="linkish" data-kn-file="${+f.file_id}" data-named="${esc(f.name)}">${esc(f.name)}</button></span></p>`;
+  if (d?.not_saved) return `<p class="ag-saved warn">${ICON('info')}<span>Only a part of this result was kept. The rest couldn’t be saved: ${esc(d.not_saved)}</span></p>`;
+  return '';
+}
 function stepHTML(s) {
   const t = clock(s.started_at), secs = s.data?.seconds != null ? ` · ${dur(s.data.seconds)}` : '';
   if (s.kind === 'model') {
@@ -2192,14 +2209,14 @@ function stepHTML(s) {
   }
   if (s.kind === 'tool') {
     let input = '';
-    try { const a = JSON.parse(s.input || '{}'); input = a.code ?? (typeof a.input === 'string' ? a.input : WS_TOOL[s.tool] ? [a.workspace, a.name].filter(Boolean).join(' / ') + (a.content != null ? '\n\n' + a.content : '') || '(all files)' : JSON.stringify(a, null, 2)); } catch { input = s.input || ''; }
+    try { const a = JSON.parse(s.input || '{}'); input = a.code ?? (typeof a.input === 'string' ? a.input : s.tool === 'read_result' ? `Result ${a.id ?? ''}${a.offset ? `, from character ${a.offset}` : ''}` : WS_TOOL[s.tool] ? [a.workspace, a.name].filter(Boolean).join(' / ') + (a.content != null ? '\n\n' + a.content : '') || '(all files)' : JSON.stringify(a, null, 2)); } catch { input = s.input || ''; }
     const running = s.state === 'running', failed = s.state === 'failed';
     const where = s.data?.worker_id ? ` · computer ${s.data.worker_id}` : '';
     return `<li class="ag-step ${running ? 'running' : ''} ${failed ? 'error' : ''}"><span class="ag-ic">${ICON(s.tool === 'run_python' ? 'code' : WS_TOOL[s.tool] ? 'folder' : 'plug')}</span><div class="ag-body">
       <div class="ag-head"><b>${esc(toolLabel(s.tool))}</b>${running ? status('running') : failed ? status('failed') : ''}<span class="faint">${esc(t)}${where}${secs}</span></div>
       <details data-step="${s.id}" ${agOpen.has(s.id) || running ? 'open' : ''}><summary>${running ? (WS_TOOL[s.tool] ? 'Working…' : 'Running in the sandbox…') : 'Input and output'}</summary><div class="ag-io">
         <span class="lbl">Input</span><pre class="codebox">${esc(input)}</pre>
-        ${running ? '' : `<span class="lbl">Output</span><pre class="codebox">${esc(s.tool === 'read_workspace_file' ? s.content : prettyJSON(s.content))}</pre>`}</div></details></div></li>`;
+        ${running ? '' : `<span class="lbl">Output</span><pre class="codebox">${esc(s.tool === 'read_workspace_file' || s.tool === 'read_result' ? s.content : prettyJSON(s.content))}</pre>`}</div></details>${resultLine(s.data)}</div></li>`;
   }
   if (s.kind === 'answer') return `<li class="ag-step answer"><span class="ag-ic">${ICON('up')}</span><div class="ag-body"><div class="ag-head"><b>Final answer</b><span class="faint">${esc(t)}</span></div></div></li>`;
   if (s.kind === 'error') return `<li class="ag-step error"><span class="ag-ic">${ICON('x')}</span><div class="ag-body"><div class="ag-head"><b>Stopped</b><span class="faint">${esc(t)}</span></div><p class="err" style="margin:0">${esc(sentence(s.content))}</p></div></li>`;
@@ -2229,7 +2246,7 @@ async function renderAgentDetail(force) {
   }
   let r;
   try { r = await api('/agents/' + agSel); } catch { agSel = null; return renderAgentDetail(); }
-  const sig = JSON.stringify([r.id, r.state, r.steps.length, r.steps.map(s => s.state + (s.finished_at || '')).join(), r.steps_used]);
+  const sig = JSON.stringify([r.id, r.state, r.steps.length, r.steps.map(s => s.state + (s.finished_at || '') + (s.kind === 'note' ? s.content : '')).join(), r.steps_used]);
   if (!force && sig === agSig) { const el = box.querySelector('#ag-active'); if (el) el.textContent = dur(r.active_seconds); return r; }
   agSig = sig;
   box.querySelectorAll('details[data-step]').forEach(d => d.open ? agOpen.add(+d.dataset.step) : agOpen.delete(+d.dataset.step));
@@ -2240,7 +2257,7 @@ async function renderAgentDetail(force) {
   box.innerHTML = `
     <div class="ag-top">
       <div class="row1"><h2>${esc(r.goal)}</h2>
-        <div class="ag-actions">${agStatus(r.state)}${r.state === 'running' ? '<button class="btn sm" type="button" data-ag="pause">Pause</button>' : ''}${r.state === 'paused' ? '<button class="btn sm primary" type="button" data-ag="resume">Resume</button>' : ''}${live ? '<button class="btn sm ghost danger" type="button" data-ag="cancel">Cancel</button>' : ''}</div></div>
+        <div class="ag-actions">${agStatus(r.state)}${r.state === 'running' ? '<button class="btn sm" type="button" data-ag="pause">Pause</button>' : ''}${r.state === 'paused' ? '<button class="btn sm primary" type="button" data-ag="resume">Resume</button>' : ''}${live ? '<button class="btn sm ghost danger" type="button" data-ag="cancel">Cancel</button>' : ''}${!live && r.user_id === ME?.id ? `<button class="btn sm ghost danger" type="button" id="ag-del" aria-label="Delete task">${ICON('trash')}<span class="hide-sm">Delete</span></button>` : ''}</div></div>
       <div class="chips" style="display:flex;flex-wrap:wrap;gap:6px"><span class="chip">${esc(r.model)}</span>${tools.map(t => `<span class="chip">${esc(t)}</span>`).join('')}<span class="chip">max ${r.max_steps} steps</span><span class="chip">${+r.max_minutes.toFixed(1)} min limit</span></div>
       <div><div class="progress" style="margin-top:var(--s2)" role="progressbar" aria-valuemin="0" aria-valuemax="${r.max_steps}" aria-valuenow="${r.steps_used}" aria-label="Steps used">${prog}</div>
       <div class="progress-label"><span>${r.steps_used} of ${r.max_steps} steps</span><span>active <span id="ag-active">${dur(r.active_seconds)}</span></span></div></div>
@@ -2252,6 +2269,7 @@ async function renderAgentDetail(force) {
     </div>`;
   box.querySelector('#ag-copy')?.addEventListener('click', e => copyText(r.answer, e.currentTarget));
   box.querySelector('#ag-save')?.addEventListener('click', () => saveToFiles(`Task ${r.id} answer.md`, `# ${r.goal}\n\n${r.answer}\n\n---\nAgent task #${r.id} · ${r.model} · ${r.steps_used} steps\n`));
+  box.querySelector('#ag-del')?.addEventListener('click', () => openDeleteTask(r));
   box.querySelectorAll('[data-ag]').forEach(b => b.onclick = async () => {
     const a = b.dataset.ag;
     if (a === 'cancel' && !b.dataset.armed) { b.dataset.armed = '1'; b.textContent = 'Cancel task?'; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = 'Cancel'; } }, 3000); return; }
@@ -2278,6 +2296,34 @@ async function renderAgents(first) {
   const r = await renderAgentDetail();
   clearTimeout(agTimer);
   if (r && r.state === 'running' && view === 'agents') agTimer = setTimeout(() => { if (view === 'agents' && !document.hidden && !anyDialogOpen()) renderAgentDetail(); }, 1200);
+}
+const adDlg = $('#ad-dialog');
+adDlg.querySelector('[data-close]').onclick = () => adDlg.close();
+function openDeleteTask(r) {
+  $('#ad-title').textContent = 'Delete this task?';
+  $('#ad-goal').textContent = r.goal.length > 140 ? r.goal.slice(0, 140) + '…' : r.goal;
+  $('#ad-body').innerHTML = `<p>This removes the task, its steps, its saved results in “Agent results”, and what was in the jobs it ran. It can’t be brought back.</p>
+    <p class="faint" style="font-size:var(--t-sm)">These stay: result files you changed, files the task saved in your other workspaces, and a line for each job in Jobs with its model and times. Backups made before now still contain the task.</p>
+    <p class="err" id="ad-err" role="alert"></p>`;
+  $('#ad-foot').innerHTML = '<button class="btn" type="button" id="ad-no">Keep it</button><button class="btn danger" type="button" id="ad-yes">Delete task</button>';
+  $('#ad-no').onclick = () => adDlg.close();
+  $('#ad-yes').onclick = async e => {
+    const b = e.currentTarget; b.disabled = true; $('#ad-err').textContent = '';
+    try {
+      const d = await api('/agents/' + r.id, { method: 'DELETE' }), late = d.jobs_cleared_when_they_end || 0, old = d.older_calls_kept || 0;
+      if (agSel === r.id) agSel = null;
+      agListSig = agSig = '';
+      if (late || old) {
+        $('#ad-title').textContent = 'Task deleted';
+        $('#ad-body').innerHTML = (late ? `<p>${late === 1 ? 'One of its jobs is' : `${late} of its jobs are`} still finishing. What ${late === 1 ? 'it contains' : 'they contain'} is removed when ${late === 1 ? 'it ends' : 'they end'}.</p>` : '')
+          + (old ? `<p class="note-warn">${ICON('info')}<span>${old === 1 ? 'One of its model calls is' : `${old} of its model calls are`} still in Jobs, with ${old === 1 ? 'its' : 'their'} text. ${old === 1 ? 'It was' : 'They were'} made by an older version that didn’t note which task a call belongs to.</span></p>` : '');
+        $('#ad-foot').innerHTML = '<button class="btn primary" type="button" id="ad-done">Done</button>';
+        $('#ad-done').onclick = () => adDlg.close(); $('#ad-title').focus();
+      } else { adDlg.close(); toast('Task deleted'); }
+      renderAgents().catch(() => {});
+    } catch (ex) { b.disabled = false; $('#ad-err').textContent = sentence(ex.message); }
+  };
+  adDlg.showModal(); $('#ad-no').focus();
 }
 const agDlg = $('#ag-dialog');
 agDlg.querySelectorAll('[data-close]').forEach(b => b.onclick = () => agDlg.close());
@@ -2631,10 +2677,10 @@ async function renderApprovals() {
   const n = rows.filter(asks).length;
   $('#ap-count').textContent = n ? `${n} waiting` : '';
   $('#ap-list').innerHTML = rows.map(r => `<div class="us-row"><div><b>${esc(r.name)}</b><br><span>${[`belongs to ${esc(r.owner)}`, r.approved ? esc(r.how) : asks(r) ? 'waiting for you' : r.said_no ? 'you said no' : 'not approved', r.only_my_jobs ? 'its owner keeps it for their own work for now' : '', STATE[r.state] ? esc(STATE[r.state][1].toLowerCase()) : esc(r.state)].filter(Boolean).join(' · ')}</span></div>
-    <button class="btn ${r.approved ? 'ghost ' : ''}sm" type="button" data-ap="${r.id}" data-on="${r.approved ? '' : 1}" aria-label="${r.approved ? 'Take back approval for' : 'Approve'} ${esc(r.name)}">${r.approved ? 'Take back' : 'Approve'}</button></div>`).join('');
+    <span class="ap-do">${asks(r) ? `<button class="btn ghost sm" type="button" data-ap="${r.id}" data-on="" data-no="1" aria-label="Say no to ${esc(r.name)}">Say no</button>` : ''}<button class="btn ${r.approved ? 'ghost ' : ''}sm" type="button" data-ap="${r.id}" data-on="${r.approved ? '' : 1}" aria-label="${r.approved ? 'Take back approval for' : 'Approve'} ${esc(r.name)}">${r.approved ? 'Take back' : 'Approve'}</button></span></div>`).join('');
   $$('#ap-list [data-ap]').forEach(b => b.onclick = async () => {
     const on = !!b.dataset.on;
-    if (!on && !armed(b, 'Take it back?')) return;
+    if (!on && !b.dataset.no && !armed(b, 'Take it back?')) return;      // a no changes nothing that works now, and can be changed
     b.disabled = true;
     try { const r = await api(`/admin/pcs/${b.dataset.ap}/approve`, { method: 'POST', body: JSON.stringify({ approved: on }) }); toast(on ? `${r.name} may work for other people now` : `${r.name} works only for its owner now`); renderNetwork(); }
     catch (e) { b.disabled = false; toast(sentence(e.message), true); }
