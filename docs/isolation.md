@@ -69,6 +69,13 @@ start, because macOS only reuses them if it may write to its shader cache, and w
 share that cache, so a job could change what other programs load. On GitHub's small virtual Mac this costs 20–30 seconds at each model
 start (24 December 2026). Nobody has measured it on a real Mac yet.
 
+What was tried on that virtual Mac, for whoever continues: a cache that can only be read doesn't help (about 20 s, compiled again).
+The variable `DIRHELPER_USER_DIR_SUFFIX` (undocumented) does give one start a cache folder of its own, and the shared one stayed
+untouched. A folder that a sandboxed start filled itself was reused in the same folder: 17.6 s, then 0.1 s. But a copy of a folder filled
+**outside** the sandbox wasn't recognised: 16–20 s, compiled again. Open question: does a folder filled **inside** the sandbox still work
+after it is copied to another place? If so, every start could get a fresh copy, and nothing would pass between jobs. We only build that if a
+real Mac turns out to be slow too.
+
 **Is the graphics card really used on a Mac?** The first time an engine is used in the sandbox, and again after a macOS update, the
 worker asks llama.cpp whether it sees the graphics card in there. If not, models run on the processor, and `shanidar worker status` and
 `shanidar sandbox check` say so.
