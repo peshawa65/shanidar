@@ -18,13 +18,14 @@ concurrency:
 
 jobs:
   pytest:
-    name: pytest (${{ matrix.os }})
+    name: pytest (${{ matrix.os }}, part ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        part: [0, 1, 2]      # each part takes every third test file, so together they are the whole suite
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -40,11 +41,15 @@ jobs:
         run: uv sync --locked
 
       - name: Lint (report only)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' && matrix.part == 0
         run: uv run ruff check --exit-zero shanidar tests
 
       - name: Test
-        run: uv run pytest -q -o faulthandler_timeout=300 -p no:cacheprovider
+        shell: bash
+        run: |
+          files=$(ls tests/test_*.py | LC_ALL=C sort | awk 'NR % 3 == ${{ matrix.part }}')
+          test -n "$files"
+          uv run pytest -q -o faulthandler_timeout=300 -p no:cacheprovider $files
 
   # The model runner end to end on Apple Silicon: the pinned macOS llama.cpp build and a tiny model, both
   # sha256-checked, answering one question on the CPU (hosted Macs may not expose the GPU; it's tried, not required).
