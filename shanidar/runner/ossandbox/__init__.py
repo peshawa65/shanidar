@@ -38,7 +38,7 @@ from shanidar.runner import gguf, store
 PKG = Path(__file__).resolve().parent
 SYSTEM = platform.system().lower()
 SELFTEST_TTL_S = 7 * 86400
-SELFTEST_VERSION = 6        # raise it when the checks change: a pass saved by an older version no longer counts
+SELFTEST_VERSION = 7        # raise it when the checks change: a pass saved by an older version no longer counts
 
 
 class SandboxUnavailable(Exception):
@@ -123,10 +123,13 @@ MACOS_LINKS = ("/etc", "/tmp", "/var", "/private", "/private/etc", "/private/var
 
 
 # Other programs of this Mac: which ones run, how they were started and their environment variables (people keep keys there). Two
-# ways lead to them, process-info and sysctl (kern.proc.*, kern.procargs2.*). Only looking at itself is allowed.
+# ways lead to them, process-info and sysctl (kern.proc.*, kern.procargs2.*), and each needs its own rule (tried on a Mac in CI,
+# 2026-12-24, with Metal still working). Only looking at itself is allowed, and only itself can be ended.
 MACOS_OTHER_PROGRAMS = """(deny process-info*)
 (allow process-info* (target self))
-(deny sysctl-read (sysctl-name-prefix "kern.proc"))"""
+(deny sysctl-read (sysctl-name-prefix "kern.proc"))
+(deny signal)
+(allow signal (target self))"""
 
 
 def _homebrew(read_only: list[Path]) -> list[Path]:
@@ -265,6 +268,16 @@ def _outside_folders() -> list[Path]:
     return [Path("/var/tmp"), Path("/tmp")]
 
 
+def _sweep(place: Path) -> None:
+    """Remove test files that an earlier self-test left because it was killed: only our own, known by name, age and their exact text."""
+    try:
+        for p in place.glob("shanidar-sandbox-canary-*.txt"):
+            if not p.is_symlink() and time.time() - p.stat().st_mtime > 600 and p.stat().st_size < 200 and p.read_text() == CANARY:
+                p.unlink()
+    except (OSError, ValueError):
+        pass                                             # another user's, for example: leave it
+
+
 def _put_canaries() -> list[Path]:
     """Files the sandbox must not be able to read: next to the worker's settings, and outside the home folder. OSError if none can
     be put outside the home folder: then that part can't be shown, and the test fails."""
@@ -277,6 +290,7 @@ def _put_canaries() -> list[Path]:
             wanted.append([Path(tempfile.gettempdir()).resolve()])        # this user's own temp folder, under /private/var/folders
         for places in wanted:
             for place in places:
+                _sweep(place)
                 try:
                     fd, name = tempfile.mkstemp(prefix="shanidar-sandbox-canary-", suffix=".txt", dir=place)
                 except OSError:
@@ -317,7 +331,7 @@ def _must_stay_closed(canaries: list[Path], allowed: list[Path]) -> list[str]:
 def selftest(model_file: Path | None = None) -> dict:
     """Run selftest.py inside the sandbox. ok only if: no internet, no way to a port this worker listens on,
     no reading canary files outside the allowed folders (one in the home folder, one elsewhere), nothing of the worker's
-    environment variables, on macOS no looking at other programs either, the allowed file readable,
+    environment variables, on macOS no looking at or ending other programs either, the allowed file readable,
     and loopback working inside the sandbox (the broker reaches llama-server that way)."""
     allowed_dir = store.HOME / "sandbox-check"
     allowed_dir.mkdir(parents=True, exist_ok=True)

@@ -195,3 +195,18 @@ you which file to download in your browser and how to add it.
 
 **Ollama's library.** Shanidar doesn't download from it directly: Ollama's terms (August 2026) don't allow automated access
 without permission. With Ollama installed, `ollama pull <name>` works as before and Shanidar can use the model.
+
+## Which model for agents?
+
+Agents need a model that calls tools reliably and copes with a small context. We tried three on one laptop (RTX 3070, 8 GB) on
+24 December 2026: read eight files and list one word from each, and find one value in a long result. **A few runs each, on one
+laptop, with 4,096 tokens of context**, so this is an impression and not a measurement:
+
+| Model | How it did |
+| --- | --- |
+| `qwen2.5:7b` | Good. All eight words in every run that finished; it read long results piece by piece. Once it guessed a value it hadn't seen yet. |
+| `llama3.1:8b` | Varied, from none to all eight words. It asks for everything at once and has **invented** words. Check its answers. |
+| `qwen3:4b` | Poor. It thought out loud until its reply was cut off, and called no tool. |
+
+We improved how agents work after some of these runs, and didn't repeat them all. For the coding assistant see
+[coding-agent.md](coding-agent.md).

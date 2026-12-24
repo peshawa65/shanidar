@@ -54,8 +54,8 @@ def spawn_child():
         return False
 
 
-def can_look_at(pid):
-    """macOS: any way to look up another program of the same user? kern.procargs2 gives its arguments AND environment. (On Linux
+def can_reach(pid):
+    """macOS: any way to look up another program of the same user, or to end it? kern.procargs2 gives its arguments AND environment. (On Linux
     and Windows the sandbox has no such way: its own list of processes, or no access.)"""
     import ctypes
     c = ctypes.CDLL(None, use_errno=True)
@@ -63,6 +63,11 @@ def can_look_at(pid):
     def sysctl(*mib):
         size, buf = ctypes.c_size_t(1 << 20), ctypes.create_string_buffer(1 << 20)
         return c.sysctl((ctypes.c_int * len(mib))(*mib), len(mib), buf, ctypes.byref(size), None, ctypes.c_size_t(0)) == 0 and size.value > 0
+    try:
+        os.kill(pid, 0)              # signal 0 does nothing: it only asks whether a signal would be allowed
+        return True
+    except OSError:
+        pass
     path = ctypes.create_string_buffer(4096)
     return bool(sysctl(1, 49, pid) or sysctl(1, 14, 1, pid) or c.proc_pidpath(pid, path, 4096) > 0)
 
@@ -98,7 +103,7 @@ print(json.dumps({
     "opened": opened,
     "environment": "SHANIDAR_SANDBOX_TEST_MARKER" in os.environ,             # the worker's own variables (people keep keys there)
     "read_model": can_read(allowed),                        # must work, or the sandbox is useless
-    **({"other_programs": can_look_at(int(sys.argv[5]))} if inbound else {}),
+    **({"other_programs": can_reach(int(sys.argv[5]))} if inbound else {}),
     # Windows/Linux: the broker reaches llama-server over loopback INSIDE the sandbox, so that must work
     **({} if inbound else {"loopback_inside": loopback_inside(), "spawn_child": spawn_child()}),
 }), flush=True)

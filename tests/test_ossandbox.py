@@ -363,7 +363,8 @@ def test_selftest_on_macos_fails_if_other_programs_can_be_seen(monkeypatch, answ
 
 def test_macos_profile_lets_a_program_look_only_at_itself():
     lines = ossandbox.macos_profile([P("/Users/v/m")], []).strip().splitlines()
-    assert lines[-3:] == ["(deny process-info*)", "(allow process-info* (target self))", '(deny sysctl-read (sysctl-name-prefix "kern.proc"))']
+    assert lines[-5:] == ["(deny process-info*)", "(allow process-info* (target self))", '(deny sysctl-read (sysctl-name-prefix "kern.proc"))',
+                          "(deny signal)", "(allow signal (target self))"]
 
 
 def test_metal_is_not_asked_for_its_devices(monkeypatch):
@@ -379,6 +380,21 @@ def test_selftest_on_macos_says_what_went_wrong(monkeypatch):
     proc.stderr = io.BytesIO(b"[PYI-1:ERROR] could not find myself\x1b[2J\nmore\n")
     res, _ = _selftest_with(monkeypatch, proc)
     assert not res["ok"] and res["reason"] == "the self-test produced no answer inside the sandbox ([PYI-1:ERROR] could not find myself [2J)"
+
+
+def test_test_files_of_a_killed_selftest_are_cleared_and_nothing_else(monkeypatch):
+    """A program killed in the middle of its self-test left them in C:\\Users\\Public (nine found on 2026-12-24)."""
+    monkeypatch.setattr(ossandbox, "SYSTEM", "linux")
+    place = store.HOME.parent / "elsewhere"
+    place.mkdir(exist_ok=True)
+    files = {"shanidar-sandbox-canary-old.txt": ossandbox.CANARY, "shanidar-sandbox-canary-mine.txt": "my own notes", "other.txt": ossandbox.CANARY,
+             "shanidar-sandbox-canary-new.txt": ossandbox.CANARY}
+    for name, text in files.items():
+        (place / name).write_text(text)
+        if "new" not in name:                                          # a new one may belong to a self-test that is running now
+            os.utime(place / name, (1, 1))
+    _selftest_with(monkeypatch, FakeProc(b"{}"))
+    assert {p.name for p in place.iterdir()} == set(files) - {"shanidar-sandbox-canary-old.txt"}
 
 
 def test_selftest_says_which_file_was_open(monkeypatch):
@@ -482,7 +498,8 @@ LOOK = """
 import ctypes, json, os, subprocess, sys
 pid, c, out = int(sys.argv[1]), ctypes.CDLL(None, use_errno=True), {}
 def sysctl(name, *mib):
-    size, buf = ctypes.c_size_t(1 << 22), ctypes.create_string_buffer(1 << 22)
+    room = 1 << (20 if mib[1] == 49 else 22)          # procargs2 refuses a buffer over its limit of 1 MB (EINVAL)
+    size, buf = ctypes.c_size_t(room), ctypes.create_string_buffer(room)
     if c.sysctl((ctypes.c_int * len(mib))(*mib), len(mib), buf, ctypes.byref(size), None, ctypes.c_size_t(0)):
         out[name] = 'refused ' + str(ctypes.get_errno())
     else:
@@ -507,19 +524,6 @@ except Exception as e:
     out['ps'] = type(e).__name__
 print(json.dumps(out), flush=True)
 """
-SELF_ONLY = "(deny process-info*)\n(allow process-info* (target self))"
-VARIANTS = {
-    "0 nothing closed": "",
-    "1 process-info": SELF_ONLY,
-    "2 sysctl kern.proc": '(deny sysctl-read (sysctl-name-prefix "kern.proc"))',
-    "3 both (what Shanidar uses)": ossandbox.MACOS_OTHER_PROGRAMS,
-    "4 sysctl by regex": SELF_ONLY + '\n(deny sysctl-read (sysctl-name-regex #"^kern[.]proc"))',
-    "5 both, and signals": ossandbox.MACOS_OTHER_PROGRAMS + "\n(deny signal)\n(allow signal (target self))",
-    "6 all sysctl except hardware and system": SELF_ONLY + '\n(deny sysctl-read)\n(allow sysctl-read (sysctl-name-prefix "hw.") '
-    '(sysctl-name-prefix "machdep.") (sysctl-name-prefix "kern.os") (sysctl-name-prefix "vm.") (sysctl-name "kern.version") '
-    '(sysctl-name "kern.hostname") (sysctl-name "kern.argmax") (sysctl-name "kern.bootargs") (sysctl-name "kern.usrstack64"))',
-}
-
 
 @pytest.fixture()
 def someone_else():
@@ -555,40 +559,69 @@ def test_live_macos_shows_no_other_program(real_home, someone_else):
     assert not [k for k in inside if "shows its environment" in k] and inside["ps"] != [0, inside["ps"][1], True], inside
     for way in ("procargs2", "proc.pid", "proc.all"):
         assert str(inside[way]).startswith("refused") or inside[way] == 0, (way, inside)
-    assert inside["pidpath"] <= 0, inside
+    assert inside["pidpath"] <= 0 and outside["signal"] == "allowed" and inside["signal"].startswith("refused"), inside
 
 
-@pytest.mark.skipif(not LIVE or ossandbox.SYSTEM != "darwin", reason="macOS: which rule closes what, and what it costs")
-def test_live_macos_report_every_variant(real_home, someone_else, monkeypatch):
-    """No pass or fail: one run prints, for every variant of the rules, what stays visible and whether llama.cpp still finds Metal. Asking
-    llama.cpp for its devices compiles all shaders, so the first two lines also say what the closed shader cache costs."""
-    folder = store.HOME / "look"
-    folder.mkdir()
-    (folder / "look.py").write_text(LOOK)
+def _files(folder: Path) -> dict[str, tuple[int, int]]:
+    out = {}
+    for p in folder.rglob("*"):
+        try:
+            if p.is_file():
+                out[str(p.relative_to(folder))] = (p.stat().st_size, p.stat().st_mtime_ns)
+        except OSError:
+            pass
+    return out
+
+
+@pytest.mark.skipif(not LIVE or ossandbox.SYSTEM != "darwin", reason="macOS: can Metal use a shader cache that it can't write to?")
+def test_live_macos_report_the_shader_cache(real_home, monkeypatch):
+    """No pass or fail: one run prints which folder Metal keeps llama-server's compiled shaders in, and how long a device listing takes
+    with that folder closed, readable and writable, and whether anything in it changed. For the design of a cache that jobs only read."""
     exe = store.server_binary("metal")
     ask = [str(exe), "--list-devices"]
+    monkeypatch.setenv("LLAMA_ARG_LOG_VERBOSITY", "4")
+    cache = Path(subprocess.run(["/usr/bin/getconf", "DARWIN_USER_CACHE_DIR"], capture_output=True, text=True).stdout.strip()).resolve()
+
+    def compiled(text: str) -> list[str]:
+        return [ln.strip()[:200] for ln in text.splitlines() if "compile" in ln.lower()][:3]
+
+    def report(name: str, seconds: float, text: str, before: dict) -> dict:
+        after = _files(cache)
+        changed = {k: after.get(k, ("gone",))[0] for k in {**before, **after} if before.get(k) != after.get(k)}
+        gpu = [ln.strip() for ln in text.splitlines() if ln.strip().startswith("MTL")]
+        print(f"\nMACOS-CACHE {name}: " + json.dumps({"seconds": round(seconds, 1), "metal": gpu[:1] or "NOT FOUND", "compiled": compiled(text),
+                                                     "files_changed": dict(sorted(changed.items())[:25]), "count": len(changed)}))
+        return changed
+    folders: set[str] = set()
     for n in (1, 2):
-        t0 = time.time()
-        subprocess.run(ask, capture_output=True, timeout=90, cwd=exe.parent)
-        print(f"\nMACOS-METAL outside the sandbox, time {n}: {time.time() - t0:.1f} s")
-    for name, rules in VARIANTS.items():
-        monkeypatch.setattr(ossandbox, "MACOS_OTHER_PROGRAMS", rules)
-        seen = _look(folder, someone_else.pid)
-        t0, out = time.time(), []
+        before, t0 = _files(cache), time.time()
+        r = subprocess.run(ask, capture_output=True, timeout=120, cwd=exe.parent)
+        changed = report(f"outside, time {n}", time.time() - t0, (r.stdout + r.stderr).decode("utf-8", "replace"), before)
+        if n == 1:
+            folders = {k.split("/")[0] for k in changed if "metal" in k.lower()} or {k.split("/")[0] for k in changed}
+    mine = [cache / f for f in sorted(folders)]
+    print("\nMACOS-CACHE folders: " + json.dumps([str(p) for p in mine]))
+    if not mine:
+        return
+    above = "\n".join(f'(allow file-read-metadata (literal "{p}"))' for p in [cache, *cache.parents] if str(p) != "/")
+    readable = above + "\n" + "\n".join(f'(allow file-read* (subpath "{p}"))' for p in mine)
+    writable = readable + "\n" + "\n".join(f'(allow file-write* (subpath "{p}"))' for p in mine)
+    closed = ossandbox.MACOS_OTHER_PROGRAMS
+    for name, rules in (("closed", ""), ("read only", readable), ("read only, the whole cache folder", above + f'\n(allow file-read* (subpath "{cache}"))'),
+                        ("writable, time 1", writable), ("writable, time 2", writable), ("read only, after the sandbox filled it", readable),
+                        ("read only, once more", readable)):
+        monkeypatch.setattr(ossandbox, "MACOS_OTHER_PROGRAMS", closed + "\n" + rules)       # the later rule wins
+        before, t0, out = _files(cache), time.time(), []
         proc = ossandbox.launch(ask, [exe.parent], exe.parent, stderr=subprocess.PIPE)
         errors = threading.Thread(target=lambda p=proc: out.append(p.stderr.read()), daemon=True)      # or a full pipe would stop it
         errors.start()
         killer = threading.Timer(75, proc.kill)
         killer.start()
-        listing = proc.stdout.read().decode("utf-8", "replace")
+        listing = proc.stdout.read()
         killer.cancel()
         errors.join(5)
-        gpu = [ln.strip() for ln in listing.splitlines() if "MTL" in ln or "Metal" in ln]
-        report = {"sees": seen, "metal": gpu[:1] or "NOT FOUND", "seconds": round(time.time() - t0, 1)}
-        if not gpu or "no answer" in seen:
-            report["stderr"] = b"".join(out).decode("utf-8", "replace")[-600:]
-        print(f"\nMACOS-VARIANT {name}: {json.dumps(report)}")
-    print("\nMACOS-REFUSED " + _mac_refused("5m"))
+        report(f"sandbox, {name}", time.time() - t0, (listing + b"\n" + b"".join(out)).decode("utf-8", "replace"), before)
+    print("\nMACOS-REFUSED " + _mac_refused("6m"))
 
 
 def test_the_check_itself_sees_files_and_full_folders(tmp_path):

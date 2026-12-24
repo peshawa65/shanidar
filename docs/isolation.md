@@ -58,7 +58,7 @@ anywhere: only its answer leaves the sandbox.
 the few that say which graphics card to use and where its driver is.
 
 **Other programs on macOS.** A program inside can't look up which other programs run, how they were started or what is in their
-environment variables. (On Windows and Linux the sandbox never allowed that.)
+environment variables, and it can't end them. (On Windows and Linux the sandbox never allowed that.)
 
 **Known open points on macOS.** The sandbox closes files, the network and other programs, not every service of the system: a
 program inside could still ask macOS for the clipboard or send events to other apps. We have not closed these yet, because doing
@@ -74,7 +74,7 @@ inside the sandbox. The sandbox is used only if **all** of these come out right:
   and on Linux and macOS it can't list other disks or read the PC's list of users either. If no test file can be put
   outside the home folder, the test fails;
 - it can't see a variable the worker puts in its own environment for this test;
-- on macOS, it can't look up the worker's own process (its arguments and environment);
+- on macOS, it can't look up the worker's own process (its arguments and environment) or send it a signal;
 - it **can** read the folder it is meant to read (otherwise the test proves nothing).
 
 If any check fails, or the check gives no answer within a minute, the PC reports no OS sandbox and takes AI

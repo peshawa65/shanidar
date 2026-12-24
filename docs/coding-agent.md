@@ -92,6 +92,10 @@ Task: `stats.py` divides by `len(numbers) + 1`; "find the bug, fix it with edit_
   load. It then repeated the same edit (refused: already applied) and stopped without running the file
   itself. One earlier run emitted the call with a stray extra `}`; that is now tolerated.
 
+Tried again on 24 December 2026 (`qwen2.5-coder:7b`, a similar one-line bug, 9 runs on the same laptop): it fixed the bug in 5 of 9. It
+sometimes says the bug is fixed when it isn't, so look at the diff and the output yourself. It didn't follow the project's docstring
+rule from `AGENTS.md` in any run.
+
 Honest takeaway: 7–8B local models are good enough for small, well-described fixes, not for real refactors.
 Bigger local models (needs more VRAM, e.g. a 16 GB card) or a provider model via your own key do much better;
 the CLI is the same either way.
