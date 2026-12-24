@@ -70,3 +70,65 @@ def test_parallel_job_reads_and_heartbeats_never_500_or_false_404(tmp_path):
         for t in ts:
             t.join()
         assert bad == []
+
+
+def files_in(folder):
+    return sorted(p.name for p in folder.glob("shanidar.db*"))
+
+
+def test_a_normal_end_leaves_one_database_file(tmp_path):
+    """No -wal file stays behind, so the folder can be copied as it is. Several threads have used the database by then."""
+    app = create_app(tmp_path, sweep=True)
+    with TestClient(app) as c:
+        admin = {"Authorization": f"Bearer {(tmp_path / 'admin.key').read_text()}"}
+        ts = [threading.Thread(target=lambda i=i: c.post("/jobs", json={"type": "echo", "spec": {"message": str(i)}}, headers=admin)) for i in range(6)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        assert "shanidar.db-wal" in files_in(tmp_path)
+    assert files_in(tmp_path) == ["shanidar.db"]
+    with TestClient(create_app(tmp_path, sweep=False)) as c:                    # and everything is in it
+        assert len(c.get("/jobs", headers=admin).json()) == 6
+
+
+def test_ending_while_an_agent_waits_for_its_model(tmp_path):
+    from test_agents import FakeModel, tool_call, wait_for
+    app = create_app(tmp_path, sweep=True)
+    app.state.agent_model = fake = FakeModel("hang")
+    with TestClient(app) as c:
+        admin = {"Authorization": f"Bearer {(tmp_path / 'admin.key').read_text()}"}
+        run = c.post("/agents", json={"goal": "wait for it", "model": "local/x"}, headers=admin).json()
+        wait_for(lambda: fake.calls)
+    assert files_in(tmp_path) == ["shanidar.db"]
+    app = create_app(tmp_path, sweep=False)
+    app.state.agent_model = FakeModel(tool_call("finish", {"answer": "went on"}))
+    with TestClient(app) as c:                                                  # it goes on at the next start
+        done = wait_for(lambda: (lambda r: r if r["state"] != "running" else None)(c.get(f"/agents/{run['id']}", headers=admin).json()))
+        assert done["state"] == "succeeded" and done["steps_used"] == 1
+
+
+def test_connections_of_finished_threads_are_closed(tmp_path):
+    d = db.Database(tmp_path / "t.db")
+    for _ in range(30):
+        t = threading.Thread(target=lambda: d.conn.execute("SELECT 1").fetchone())
+        t.start()
+        t.join()
+    assert len(d._open) <= 2
+    d.close()
+    d.close()                                                                   # twice does no harm
+    assert d.conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"] == 0       # and someone who is late still gets an answer
+
+
+def test_a_crash_is_as_before(tmp_path):
+    """Killed without closing anything: the -wal file stays, and the next start reads it."""
+    import subprocess
+    import sys
+    code = ("import os, sys; from pathlib import Path; from shanidar.coordinator import db; d = db.Database(Path(sys.argv[1]) / 'shanidar.db'); "
+            "d.conn.execute(\"INSERT INTO users(name, api_key_hash, created_at) VALUES ('sara', 'x', 1)\"); os._exit(1)")
+    subprocess.run([sys.executable, "-c", code, str(tmp_path)], timeout=60)
+    assert "shanidar.db-wal" in files_in(tmp_path)
+    d = db.Database(tmp_path / "shanidar.db")
+    assert d.conn.execute("SELECT name FROM users").fetchone()["name"] == "sara"
+    d.close()
+    assert files_in(tmp_path) == ["shanidar.db"]

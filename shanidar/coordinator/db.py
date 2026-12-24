@@ -3,6 +3,7 @@ import json
 import sqlite3
 import threading
 import time
+import weakref
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -204,14 +205,39 @@ class Database:
     def __init__(self, path: Path):
         self.path = path
         self._local = threading.local()
+        self._open: list[tuple[weakref.ref, sqlite3.Connection]] = []        # (its thread, its connection)
+        self._lock, self._closed = threading.Lock(), False
         self.conn = ThreadConn(self)
         init(self.conn)
 
     def thread_conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "conn", None)
         if c is None:
-            c = self._local.conn = connect(self.path)
+            c = connect(self.path)
+            with self._lock:
+                if self._closed:                         # too late: a thread that is still finishing gets one, but nobody waits for it
+                    self._local.conn = c
+                    return c
+                for t, old in self._open:                # connections of threads that are gone
+                    if t() is None or not t().is_alive():
+                        old.close()
+                self._open = [(t, old) for t, old in self._open if t() is not None and t().is_alive()]
+                self._open.append((weakref.ref(threading.current_thread()), c))
+            self._local.conn = c
         return c
+
+    def close(self) -> None:
+        """At a normal end: close every connection. The last one to close moves the -wal file into the database and removes it, so the
+        folder can be copied as it is. (After a crash that happens at the next start.) Only when no request is running any more."""
+        with self._lock:
+            self._closed = True
+            connections, self._open = [c for _, c in self._open], []
+        for c in connections:
+            try:
+                c.close()
+            except sqlite3.Error:                        # in use after all: then the -wal file stays, as after a crash. Nothing is lost
+                pass
+        self._local = threading.local()
 
 
 @contextmanager

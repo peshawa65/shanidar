@@ -128,10 +128,14 @@ def create_app(data_dir: Path | None = None, sweep: bool = True) -> FastAPI:
             app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10))
         _bootstrap_admin(app.state.db.conn, data_dir)
         stop = threading.Event()
-        if sweep:
-            threading.Thread(target=_sweeper, args=(app.state.db, app.state.storage, stop), daemon=True).start()
+        sweeper = threading.Thread(target=_sweeper, args=(app.state.db, app.state.storage, stop), daemon=True) if sweep else None
+        if sweeper:
+            sweeper.start()
         yield
         stop.set()
+        if sweeper:
+            await asyncio.to_thread(sweeper.join, 5)     # it may be in the middle of a write
+        app.state.db.close()
 
     app = FastAPI(title="shanidar coordinator", lifespan=lifespan)
     _routes(app)
@@ -418,6 +422,7 @@ def _routes(app: FastAPI) -> None:
         """Long-poll: returns a job as soon as one fits this worker, or 204 after `wait` seconds.
         `low_memory` is measured by the worker right before asking, so it can't be handed a model job in
         the seconds between two heartbeats."""
+        leases.drop_forgotten(conn, w["id"], now())
         want = worker_state(False, low_memory, in_use)
         if w["state"] in ("offline", *scheduler.WORKING_STATES) and w["state"] != want:
             with tx(conn):

@@ -69,6 +69,20 @@ def renew(conn, worker_id: int, t: float) -> list[int]:
             "SELECT job_id FROM leases WHERE worker_id = ? AND status = 'active'", (worker_id,))]
 
 
+FORGOTTEN_AFTER_S = 2      # a lease younger than this may belong to a request of this worker that is being answered right now
+
+
+def drop_forgotten(conn, worker_id: int, t: float) -> None:
+    """A worker does one job at a time, so when it asks for work it has none in hand. A lease it still holds then is from before it was
+    restarted (or from an answer that never reached it). Its heartbeats would renew that lease for ever, and the PC would get no other
+    job. So it ends now, like the lease of a PC that disappeared: the job is tried again, and the try counts."""
+    with tx(conn):
+        n = conn.execute("UPDATE leases SET expires_at = ? WHERE worker_id = ? AND status = 'active' AND granted_at < ?",
+                         (t - 1, worker_id, t - FORGOTTEN_AFTER_S)).rowcount
+    if n:
+        expire(conn, t)
+
+
 def touch(conn, job_id: int, worker_id: int, t: float) -> bool:
     """Job activity from the worker holding it (streamed tokens, log lines, progress, checkpoints) proves the
     worker is alive, so it extends that lease like a heartbeat would: a PC that is slow (low memory, a few

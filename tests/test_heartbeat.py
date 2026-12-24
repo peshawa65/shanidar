@@ -163,3 +163,26 @@ def test_touch_only_extends_never_shortens(tmp_path):
         assert leases.touch(conn, jid, w["worker_id"], now())          # now + TTL < far: unchanged
         assert conn.execute("SELECT expires_at FROM leases WHERE job_id = ?", (jid,)).fetchone()[0] == far
         assert not leases.touch(conn, jid, w["worker_id"] + 99, now())  # not the holder
+
+
+def test_a_restarted_worker_does_not_hold_its_old_job_for_ever(tmp_path, monkeypatch):
+    """2026-12-24: killed and started again within a few seconds, a worker kept renewing the lease of the job it no longer knew. The job
+    never ended and the PC got no other work."""
+    with TestClient(create_app(tmp_path, sweep=False)) as c:
+        admin = {"Authorization": f"Bearer {(tmp_path / 'admin.key').read_text()}"}
+        job = lambda: c.post("/jobs", json={"type": "echo", "spec": {"message": "x"}}, headers=admin).json()["id"]  # noqa: E731
+        ask = lambda: c.post("/worker/lease", params={"wait": 0}, headers=wh)  # noqa: E731
+        wh = {"Authorization": f"Bearer {c.post('/workers/register', json={'name': 'pc', 'caps': CAPS}, headers=admin).json()['token']}"}
+        first, second = job(), job()
+        conn = c.app.state.db.conn
+        assert ask().json()["id"] == first
+        assert ask().status_code == 204                                            # asked twice at once: the first answer may be on its way
+        assert c.post("/worker/heartbeat", json={}, headers=wh).json()["jobs"] == [first]
+        conn.execute("UPDATE leases SET granted_at = granted_at - 60")              # a minute later it asks again: so it has no job in hand
+        ask()
+        c.post("/worker/heartbeat", json={}, headers=wh)
+        got = conn.execute("SELECT status FROM leases WHERE job_id = ? ORDER BY id", (first,)).fetchall()
+        assert got[0]["status"] == "expired"
+        r = ask()                                                                   # and it gets work again
+        assert r.status_code == 200 and r.json()["id"] in (first, second)
+        assert c.get(f"/jobs/{first}", headers=admin).json()["attempts"] >= 1        # the lost try counts, so a job that kills workers ends
