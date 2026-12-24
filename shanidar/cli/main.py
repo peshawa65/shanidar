@@ -338,6 +338,9 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
                       if os_sb.get("ok") else f"not usable: {os_sb.get('reason')}")
                 if checks:
                     print("  checks:", ", ".join(f"{k}={'yes' if v else 'no'}" for k, v in checks.items()))
+                from shanidar.runner.ossandbox.engine import metal_missing
+                if os_sb.get("ok") and metal_missing():
+                    print(f"  {metal_missing()}")
                 failed = rengine.gpu_failures(rengine.SANDBOX_FAILURES)
                 if failed and a.retry_gpu:
                     rengine.forget_gpu_failure(record=rengine.SANDBOX_FAILURES)

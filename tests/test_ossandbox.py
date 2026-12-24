@@ -367,11 +367,41 @@ def test_macos_profile_lets_a_program_look_only_at_itself():
                           "(deny signal)", "(allow signal (target self))"]
 
 
-def test_metal_is_not_asked_for_its_devices(monkeypatch):
-    """It would compile every shader once more than needed (30 s on a small Mac)."""
+def test_metal_is_asked_once_and_the_answer_is_kept(monkeypatch, tmp_path):
+    """Asking compiles every shader (30 s on a small Mac): once for each engine, macOS and set of rules, not at every start."""
+    exe = tmp_path / "b1-metal" / "llama-server"
     monkeypatch.setattr(store, "server_installed", lambda b: True)
-    monkeypatch.setattr(store, "server_binary", lambda b=None, progress=None: pytest.fail("not needed"))
-    assert os_engine.OsSandboxEngine(idle_s=0).gpu_devices("metal") is None
+    monkeypatch.setattr(store, "server_binary", lambda b=None, progress=None: exe)
+    monkeypatch.setattr(os_engine.platform, "mac_ver", lambda: ("26.1", ("", "", ""), "arm64"))
+    monkeypatch.setattr(ossandbox, "SYSTEM", "darwin")
+    asked, answer = [], ["Available devices:\n  MTL0: Apple M1 (5000 MiB, 4900 MiB free)\n"]
+    monkeypatch.setattr(os_engine.OsSandboxEngine, "_list_devices", lambda self, exe, wait=30: asked.append(wait) or answer[0])
+    ask = lambda: os_engine.OsSandboxEngine(idle_s=0).gpu_devices("metal")  # noqa: E731
+    assert ask() == ["MTL0"] and ask() == ["MTL0"] and asked == [os_engine.METAL_ASK_S] and os_engine.metal_missing() is None
+    assert eng.Engine(idle_s=0).gpu_devices("metal") is None and len(asked) == 1           # outside the sandbox it isn't asked at all
+    answer[0] = "Available devices:\n  (none)\n"
+    monkeypatch.setattr(os_engine.platform, "mac_ver", lambda: ("26.2", ("", "", ""), "arm64"))       # after a macOS update: asked again
+    assert ask() == [] and ask() == [] and len(asked) == 2
+    assert "runs on the processor" not in str(os_engine.metal_missing()) and "processor (slower)" in os_engine.metal_missing()
+    answer[0] = "crash"
+    exe = tmp_path / "b2-metal" / "llama-server"                                            # a new engine, and no answer
+    monkeypatch.setattr(store, "server_binary", lambda b=None, progress=None: exe)
+    assert ask() is None and ask() is None and len(asked) == 3 and os_engine.metal_missing() is None
+    f = store.HOME / os_engine.METAL_FILE
+    f.write_text(json.dumps({**json.loads(f.read_text()), "at": time.time() - 90_000}))                 # a day later it is tried again
+    assert ask() is None and len(asked) == 4
+    f.write_text("{broken")
+    assert os_engine.metal_answer() == {} and ask() is None
+
+
+def test_the_owner_is_told_when_the_sandbox_has_no_metal(monkeypatch):
+    from shanidar.cli import worker_cmd
+    monkeypatch.setattr(ossandbox, "SYSTEM", "darwin")
+    monkeypatch.setattr(ossandbox, "status", lambda run_if_stale=True: {"ok": True})
+    monkeypatch.setattr(store, "list_models", lambda: [{"name": "gemma3:4b"}])
+    assert "processor" not in worker_cmd.ai_jobs_line({}, docker=None)
+    (store.HOME / os_engine.METAL_FILE).write_text(json.dumps({"devices": []}))
+    assert os_engine.METAL_MISSING in worker_cmd.ai_jobs_line({}, docker=None)
 
 
 def test_selftest_on_macos_says_what_went_wrong(monkeypatch):
@@ -573,54 +603,73 @@ def _files(folder: Path) -> dict[str, tuple[int, int]]:
     return out
 
 
-@pytest.mark.skipif(not LIVE or ossandbox.SYSTEM != "darwin", reason="macOS: can Metal use a shader cache that it can't write to?")
-def test_live_macos_report_the_shader_cache(real_home, monkeypatch):
-    """No pass or fail: one run prints which folder Metal keeps llama-server's compiled shaders in, and how long a device listing takes
-    with that folder closed, readable and writable, and whether anything in it changed. For the design of a cache that jobs only read."""
+@pytest.mark.skipif(not LIVE or ossandbox.SYSTEM != "darwin", reason="macOS: can one start have a shader cache of its own?")
+def test_live_macos_report_a_private_shader_cache(real_home, monkeypatch):
+    """No pass or fail: Metal compiles its shaders again at every start unless it can WRITE its cache (found 2026-12-24), and that cache is
+    shared by all of the user's programs, so a job must never write there. This tries a cache folder of its own for one start, with
+    DIRHELPER_USER_DIR_SUFFIX (undocumented; in Apple's Libc, darwin/_dirhelper.c). The sandbox opens only that folder, so if macOS
+    ignores the variable, Metal just compiles as now."""
+    import shutil
     exe = store.server_binary("metal")
     ask = [str(exe), "--list-devices"]
     monkeypatch.setenv("LLAMA_ARG_LOG_VERBOSITY", "4")
     cache = Path(subprocess.run(["/usr/bin/getconf", "DARWIN_USER_CACHE_DIR"], capture_output=True, text=True).stdout.strip()).resolve()
+    names = {n: f"shanidar-probe-{n}" for n in ("master", "copy", "copy2", "empty")}
+    where = {n: cache / d for n, d in names.items()}
+    temp = Path(subprocess.run(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True).stdout.strip()).resolve()
+    temps = {n: temp / d for n, d in names.items()}                       # the variable moves the temp folder as well
+    shared, plain_env, closed = cache / "com.apple.metal", ossandbox.clean_env, ossandbox.MACOS_OTHER_PROGRAMS
 
-    def compiled(text: str) -> list[str]:
-        return [ln.strip()[:200] for ln in text.splitlines() if "compile" in ln.lower()][:3]
-
-    def report(name: str, seconds: float, text: str, before: dict) -> dict:
-        after = _files(cache)
-        changed = {k: after.get(k, ("gone",))[0] for k in {**before, **after} if before.get(k) != after.get(k)}
+    def report(name: str, seconds: float, text: str, own: Path, own_before: dict, shared_before: dict) -> None:
+        a, b = _files(own), _files(shared)
         gpu = [ln.strip() for ln in text.splitlines() if ln.strip().startswith("MTL")]
-        print(f"\nMACOS-CACHE {name}: " + json.dumps({"seconds": round(seconds, 1), "metal": gpu[:1] or "NOT FOUND", "compiled": compiled(text),
-                                                     "files_changed": dict(sorted(changed.items())[:25]), "count": len(changed)}))
-        return changed
-    folders: set[str] = set()
-    for n in (1, 2):
-        before, t0 = _files(cache), time.time()
-        r = subprocess.run(ask, capture_output=True, timeout=120, cwd=exe.parent)
-        changed = report(f"outside, time {n}", time.time() - t0, (r.stdout + r.stderr).decode("utf-8", "replace"), before)
-        if n == 1:
-            folders = {k.split("/")[0] for k in changed if "metal" in k.lower()} or {k.split("/")[0] for k in changed}
-    mine = [cache / f for f in sorted(folders)]
-    print("\nMACOS-CACHE folders: " + json.dumps([str(p) for p in mine]))
-    if not mine:
-        return
-    above = "\n".join(f'(allow file-read-metadata (literal "{p}"))' for p in [cache, *cache.parents] if str(p) != "/")
-    readable = above + "\n" + "\n".join(f'(allow file-read* (subpath "{p}"))' for p in mine)
-    writable = readable + "\n" + "\n".join(f'(allow file-write* (subpath "{p}"))' for p in mine)
-    closed = ossandbox.MACOS_OTHER_PROGRAMS
-    for name, rules in (("closed", ""), ("read only", readable), ("read only, the whole cache folder", above + f'\n(allow file-read* (subpath "{cache}"))'),
-                        ("writable, time 1", writable), ("writable, time 2", writable), ("read only, after the sandbox filled it", readable),
-                        ("read only, once more", readable)):
-        monkeypatch.setattr(ossandbox, "MACOS_OTHER_PROGRAMS", closed + "\n" + rules)       # the later rule wins
-        before, t0, out = _files(cache), time.time(), []
+        print(f"\nMACOS-PRIVATE-CACHE {name}: " + json.dumps({
+            "seconds": round(seconds, 1), "metal": gpu[:1] or "NOT FOUND",
+            "compiled": [ln.strip()[:200] for ln in text.splitlines() if "compile" in ln.lower()][:2],
+            "own_folder": {k: v[0] for k, v in sorted(a.items())[:12]}, "own_changed": sorted(k for k in a if a[k] != own_before.get(k))[:12],
+            "shared_folder_changed": sorted(k for k in {**b, **shared_before} if b.get(k) != shared_before.get(k))[:12]}))
+
+    def outside(name: str) -> None:
+        own, sh, t0 = _files(where[name]), _files(shared), time.time()
+        r = subprocess.run(ask, capture_output=True, timeout=120, cwd=exe.parent, env={**os.environ, "DIRHELPER_USER_DIR_SUFFIX": names[name]})
+        report(f"outside, folder {name}", time.time() - t0, (r.stdout + r.stderr).decode("utf-8", "replace"), where[name], own, sh)
+
+    def inside(name: str) -> None:
+        d = where[name]
+        above = "\n".join(f'(allow file-read-metadata (literal "{p}"))' for p in [cache, temp, *cache.parents] if str(p) != "/")
+        monkeypatch.setattr(ossandbox, "MACOS_OTHER_PROGRAMS",
+                            f'{closed}\n{above}\n(allow file-read* file-write* (subpath "{d}") (subpath "{temps[name]}"))')
+        monkeypatch.setattr(ossandbox, "clean_env", lambda: {**plain_env(), "DIRHELPER_USER_DIR_SUFFIX": names[name]})
+        own, sh, t0, out = _files(d), _files(shared), time.time(), []
         proc = ossandbox.launch(ask, [exe.parent], exe.parent, stderr=subprocess.PIPE)
-        errors = threading.Thread(target=lambda p=proc: out.append(p.stderr.read()), daemon=True)      # or a full pipe would stop it
+        errors = threading.Thread(target=lambda: out.append(proc.stderr.read()), daemon=True)      # or a full pipe would stop it
         errors.start()
         killer = threading.Timer(75, proc.kill)
         killer.start()
         listing = proc.stdout.read()
         killer.cancel()
         errors.join(5)
-        report(f"sandbox, {name}", time.time() - t0, (listing + b"\n" + b"".join(out)).decode("utf-8", "replace"), before)
+        report(f"sandbox, folder {name}", time.time() - t0, (listing + b"\n" + b"".join(out)).decode("utf-8", "replace"), d, own, sh)
+    try:
+        for n in ("master", "empty"):
+            where[n].mkdir(mode=0o700)
+        for d in temps.values():
+            d.mkdir(mode=0o700)
+        asked = subprocess.run([sys.executable, "-c", "import ctypes; b = ctypes.create_string_buffer(1024); ctypes.CDLL(None).confstr(65538, b, 1024); print(b.value.decode())"],
+                               capture_output=True, text=True, env={**os.environ, "DIRHELPER_USER_DIR_SUFFIX": names["master"]}).stdout.strip()
+        print("\nMACOS-PRIVATE-CACHE redirected: " + json.dumps(asked.rstrip("/").endswith(names["master"])))
+        outside("master")                    # Shanidar fills it: no model, no job
+        outside("master")
+        for n in ("copy", "copy2"):          # every start gets a fresh copy
+            t0 = time.time()
+            shutil.copytree(where["master"], where[n])
+            print(f"\nMACOS-PRIVATE-CACHE copying took {time.time() - t0:.2f} s")
+            inside(n)
+        inside("empty")                      # and what it is without a master: compile once ...
+        inside("empty")                      # ... then not again
+    finally:
+        for d in (*where.values(), *temps.values()):
+            shutil.rmtree(d, ignore_errors=True)
     print("\nMACOS-REFUSED " + _mac_refused("6m"))
 
 

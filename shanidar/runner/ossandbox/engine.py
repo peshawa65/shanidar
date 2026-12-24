@@ -1,7 +1,11 @@
 """The runner engine, with llama-server inside this OS's sandbox (see __init__.py). Same interface as Engine."""
 import collections
+import json
+import os
+import platform
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 from shanidar.runner import engine as eng
@@ -37,6 +41,25 @@ class _Proc:
             raise
 
 
+METAL_FILE, METAL_ASK_S = "metal-in-sandbox.json", 120
+METAL_MISSING = "this Mac's graphics card can't be used inside the sandbox, so AI jobs run on the processor (slower)"
+_METAL_LOCK = threading.Lock()
+
+
+def metal_answer() -> dict:
+    """What was found out about Metal in the sandbox: {"devices": [...]}; [] means there is none; {} means nobody asked yet."""
+    try:
+        d = json.loads((store.HOME / METAL_FILE).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def metal_missing() -> str | None:
+    """For the PC's owner: a plain sentence if llama.cpp finds no graphics card in the sandbox of this Mac."""
+    return METAL_MISSING if ossandbox.SYSTEM == "darwin" and metal_answer().get("devices") == [] else None
+
+
 class OsSandboxEngine(eng.Engine):
     """llama-server with the full GPU, inside an OS-level sandbox; only after the fail-closed self-test passed."""
 
@@ -49,12 +72,38 @@ class OsSandboxEngine(eng.Engine):
     FAILURES = eng.SANDBOX_FAILURES
     RETRY = "shanidar sandbox check --retry-gpu"
 
-    def _list_devices(self, exe: Path) -> str:
+    def gpu_devices(self, backend: str, download: bool = True) -> list[str] | None:
+        if backend != "metal":
+            return super().gpu_devices(backend, download)
+        return self._metal_once(download)
+
+    def _metal_once(self, download: bool) -> list[str] | None:
+        """Does llama.cpp see this Mac's graphics card inside the sandbox? Asking takes as long as starting a model, so the answer is
+        kept on disk, for this engine, this macOS and these sandbox rules. Without an answer it is tried again after a day."""
+        if os.environ.get("SHANIDAR_LLAMA_SERVER") or (not download and not store.server_installed("metal")):
+            return None
+        exe = store.server_binary("metal")
+        what = [exe.parent.name, platform.mac_ver()[0], ossandbox.SELFTEST_VERSION]
+        with _METAL_LOCK:
+            old = metal_answer()
+            if old.get("what") == what and (old.get("devices") is not None or time.time() - old.get("at", 0) < 86400):
+                return old.get("devices")
+            try:
+                devices = eng.parse_devices(self._list_devices(exe, METAL_ASK_S))
+            except Exception:                    # can't tell: the normal start decides
+                devices = None
+            try:
+                (store.HOME / METAL_FILE).write_text(json.dumps({"what": what, "devices": devices, "at": time.time()}), encoding="utf-8")
+            except OSError:
+                pass
+            return devices
+
+    def _list_devices(self, exe: Path, wait: float = 30) -> str:
         proc = ossandbox.launch([str(exe), "--list-devices"], [exe.parent], exe.parent)
         out: list[bytes] = []
         t = threading.Thread(target=lambda: out.append(b"".join(iter(proc.stdout.readline, b""))), daemon=True)
         t.start()
-        t.join(30)
+        t.join(wait)
         (getattr(proc, "close", None) or proc.kill)()
         return b"".join(out).decode("utf-8", "replace")
 

@@ -56,6 +56,9 @@ def ai_jobs_line(cfg: dict, docker="probe") -> str:
     line = f"AI jobs from others: {'yes' if state['ready'] else 'no'} - {state['reason']}"
     if not os_sb.get("ok") and not cfg.get("trusted") and os.environ.get("SHANIDAR_AI_SANDBOX") != "off":
         line += f"\n  OS sandbox (AI jobs, full GPU): not in use - {os_sb.get('reason') or 'self-test not passed'}"
+    from shanidar.runner.ossandbox.engine import metal_missing
+    if os_sb.get("ok") and metal_missing():
+        line += f"\n  {metal_missing()}"
     return line
 
 

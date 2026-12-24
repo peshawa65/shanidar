@@ -64,6 +64,15 @@ environment variables, and it can't end them. (On Windows and Linux the sandbox 
 program inside could still ask macOS for the clipboard or send events to other apps. We have not closed these yet, because doing
 so can break the graphics card and has to be tried on a real Mac.
 
+**A model starts more slowly inside the sandbox on macOS.** The graphics card's programs (Metal shaders) are compiled again at every
+start, because macOS only reuses them if it may write to its shader cache, and we don't allow that: all of the user's programs
+share that cache, so a job could change what other programs load. On GitHub's small virtual Mac this costs 20–30 seconds at each model
+start (24 December 2026). Nobody has measured it on a real Mac yet.
+
+**Is the graphics card really used on a Mac?** The first time an engine is used in the sandbox, and again after a macOS update, the
+worker asks llama.cpp whether it sees the graphics card in there. If not, models run on the processor, and `shanidar worker status` and
+`shanidar sandbox check` say so.
+
 **The self-test (fail-closed).** Before the first AI job, and again every week, the worker starts a small check
 inside the sandbox. The sandbox is used only if **all** of these come out right:
 
