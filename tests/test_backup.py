@@ -150,7 +150,9 @@ def test_backup_during_concurrent_writes_is_one_consistent_moment(tmp_path):
     for t in ts:
         t.start()
     try:
-        made = [backup.create(data, tmp_path / "out") for _ in range(4)]
+        made = []
+        while len(made) < 4 or (rounds[0] <= 10 and len(made) < 16):       # a slow computer writes less during four backups
+            made.append(backup.create(data, tmp_path / "out"))
     finally:
         stop.set()
         for t in ts:
