@@ -107,6 +107,7 @@ SYSTEM = (
     "Each tool call costs a step, so be efficient. Tools run in a sandbox without internet access. "
     "In run_python, print what you need or call output({...}); numpy is available. "
     "When a task needs arithmetic on data, compute it with run_python if available instead of doing it in your head. "
+    "Long results are shown to you in full only for a few steps, so write down in your reply what you need from them. "
     "Never make up data: use only what the tools return, and wait for a tool's result before using it. "
     "When the goal is reached, call finish with a clear, complete final answer for the user."
 )
@@ -349,6 +350,8 @@ def _sandbox_result(j: dict) -> tuple[str, str | None]:
     if isinstance(res.get("error"), str) and set(res) == {"error"}:  # the code raised (see agent_code)
         return json.dumps({"error": res["error"], "printed": printed[-1500:]}), printed if len(printed) > 1500 else None
     short = json.dumps({"printed": printed[-2500:], **({"output": res} if res else {})})
+    if not printed and not res:                         # (seen: the same silent code again and again until the steps were used up)
+        return json.dumps({"printed": "", "note": "the code ran but printed nothing. Use print(...) for what you want to see"}), None
     if len(printed) <= 2500 and len(short) <= RESULT_CHARS:
         return short, None
     return short, "\n\n".join(x for x in (printed, "output: " + json.dumps(res, ensure_ascii=False, indent=1) if res else "") if x)
@@ -383,9 +386,12 @@ def fit_result(conn, root, user: dict, run: dict, step_id: int, tool: str, short
     asked = _with_note(short, f"everything it printed, {len(full):,} characters{first}, is saved: read_result with id {n}")
     if asked:
         return asked, saved
+    start, end = full[:RESULT_START], full[-RESULT_END:]             # whole lines, where there are lines
+    start = start[:start.rfind("\n") + 1] if start.rfind("\n") > RESULT_START // 2 else start
+    end = end[end.find("\n") + 1:] if 0 <= end.find("\n") < RESULT_END // 2 else end
     return (f"[big result, {len(full):,} characters{first}, saved as result {n}. Here are its beginning and its end. To read on, call "
-            f"read_result with id {n} and offset {RESULT_START}]\n{full[:RESULT_START]}\n[... {len(full) - RESULT_START - RESULT_END:,} "
-            f"characters left out ...]\n{full[-RESULT_END:]}"), saved
+            f"read_result with id {n} and offset {len(start)}]\n{start.rstrip()}\n[... {len(full) - len(start) - len(end):,} "
+            f"characters left out ...]\n{end}"), saved
 
 
 def _with_note(short: str, note: str) -> str | None:
@@ -406,7 +412,7 @@ def _own_result_file(conn, run: dict, r) -> dict | None:
     return dict(f) if f else None
 
 
-def read_result(conn, root, run: dict, args: dict) -> str:
+def read_result(conn, root, run: dict, args: dict, room: int | None = None) -> str:
     try:
         n, off = int(args.get("id") or 0), max(0, int(args.get("offset") or 0))
     except (TypeError, ValueError):
@@ -425,10 +431,10 @@ def read_result(conn, root, run: dict, args: dict) -> str:
         return gone
     if off >= len(text):
         return f"[result {n}: end. It has {len(text)} characters.]"
-    part = text[off:off + files.READ_CHUNK]
+    part = files.piece(text, off, room)
     end = off + len(part)
     return (f"[result {n}: characters {off}-{end} of {len(text)}" + (f"; read on with offset {end}" if end < len(text) else "; this is the end")
-            + f"]\n{part}")
+            + f"]\n{part}" + (files.more_follows(end) if end < len(text) else ""))
 
 
 def _highest_deleted(conn) -> int:
@@ -482,14 +488,14 @@ def delete_run(conn, storage, run: dict) -> dict:
 
 
 async def run_tool(app, run: dict, user: dict, tool_id: str, args: dict, step_id: int, stop: asyncio.Event,
-                   existing_job: int | None = None) -> tuple[str | tuple[str, str | None], dict]:
+                   existing_job: int | None = None, room: int | None = None) -> tuple[str | tuple[str, str | None], dict]:
     """Executes one tool call. Returns (result text for the model, or that and everything, see fit_result; extra data to store)."""
     conn = app.state.db.conn
     if tool_id == "read_result":
-        return read_result(conn, app.state.storage.root, run, args), {}
+        return read_result(conn, app.state.storage.root, run, args, room), {}
     if tool_id.startswith("workspace:"):
         return files.agent_call(conn, app.state.storage.root, user, run, _workspace_ids(run["tools"]), tool_id,
-                                args), {}
+                                args, room), {}
     if tool_id == "knowledge":
         from shanidar.coordinator import knowledge
         try:
@@ -612,7 +618,7 @@ def _step_messages(s: dict) -> list[dict]:
     if s["kind"] == "tool" and s["state"] != "running":
         return [{"role": "tool", "tool_call_id": s["tool_call_id"], "content": (s["content"] or "")[:RESULT_CHARS]}]
     if s["kind"] == "note" and (s["data"] or {}).get("nudge"):
-        return [{"role": "user", "content": NUDGE}]
+        return [{"role": "user", "content": {"empty": NUDGE_EMPTY, "long": NUDGE_LONG, "go on": NUDGE_GO_ON}.get(s["data"]["nudge"], NUDGE)}]
     return []
 
 
@@ -624,12 +630,12 @@ def _messages(run: dict, steps: list[dict]) -> list[dict]:
 
 FULL = 0.8                       # start shortening at this part of the context, because the count of tokens is an estimate
 KEEP_TURNS = 3                   # the last model steps with their results stay whole, if they fit
-TOKENS_PER_CHAR = 0.35           # until this run's own calls tell (Kurdish and Arabic take more tokens a letter than English)
+TOKENS_PER_CHAR = 0.3            # per character as files.weight counts, until this run's own calls tell
 SHORTENED = "Older steps were shortened for the model, because its memory is full. Everything is still saved here."
 
 
 def _size(msgs: list[dict], schemas: list[dict]) -> int:
-    return len(json.dumps([msgs, schemas], ensure_ascii=False))
+    return files.weight(json.dumps([msgs, schemas], ensure_ascii=False))
 
 
 def _tokens_per_char(steps: list[dict]) -> float:
@@ -638,18 +644,58 @@ def _tokens_per_char(steps: list[dict]) -> float:
         d = s["data"] if s["kind"] == "model" and s["data"] else {}
         used, chars = (d.get("usage") or {}).get("prompt_tokens"), d.get("prompt_chars")
         if used and chars and chars > 500:
-            return min(1.5, max(0.2, used / chars))
+            return min(1.5, max(0.15, used / chars))
     return TOKENS_PER_CHAR
 
 
-def _line(s: dict) -> str:
+GIST_CHARS = 260
+
+
+def _gist(text: str, goal: str) -> str:
+    """The parts of a result that have most to do with the goal, word for word: those with the goal's words that are rare in this
+    result. Without such words, its beginning. (Seen 2026-12-24: with only the beginning left, llama3.1:8b made up the rest.)"""
+    text = re.sub(r"\A\[[^\n]*\]\n", "", text)                      # our own line about offsets
+    parts = [" ".join(p.split()) for p in re.split(r"(?<=[.!?\u061f])\s+|\n|(?<=\}),\s*", text)]
+    parts = [p for p in parts if p]
+    words = [set(re.findall(r"\w{3,}", p.lower())) for p in parts]
+    seen: dict[str, int] = {}
+    for w in (w for ws in words for w in ws):
+        seen[w] = seen.get(w, 0) + 1
+    wanted = {w for w in re.findall(r"\w{3,}", goal.lower()) if seen.get(w, 0) <= max(1, len(parts) // 4)}
+    score = [sum(1 / seen[w] for w in ws & wanted) for ws in words]
+    chosen, left = [], GIST_CHARS
+    for n in sorted(range(len(parts)), key=lambda n: (-score[n], n)):
+        if (score[n] <= 0 and chosen) or left < 40:
+            break
+        chosen.append((n, parts[n][:left]))
+        left -= len(parts[n]) + 5
+    return " ... ".join(p for _, p in sorted(chosen))
+
+
+def _line(s: dict, goal: str) -> str:
     """One tool step in one line."""
     given = " ".join((s["input"] or "").split())
     what = "failed" if s["state"] == "failed" else f"{len(s['content'] or ''):,} characters"
     again = (s["data"] or {}).get("saved")
-    begin = " ".join((s["content"] or "")[:100].split())
     return (f"{s['tool']}({given[:120]}{'...' if len(given) > 120 else ''}): {what}"
-            + (f", whole result: read_result with id {again['n']}" if again else "") + f". It began: {begin}")
+            + (f", all of it: read_result with id {again['n']}" if again else "") + f". Part of it: {_gist(s['content'] or '', goal)}")
+
+
+def _room(steps: list[dict], ctx: int) -> int:
+    """How many characters a model call may have, the answer's own room left out."""
+    return int((ctx - min(MAX_TOKENS, ctx // 4)) * FULL / _tokens_per_char(steps))
+
+
+def room_for_results(run: dict, steps: list[dict], schemas: list[dict], ctx: int) -> int:
+    """How much the results of ONE model step may be together, so that the model really gets to see them. (Seen 2026-12-24: llama3.1:8b
+    asked for eight files at once; cut to fit, they were useless, and it answered nonsense.) One result always goes."""
+    asked = [s for s in steps if s["kind"] == "model"][-1:]
+    fixed = _size(_messages(run, asked), schemas) + 260 * len(asked and asked[0]["data"]["message"].get("tool_calls") or [])
+    return max(1500, int((_room(steps, ctx) - fixed) * 0.8))
+
+
+READ_ABOUT = 1500        # a next result is likely to be at least this long
+NO_ROOM = "not done yet: there was no room for this result. Call this tool again in your next step, with fewer calls at once."
 
 
 def shorten(run: dict, steps: list[dict], schemas: list[dict], ctx: int, harder: bool = False) -> tuple[list[dict], dict | None]:
@@ -657,7 +703,7 @@ def shorten(run: dict, steps: list[dict], schemas: list[dict], ctx: int, harder:
     From the oldest on: first results become one line each, then whole steps do. A tool call and its results always go together. The
     last KEEP_TURNS steps are touched only if they alone are too much, and the very last one keeps at least the start of each result."""
     msgs = _messages(run, steps)
-    room = int((ctx - min(MAX_TOKENS, ctx // 4)) * FULL * (0.6 if harder else 1) / _tokens_per_char(steps))         # in characters
+    room = int(_room(steps, ctx) * (0.6 if harder else 1))
     if _size(msgs, schemas) <= room:
         return msgs, None
     turns: list[list[dict]] = []                                 # a model step with everything up to the next one
@@ -675,11 +721,12 @@ def shorten(run: dict, steps: list[dict], schemas: list[dict], ctx: int, harder:
             lines = []
             for n, turn in enumerate(turns[:dropped], 1):
                 said = " ".join((turn[0]["data"]["message"].get("content") or "").split())[:150]
-                lines += [f"{n}. {said}".rstrip()] + [f"   {_line(s)[:220]}" for s in turn if s["kind"] == "tool"]
+                lines += [f"{n}. {said}".rstrip()] + [f"   {_line(s, run['goal'])}" for s in turn if s["kind"] == "tool"]
             total = "\n".join(lines)
             if len(total) > room // 3:                           # many steps: the newest of these lines matter most
                 total = "(the first ones are left out)\n" + total[-(room // 3):].split("\n", 1)[-1]
-            goal += f"\n\n[Your first {dropped} steps, shortened because there was no room for all of it:\n{total}\n]"
+            goal += (f"\n\n[Your first {dropped} steps, shortened because there was no room for all of it. Never guess what is missing: call "
+                     f"the tool again if you need more.\n{total}\n]")
         out = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": goal}]
         for turn in turns[dropped:]:
             for s in turn:
@@ -692,7 +739,7 @@ def shorten(run: dict, steps: list[dict], schemas: list[dict], ctx: int, harder:
         older = turns[:-keep]
         for s in (s for turn in older for s in turn if s["kind"] == "tool" and len(s["content"] or "") > 300):
             if s["id"] not in results:
-                results[s["id"]] = f"[shortened: {_line(s)}]"
+                results[s["id"]] = f"[shortened: {_line(s, run['goal'])}. Never guess the rest: call the tool again if you need it]"
                 if fits():
                     break
         while not fits() and dropped < len(older):
@@ -721,6 +768,7 @@ def _note_shortened(conn, run_id: int, steps: list[dict], cut: dict) -> None:
         _update_step(conn, old["id"], content=text, data={"shortened": cut})
 
 
+CUT_OFF = "the model kept writing until its reply was cut off, without giving an answer"
 EMPTY_ANSWER = "the model stopped without answering; thinking models may need more room"
 # Agent calls to Ollama models turn "thinking" off: a thinking model (qwen3, deepseek-r1) can spend the whole
 # MAX_TOKENS budget reasoning and return neither text nor a tool call. Sent only on local/community routes;
@@ -730,6 +778,13 @@ NO_THINKING = {"reasoning_effort": "none"}
 
 NUDGE = ("That was not an answer: you wrote a tool call as text. Call a tool properly, or call finish with your "
          "final answer in plain words.")
+# Ollama drops a tool call it can't read (most often code with quotes that weren't escaped) and hands over an empty reply.
+NUDGE_EMPTY = ("Your last reply arrived empty. If you called a tool, its arguments were not valid JSON: inside a JSON string write "
+               "every double quote as \\\" and every new line as \\n, or use single quotes in code. Try again, or call finish.")
+NUDGE_LONG = ("Your last reply was cut off because it was too long, so it doesn't count as an answer. Don't think out loud. Call the next "
+              "tool now, or call finish with a short final answer.")
+NUDGE_GO_ON = ("Good. But you are not finished: some of what you asked for was not done, because there was no room for it. Ask for it again now "
+               "by calling the tools. When you have everything, call finish.")
 MAX_NUDGES = 2
 _TOOL_TEXT = re.compile(r'^\s*[{}\[\]]?\s*\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"(parameters|arguments)"\s*:')
 
@@ -772,6 +827,19 @@ def _seen_before(steps: list[dict]) -> set[str]:
             except ValueError:
                 pass
     return out
+
+
+def _read_before(steps: list[dict], args: dict) -> bool:
+    """Did this run read from this file already? Small models carry the offset of one file over to the next, and would see only its end."""
+    for s in steps:
+        if s["kind"] == "tool" and s["state"] == "done" and s["tool"] == "read_workspace_file":
+            try:
+                a = json.loads(s["input"] or "{}")
+            except ValueError:
+                continue
+            if a.get("name") == args.get("name") and a.get("workspace") == args.get("workspace"):
+                return True
+    return False
 
 
 def _looked_this_turn(steps: list[dict]) -> bool:
@@ -838,6 +906,10 @@ async def loop(app, run_id: int, stop: asyncio.Event) -> None:
         pending = _pending_tools(steps)
         if pending:
             looked, seen = _looked_this_turn(steps), _seen_before(steps)
+            ctx = contexts.known(conn, user["id"], run["model"], run_is_private(run)) or contexts.assumed(run["model"])
+            room = room_for_results(run, steps, schemas, ctx)
+            at = max(i for i, s in enumerate(steps) if s["kind"] == "model")
+            got = sum(files.weight(s["content"] or "") for s in steps[at + 1:] if s["kind"] == "tool")      # of this step, before a restart
             for call in pending:
                 if stop.is_set():
                     return
@@ -852,6 +924,13 @@ async def loop(app, run_id: int, stop: asyncio.Event) -> None:
                     _add_step(conn, run_id, "tool", tool=name, tool_call_id=call["id"], input=json.dumps(args),
                               state="failed", content=json.dumps({"error": HELD_BACK}))
                     continue
+                tool_id = names.get(name)
+                only_reads = (tool_id or "").startswith(("workspace:list", "workspace:read", "read_result", "knowledge"))
+                if name not in COMMITTING and not only_reads and got and got + READ_ABOUT > room:
+                    _add_step(conn, run_id, "tool", tool=name, tool_call_id=call["id"], input=json.dumps(args),
+                              state="failed", content=json.dumps({"error": NO_ROOM}))
+                    looked = True
+                    continue
                 if name not in COMMITTING and _lookup_key(name, args) not in seen:
                     looked = True
                 if name == "finish" or names.get(name) == "finish":
@@ -862,14 +941,15 @@ async def loop(app, run_id: int, stop: asyncio.Event) -> None:
                 existing = next((s for s in steps if s["kind"] == "tool" and s["tool_call_id"] == call["id"]), None)
                 step_id = existing["id"] if existing else _add_step(
                     conn, run_id, "tool", tool=name, tool_call_id=call["id"], input=json.dumps(args), state="running")
-                tool_id = names.get(name)
                 started = time.monotonic()
                 try:
                     if tool_id is None:
                         result, extra = json.dumps({"error": f"there is no tool called {name}"}), {}
                     else:
+                        if tool_id == "workspace:read" and args.get("offset") and not _read_before(steps, args):
+                            args = {k: v for k, v in args.items() if k != "offset"}        # an offset it got from another file
                         result, extra = await run_tool(app, run, user, tool_id, args, step_id, stop,
-                                                       existing_job=existing["job_id"] if existing else None)
+                                                       existing_job=existing["job_id"] if existing else None, room=room)
                 except asyncio.CancelledError:
                     return  # paused or cancelled mid-tool; the step stays 'running' and resumes later
                 except HTTPException as e:
@@ -880,6 +960,10 @@ async def loop(app, run_id: int, stop: asyncio.Event) -> None:
                 else:
                     result, saved = fit_result(conn, app.state.storage.root, user, run, step_id, name, short, full)
                     extra = {**extra, **saved}
+                if only_reads and got and got + files.weight(result) > room:
+                    result, extra = json.dumps({"error": NO_ROOM}), {}      # reading costs nothing: look first, then see if it fits
+                    looked = True
+                got += files.weight(result)
                 failed = '"error"' in result[:12]
                 _update_step(conn, step_id, content=result, state="failed" if failed else "done", finished_at=now(),
                              data={**extra, "seconds": round(time.monotonic() - started, 2)})
@@ -932,8 +1016,28 @@ async def loop(app, run_id: int, stop: asyncio.Event) -> None:
                 _add_step(conn, run_id, "note", content="The model wrote a tool call as text; asked it to try again.",
                           data={"nudge": True})
                 continue
-            # a plain answer without calling finish: accept it as the final answer
+            # a plain answer without calling finish: accept it as the final answer, unless it was cut off in the middle
             answer = message["content"].strip()
+            wrote = (data.get("usage") or {}).get("completion_tokens") or 0
+            last = max(i for i, s in enumerate(steps) if s["kind"] == "model") if any(s["kind"] == "model" for s in steps) else 0
+            if answer and any(s["kind"] == "tool" and NO_ROOM in (s["content"] or "") for s in steps[last:]):
+                # it wrote down what it saw, but there is more to read: these are notes, not the answer
+                _add_step(conn, run_id, "note", content="Not everything it asked for fitted in one step; asked it to go on with the rest.",
+                          data={"nudge": "go on"})
+                continue
+            if answer and (wrote >= MAX_TOKENS or data["choices"][0].get("finish_reason") == "length"):
+                if any(s["kind"] == "note" and (s["data"] or {}).get("nudge") == "long" for s in steps):
+                    _add_step(conn, run_id, "error", content=f"Stopped: {CUT_OFF}. What it wrote is in the steps above.")
+                    _set_state(conn, run_id, "failed", error=CUT_OFF)
+                    return
+                _add_step(conn, run_id, "note", content="The model wrote on and on until its reply was cut off; asked it to be brief.",
+                          data={"nudge": "long"})
+                continue
+            if not answer and 0 < wrote < MAX_TOKENS * 0.9 and sum(
+                    1 for s in steps if s["kind"] == "note" and (s["data"] or {}).get("nudge")) < MAX_NUDGES:
+                _add_step(conn, run_id, "note", content="The model's reply came out empty, probably a tool call that couldn't be read; "
+                          "asked it to try again.", data={"nudge": "empty"})
+                continue
             if not answer:
                 # nothing at all: no text and no tool call (often a thinking model that used its whole budget)
                 _add_step(conn, run_id, "error", content=f"Stopped: {EMPTY_ANSWER}.")
@@ -1114,4 +1218,6 @@ def register(app: FastAPI) -> None:
             yield state
             for run_id, ev in list(a.state.agent_runner.stops.items()):
                 ev.set()  # stop loops quietly; their runs stay 'running' and resume on the next start
+            if busy := [t for t in a.state.agent_runner.tasks.values() if not t.done()]:
+                await asyncio.wait(busy, timeout=5)      # they still write to the database, which closes after this
     app.router.lifespan_context = lifespan

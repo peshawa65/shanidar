@@ -361,12 +361,38 @@ def text_tool_calls(text: str) -> list[dict]:
     return out
 
 
+# ``` blocks, and the tags models use for a call. Not <tool_response>: there they repeat what a tool gave them, which can be anyone's text.
+BLOCKS = re.compile(r"```[a-z]*[ \t]*\n(.*?)\n?```|<tool_(?:request|call|use)>\s*(.*?)\s*</tool_(?:request|call|use)>", re.S)
+
+
+def block_calls(s: str) -> list[dict]:
+    """The calls in one such block. Also a tool's name on its own line with the arguments under it."""
+    m = re.fullmatch(r"\s*(\w+)\s*\n\s*(\{.*\})\s*", s or "", re.S)
+    if m and m[1] in TOOL_NAMES:
+        return [{"name": m[1], "arguments": m[2]}]
+    return text_tool_calls(s or "")
+
+
+def unreadable_call(text: str) -> bool:
+    """A block that names one of our tools, but not in a way we can run (for example written as Python)."""
+    return any(not block_calls(m[1] or m[2]) and any(re.search(rf"\b{n}\b", m[1] or m[2] or "") for n in TOOL_NAMES) for m in BLOCKS.finditer(text or ""))
+
+
 def split_text_tool_calls(text: str) -> tuple[str, list[dict]]:
     """Like text_tool_calls, but also accepts an explanation followed by the JSON call(s) at the very end
     (qwen2.5-coder: "I'll fix this with edit_file.\\n\\n{"name": "edit_file", ...}"). Returns (prose, calls)."""
     whole = text_tool_calls(text)
     if whole:
         return "", whole
+    # Several steps in one reply, each call in its own ``` block with words around it. All of them count, in order: running only the last
+    # one meant "run the program" without the edit before it, and the model then said the bug was fixed (qwen2.5-coder, 2026-12-24)
+    blocks = [(m, block_calls(m[1] or m[2])) for m in BLOCKS.finditer(text)]
+    if any(calls for _, calls in blocks):
+        prose = text
+        for m, calls in reversed(blocks):
+            if calls:
+                prose = prose[:m.start()] + prose[m.end():]
+        return prose.strip(), [c for _, calls in blocks for c in calls]
     for m in re.finditer(r"(?m)^(?:```(?:json)?\s*\n)?\s*(?:<tool_call>\s*)?[\[{]", text):
         calls = text_tool_calls(text[m.start():])
         if calls:
@@ -420,12 +446,33 @@ def _short(args: dict) -> str:
     return s
 
 
+GO_ON = ("Go on: do that now by calling the tool. If you write the call as text, write only this: "
+         '{"name": "read_file", "arguments": {"path": "..."}}. If you are finished, say what you changed.')
+MAX_GO_ON = 2
+
+
+def only_announced(text: str) -> bool:
+    """Small models say "I'll fix this by ..." and stop there. True if the end of the answer announces a step instead of a result."""
+    parts = [p for p in re.split(r"\n\s*\n", (text or "").strip()) if p.strip()]
+    if len(parts) > 1 and parts[-1].lower().startswith("please"):          # "I'll edit the file. / Please review the changes."
+        parts.pop()
+    last = parts[-1:]
+    return bool(last) and bool(re.search(r"(?:^|[.!?:]\s+|\n)(?:(?:first|next|now|then),?\s+)?(?:i'll|i will|i am going to|i'm going to|let me|let's)\s", last[0], re.I)) \
+        and "let me know" not in last[0].lower()
+
+
 def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI) -> None:
     """Let the model work on the latest user message: call tools until it answers without tool calls."""
+    pushed = 0
     for _ in range(MAX_STEPS):
         msg = complete(http, model, messages, ui)
         messages.append(msg)
         if not msg.get("tool_calls"):
+            if pushed < MAX_GO_ON and (only_announced(msg.get("content") or "") or unreadable_call(msg.get("content") or "")):
+                pushed += 1
+                ui.write("(it only said what it would do: asked it to go on)\n")
+                messages.append({"role": "user", "content": GO_ON})
+                continue
             return
         names = [tc["function"]["name"] for tc in msg["tool_calls"]]
         # Small models often send "read, edit, run" in one go, i.e. they edit a file they haven't seen yet.

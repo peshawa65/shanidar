@@ -268,7 +268,7 @@ def shown(fake, call=-1):
 
 
 def test_a_big_result_is_saved_and_can_be_read_on(tmp_path):
-    fake = FakeModel(tool_call("run_python", {"code": "x"}), tool_call("read_result", {"id": 1, "offset": 1500}, 1),
+    fake = FakeModel(tool_call("run_python", {"code": "x"}), tool_call("read_result", {"id": 1, "offset": 1496}, 1),
                      tool_call("read_result", {"id": 1, "offset": 12000}, 2), tool_call("read_result", {"id": 2}, 3),
                      tool_call("finish", {"answer": "ok"}))
     with TestClient(make_app(tmp_path, fake)) as c:
@@ -276,10 +276,12 @@ def test_a_big_result_is_saved_and_can_be_read_on(tmp_path):
         done, _ = big_run(c, h, fake)
         full = BIG.strip()
         first = fake.calls[1]["messages"][-1]["content"]
-        assert full[:1500] in first and full[-500:] in first and "read_result with id 1 and offset 1500" in first and len(first) < 2500
+        assert full[:1495] in first and full[-494:] in first and "read_result with id 1 and offset 1496" in first and len(first) < 2500
         assert "read_result" not in fake.calls[0]["tools"] and fake.calls[1]["tools"] == ["run_python", "read_result", "finish"]
         second = fake.calls[2]["messages"][-1]["content"]
-        assert full[1500:5100] in second and "read on with offset 5100" in second and len(second) <= 4000
+        body, last = second.split("\n", 1)[1].rsplit("\n[This is not the end", 1)
+        assert f"offset {1496 + len(body)}]" in last
+        assert full[1496:1496 + len(body)] == body and f"read on with offset {1496 + len(body)}" in second and 1000 < len(second) <= 4000
         assert "this is the end" in fake.calls[3]["messages"][-1]["content"]
         assert "no saved result 2. It has: 1" in fake.calls[4]["messages"][-1]["content"]
         saved = done["steps"][1]["data"]["saved"]

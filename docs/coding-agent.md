@@ -76,7 +76,9 @@ Small models make predictable mistakes; the CLI guards against them:
   skipped, so the model can't report a run of unchanged code as a fix.
 - **Tool calls written as text.** Some models (qwen2.5-coder in Ollama) write the call as JSON in the reply
   instead of a real tool call. A reply that is, or ends with, JSON naming one of the six tools is treated
-  as that call — it still goes through the same approvals.
+  as that call, and so is every such ``` block in a longer reply, in order. They still go through the same approvals.
+- **Saying instead of doing.** If a reply ends with "I'll fix this by …" and no tool call, the assistant is asked to go on, at most
+  twice per message of yours. You see a line when that happens.
 
 ## Live results (laptop, RTX 3070 8 GB, 2026-12-08)
 

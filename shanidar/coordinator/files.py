@@ -343,7 +343,31 @@ def agent_schemas(conn, user: dict, ws_ids: list[int]) -> list[dict]:
     ]
 
 
-def agent_call(conn, root: Path, user: dict, run: dict, ws_ids: list[int], op: str, args: dict) -> str:
+HEAVY = re.compile(r"[0-9]|[^\x00-\x7f]")
+
+
+def weight(text: str) -> int:
+    """Length as a model feels it: a digit, and a letter outside English, takes about as many tokens as two or three English letters."""
+    return len(text) + 3 * len(HEAVY.findall(text)) // 2
+
+
+def piece(text: str, off: int, room: int | None) -> str:
+    """The next part of a long text for a model: at most READ_CHUNK characters, no more than fits, and ending with a whole line. Half a
+    line is dangerous: a model took the end of one for a value (2026-12-24)."""
+    part = text[off:off + READ_CHUNK]
+    while room and len(part) > 600 and weight(part) > room:
+        part = part[:max(600, int(len(part) * room / weight(part)) - 1)]
+    if off + len(part) < len(text) and (cut := part.rfind("\n") + 1) > len(part) // 3:
+        part = part[:cut]
+    return part
+
+
+def more_follows(offset: int) -> str:
+    """At the end of a piece, because that is what a model sees last: else it takes the nearest thing it saw for the answer."""
+    return f"\n[This is not the end. If what you need isn't above, don't guess: read on with offset {offset}]"
+
+
+def agent_call(conn, root: Path, user: dict, run: dict, ws_ids: list[int], op: str, args: dict, room: int | None = None) -> str:
     """Runs one workspace tool for an agent. Only the workspaces the user gave this run are reachable."""
     allowed = []
     for i in ws_ids:
@@ -381,12 +405,12 @@ def agent_call(conn, root: Path, user: dict, run: dict, ws_ids: list[int], op: s
             off = 0
         if off and off >= len(text):
             return f"[{name}: end of file. It has {len(text)} characters and you have read all of them.]"
-        part = text[off:off + READ_CHUNK]
+        part = piece(text, off, room)
         end = off + len(part)
         if off == 0 and end == len(text):
             return f"[{name}: the whole file, {len(text)} characters]\n{part}"
         more = f"; call again with offset={end} for the rest" if end < len(text) else "; this is the end of the file"
-        return f"[{name}: characters {off}-{end} of {len(text)}{more}]\n{part}"
+        return f"[{name}: characters {off}-{end} of {len(text)}{more}]\n{part}" + (more_follows(end) if end < len(text) else "")
     if op == "workspace:write":
         content = args.get("content")
         if not isinstance(content, str):

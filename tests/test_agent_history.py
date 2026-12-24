@@ -78,7 +78,7 @@ def test_the_count_of_tokens_is_measured():
     steps[2]["data"].update(usage={"prompt_tokens": 4000}, prompt_chars=5000)
     assert agents._tokens_per_char(steps) == 0.8
     steps[2]["data"].update(usage={"prompt_tokens": 9}, prompt_chars=5000)         # nonsense (some servers count only what is new)
-    assert agents._tokens_per_char(steps) == 0.2
+    assert agents._tokens_per_char(steps) == 0.15
 
 
 def test_a_shortened_result_may_be_read_again():
@@ -155,7 +155,7 @@ class Small(FakeModel):
 
 
 def test_a_long_run_finishes_and_the_user_sees_what_happened(tmp_path, monkeypatch):
-    async def look(app, run, user, tool_id, args, step_id, stop, existing_job=None):
+    async def look(app, run, user, tool_id, args, step_id, stop, existing_job=None, room=None):
         return f"RESULT-{args['n']} " + "y" * 3500, {}
     monkeypatch.setattr(agents, "run_tool", look)
     fake = Small(4096, *[tool_call("run_python", {"n": i}, i) for i in range(12)], tool_call("finish", {"answer": "done"}))
@@ -218,3 +218,101 @@ def test_a_custom_providers_size_counts_only_for_its_owner(tmp_path):
     assert contexts.known(conn, 8, "custom/m", False) is None
     contexts.note(conn, contexts.provider_id("openai/m", 7), "openai/m", 9000)            # the same for everybody
     assert contexts.known(conn, 8, "openai/m", False) == 9000
+
+
+# ---------- what real models did wrong (2026-12-24, llama3.1:8b, qwen2.5:7b and qwen3:4b with 4,096 tokens) ----------
+
+def reads(*names, offset=None):
+    return {"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
+        {"id": f"c-{n}-{offset!r}", "type": "function", "function": {"name": "read_workspace_file", "arguments": json.dumps(
+            {"name": n, **({"offset": offset} if offset else {})})}} for n in names]}}],
+        "usage": {"prompt_tokens": 620, "completion_tokens": 40}}                     # as measured: about 0.24 tokens a character
+
+
+def says(text, tokens=20):
+    return {"choices": [{"message": {"role": "assistant", "content": text}}], "usage": {"prompt_tokens": 900, "completion_tokens": tokens}}
+
+
+@pytest.fixture()
+def notes_run(tmp_path):
+    """Runs an agent with eight files of 2,700 characters, a code word in the middle of each."""
+    def start(*replies):
+        fake = FakeModel(*replies)
+        with TestClient(make_app(tmp_path, fake)) as c:
+            h = headers(tmp_path)
+            ws = c.get("/files/workspaces", headers=h).json()[0]["id"]
+            for i in range(1, 9):
+                c.post(f"/files/workspaces/{ws}/upload", params={"name": f"note-{i}.txt"}, headers=h,
+                       content=("Nothing new was decided. " * 54 + f"The code word of note {i} is word{i}. " + "Nothing new was decided. " * 54).encode())
+            run = c.post("/agents", json={"goal": "Each note has one code word. List them.", "model": "local/x", "tools": [f"workspace:{ws}"]},
+                         headers=h).json()
+            return run_state(c, h, run["id"], timeout=30), fake
+    return start
+
+
+def test_too_many_files_at_once_are_not_cut_to_nothing(notes_run):
+    """It asked for all eight in one step. Each used to be cut to its first lines, and it answered nonsense."""
+    names = [f"note-{i}.txt" for i in range(1, 9)]
+    done, fake = notes_run(reads(*names), says("note 1 is word1"), reads("note-2.txt", offset=0), tool_call("finish", {"answer": "ok"}))
+    tools = [s for s in done["steps"] if s["kind"] == "tool"]
+    whole = [s for s in tools[:8] if "the whole file" in s["content"]]
+    assert 1 <= len(whole) < 8 and all(agents.NO_ROOM in s["content"] for s in tools[len(whole):8])
+    assert "[shortened: the first" not in json.dumps(fake.calls[1]["messages"])                    # what it got, it got whole
+    assert fake.calls[2]["messages"][-1]["content"] == agents.NUDGE_GO_ON                          # its notes weren't taken for the answer
+    assert done["answer"] == "ok" and tools[8]["state"] == "done"
+
+
+def test_what_is_kept_of_a_result_is_what_the_goal_asks_for(notes_run):
+    done, fake = notes_run(*[reads(f"note-{i}.txt") for i in range(1, 9)], tool_call("finish", {"answer": "ok"}))
+    last = json.dumps(fake.calls[-1]["messages"])
+    assert all(f"The code word of note {i} is word{i}." in last for i in range(1, 9)) and "Never guess" in last
+
+
+@pytest.mark.parametrize("goal,text,kept", [
+    ("What did sensor 317 measure?", "\n".join(f"sensor {i}: {i * 7}" for i in range(600)), "sensor 317: 2219"),
+    ("\u0648\u0634\u06d5\u06cc \u0646\u0647\u06ce\u0646\u06cc \u0686\u06cc\u06cc\u06d5\u061f", "\u0647\u06cc\u0686 \u0646\u06cc\u06cc\u06d5. " * 80 + "\u0648\u0634\u06d5\u06cc \u0646\u0647\u06ce\u0646\u06cc \u0628\u0631\u06cc\u062a\u06cc\u06cc\u06d5 \u0644\u06d5 \u0634\u0627\u062e.", "\u0634\u0627\u062e"),
+    ("unrelated", "It starts like this. Then it goes on.", "It starts like this."), ("x", "", "")])
+def test_gist(goal, text, kept):
+    gist = agents._gist(text, goal)
+    assert kept in gist and len(gist) <= agents.GIST_CHARS + 20
+
+
+def test_an_offset_from_another_file_is_ignored(notes_run):
+    """It carried "offset 2722" from the first file over to the next ones, and saw only their last characters."""
+    done, _ = notes_run(reads("note-1.txt"), reads("note-2.txt", offset="2700"), reads("note-2.txt", offset=2700), tool_call("finish", {"answer": "ok"}))
+    first, second, third = [s["content"] for s in done["steps"] if s["kind"] == "tool"]
+    assert "the whole file" in first and "the whole file" in second and "characters 2700-" in third
+
+
+def test_an_empty_reply_is_asked_again(notes_run):
+    """Ollama drops a tool call whose JSON it can't read, and hands over nothing at all."""
+    done, fake = notes_run(says("", 61), tool_call("finish", {"answer": "ok"}))
+    assert done["answer"] == "ok" and fake.calls[1]["messages"][-1]["content"] == agents.NUDGE_EMPTY
+    done, _ = notes_run(says("", 61), says("", 61), says("", 61))
+    assert done["state"] == "failed" and done["error"] == agents.EMPTY_ANSWER
+
+
+def test_a_reply_that_was_cut_off_is_no_answer(notes_run):
+    """qwen3:4b thought out loud until the limit, and that was handed to the user as the answer."""
+    done, fake = notes_run(says("Okay, let me think. " * 300, agents.MAX_TOKENS), tool_call("finish", {"answer": "ok"}))
+    assert done["answer"] == "ok" and fake.calls[1]["messages"][-1]["content"] == agents.NUDGE_LONG
+    done, _ = notes_run(*[says("Okay, let me think. " * 300, agents.MAX_TOKENS)] * 2)
+    assert done["state"] == "failed" and done["error"] == agents.CUT_OFF and done["answer"] is None
+
+
+def test_pieces_are_whole_lines_that_fit_and_follow_each_other():
+    """A piece that began in the middle of a line showed a value without its name, and the model answered with it. And one that was cut to
+    fit still told the offset after the uncut piece, so the text in between was never seen."""
+    from shanidar.coordinator import files
+    text = "\n".join(f"sensor {i}: {i * 7919}" for i in range(600))
+    for room in (None, 6000, 3000, 900):
+        off, got = 0, []
+        while off < len(text):
+            part = files.piece(text, off, room)
+            assert part.startswith("sensor ") and (off + len(part) == len(text) or part.endswith("\n"))
+            assert len(part) <= files.READ_CHUNK and (room is None or files.weight(part) <= max(room, files.weight(part[:601])))
+            got.append(part)
+            off += len(part)
+        assert "".join(got) == text
+    assert len(files.piece("x" * 9000, 0, None)) == files.READ_CHUNK                              # one endless line still goes on
+    assert files.weight("abc") == 3 and files.weight("123") == 7 and files.weight("\u0634\u0627\u062e") == 7
