@@ -143,6 +143,13 @@ tbody tr.blank:hover { background: none; }
 .empty { padding: var(--s7) var(--s5); text-align: center; display: grid; gap: var(--s2); justify-items: center; color: var(--muted); }
 .empty .mark { width: 40px; height: 30px; color: var(--line-2); --key: var(--line-2); margin-bottom: var(--s2); }
 .empty h3 { color: var(--fg); }
+.stone { display: block; width: 172px; height: auto; margin-bottom: var(--s1); }
+.stat .stone { width: 46px; margin: 0; }
+.stat.has-stone { grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--s3); }
+.stat.has-stone .stone { grid-area: 1 / 2 / span 2; align-self: center; }
+.offline { position: fixed; z-index: 45; top: max(var(--s4), env(safe-area-inset-top, 0px)); inset-inline: var(--s4); margin-inline: auto; width: fit-content; max-width: min(460px, calc(100vw - 2 * var(--s4))); display: flex; align-items: center; gap: var(--s4); padding: var(--s3) var(--s5); background: var(--panel); border: 1px solid var(--line-2); border-radius: 14px; box-shadow: var(--shadow); }
+.offline .stone { flex: none; width: 116px; margin: 0; }
+.offline p { font-size: var(--t-sm); color: var(--fg-2); margin-top: 2px; }
 .skel { display: block; height: 12px; border-radius: 4px; background: linear-gradient(90deg, var(--sunk), var(--hover), var(--sunk)); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 
@@ -656,6 +663,8 @@ td.what { min-width: 10rem; }
 @media (max-width: 900px) {
   .app { grid-template-columns: minmax(0, 1fr); }
   .rail { display: none; }
+  .empty { padding-top: var(--s6); } .empty .stone { width: 140px; }
+  .offline { top: calc(104px + env(safe-area-inset-top, 0px)); padding: var(--s3) var(--s4); } .offline .stone { width: 88px; }
   .topbar { display: flex; flex-direction: column; gap: var(--s2); position: sticky; top: 0; z-index: 20; background: var(--rail); color: var(--rail-fg); padding: calc(var(--s3) + env(safe-area-inset-top, 0px)) max(var(--s4), env(safe-area-inset-right, 0px)) var(--s2) max(var(--s4), env(safe-area-inset-left, 0px)); }
   .topbar .row { display: flex; justify-content: space-between; align-items: center; gap: var(--s3); }
   .topbar .brand { padding: 0; }
@@ -1253,6 +1262,7 @@ td.what { min-width: 10rem; }
   </form>
 </dialog>
 
+<div role="status" id="offline"></div>
 <div class="toasts" id="toasts" aria-live="polite"></div>
 
 <script>
@@ -1269,8 +1279,39 @@ const ICON = id => `<svg class="ico" aria-hidden="true"><use href="#i-${id}"/></
 let KEY = store.get('shanidar_key');
 let ME = null;
 
+/* Shanidar, the stone. The keystone in its crown shows the state: full, or an empty outline when nothing is there or online.
+   It always stands next to words that say the same, so it is hidden from screen readers. Colours are the page's own. */
+let stoneN = 0;
+function STONE(what) {
+  const W = 'M174.6 211.1L154.3 123.4A212 212 0 0 1 249.7 123.4L229.4 211.1Z', id = 'stone' + ++stoneN, [look, up, mouth, full] =
+    { files: [12, 0, 'q16 14 32 0', 1], jobs: [0, 0, 'q16 14 32 0', 0], computers: [12, -2, 'q16 14 32 0', 0], search: [14, -4, 'm4 4h22', 1], offline: [8, 10, 'm1 9q15 -12 30 0', 0], on: [0, 0, 'q16 14 32 0', 1], off: [0, 0, 'q16 14 32 0', 0] }[what];
+  const line = (d, c, w, more = '') => `<path d="${d}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" ${more}/>`, eye = 'var(--bg)', soft = 'var(--muted)', y = 252 + up;
+  const eyes = [150, 254].map(x => x + look).map(x => what === 'jobs' ? line(`M${x - 14} ${y + 2}q14 9 28 0`, eye, 8) : `<ellipse cx="${x}" cy="${y}" rx="${what === 'offline' ? 11 : 13}" ry="${what === 'offline' ? 14 : 18}" fill="${eye}"/>`).join('');
+  const stone = `<mask id="${id}" maskUnits="userSpaceOnUse" x="0" y="90" width="400" height="280"><path d="M0 90h400v280H0z" fill="#fff"/><path d="${W}" stroke="#000" stroke-width="30" stroke-linejoin="round"/></mask>
+    <g mask="url(#${id})"><path d="M40 300C30 236 62 176 112 148C150 126 238 118 286 146C340 178 372 236 362 304C356 346 322 358 202 358C82 358 46 346 40 300Z" fill="var(--fg)"/>${line('M58 292C54 246 78 200 116 176', eye, 7, 'opacity=".25"')}${eyes}${what === 'offline' ? line(`M${122 + look} ${y - 19}l27 -9M${282 + look} ${y - 19}l-27 -9`, eye, 7) : ''}${line(`M${(186 + look * .8).toFixed(1)} ${276 + up}${mouth}`, eye, 8)}</g>
+    <path d="${W}" fill="${full ? 'var(--key)' : 'none'}" stroke="var(--key)" stroke-width="${full ? 12 : what === 'off' ? 14 : 7}" stroke-linejoin="round"/>`;
+  if (what === 'on' || what === 'off') return `<svg class="stone" viewBox="30 104 344 262" aria-hidden="true">${stone}</svg>`;
+  const dots = 'stroke-dasharray="2 15"', thing = {
+    files: () => line('M348 326V196a14 14 0 0 1 14-14h50l22 26h74a14 14 0 0 1 14 14v104z', soft, 8, dots),
+    jobs: () => line('M352 152h160v30h-160zM352 214h160v30h-160zM352 276h160v30h-160z', soft, 8, dots),
+    computers: () => line('M358 172h148a12 12 0 0 1 12 12v100a12 12 0 0 1-12 12H358a12 12 0 0 1-12-12V184a12 12 0 0 1 12-12zM432 296v20M394 318h76', soft, 8) + line('M404 238q12 8 24 0M440 238q12 8 24 0', soft, 7),
+    search: () => line('M364 180a56 56 0 1 0 112 0a56 56 0 1 0-112 0M462 222l52 54', soft, 12),
+    offline: () => line('M536 290h-62M474 262v56h-22a28 28 0 0 1 0-56zM424 276h-14M424 304h-14M334 262v56h22a28 28 0 0 0 0-56z', soft, 10) }[what]();
+  return `<svg class="stone" viewBox="20 114 520 222" aria-hidden="true">${line('M24 330H536', soft, 5)}<g transform="translate(20 62) scale(.74)">${stone}</g>${thing}</svg>`;
+}
+/* The server doesn't answer. Said once, in one place, after a second look; it goes away by itself. */
+let lostTimer = null;
+async function checkServer() {
+  clearTimeout(lostTimer); lostTimer = null;
+  const there = await fetch('/health', { cache: 'no-store' }).then(r => r.ok, () => false), box = $('#offline');
+  if (there) { box.innerHTML = ''; return; }
+  if (!box.firstChild) box.innerHTML = `<div class="offline">${STONE('offline')}<div><h3>Can’t reach the server</h3><p>Shanidar keeps trying. Don’t reload the page yet: what you typed is still here.</p></div></div>`;
+  lostTimer = setTimeout(checkServer, 4000);
+}
+const noAnswer = e => { if (e instanceof TypeError && !lostTimer) checkServer(); throw e; };      // a browser's "Failed to fetch"
+
 async function api(path, opts = {}) {
-  const r = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY } });
+  const r = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY } }).catch(noAnswer);
   if (r.status === 401) { showAuth(); throw new Error('Please sign in'); }
   if (!r.ok) {
     const t = await r.text(); let m = t;
@@ -1610,7 +1651,7 @@ inner.addEventListener('click', e => { const b = e.target.closest('[data-copy-co
 async function gatewayChat(model, messages, onText, signal, chat) {
   const r = await fetch('/v1/chat/completions', { method: 'POST', signal,
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY, ...(chat ? { 'X-Shanidar-Chat': chat } : {}) },
-    body: JSON.stringify({ model, messages, stream: true }) });
+    body: JSON.stringify({ model, messages, stream: true }) }).catch(noAnswer);
   if (r.status === 401) { showAuth(); throw new Error('Please sign in'); }
   if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error?.message || (typeof d.detail === 'string' ? d.detail : '') || 'Request failed (' + r.status + ')'); }
   const out = { route: r.headers.get('X-Shanidar-Route'), fallback: r.headers.get('X-Shanidar-Fallback'), model: r.headers.get('X-Shanidar-Model') };
@@ -2127,7 +2168,7 @@ async function renderJobs() {
   const what = j => j.type === 'group' ? `<span class="strong">${esc(j.name || 'Sweep')}</span> <span class="faint">sweep</span>` : j.name?.startsWith('plugin:') ? `<span class="strong">${esc(j.name.slice(7).split('@')[0])}</span> <span class="faint">plugin ${esc(j.name.split('@')[1] || '')}</span>` : j.type === 'chat' ? `<span class="strong">Chat</span> <span class="faint">${esc(j.spec?.model || j.requirements?.model || '')}</span>` : isExp(j) ? `<span class="strong">${esc(expName(j))}</span> <span class="faint">experiment</span>` : `<span class="strong">${esc(j.name || sentence(j.type).slice(0, -1))}</span>`;
   $('#job-table').innerHTML = jobs.length ? `<thead><tr><th class="r hide-xs">#</th><th>What</th><th>Status</th><th class="hide-sm">Computer</th><th class="r hide-sm hide-md">Tries</th><th class="hide-sm hide-md">Runs on</th><th class="hide-sm hide-md">Check</th><th class="r">Started</th></tr></thead><tbody>` +
     jobs.map(j => `<tr><td class="r faint num hide-xs">${j.id}</td><td class="what">${what(j)}${j.error && j.state !== 'cancelled' ? `<div class="err" style="font-size:var(--t-xs);margin-top:2px">${esc(sentence(j.error))}</div>` : ''}</td><td>${status(j.state)}</td><td class="hide-sm">${j.worker_id ? 'Computer ' + j.worker_id : '<span class="faint">–</span>'}</td><td class="r num hide-sm hide-md">${j.type === 'group' ? '<span class="faint">–</span>' : `${j.attempts}/${j.max_attempts}`}</td><td class="hide-sm hide-md">${j.classification === 'private' ? 'Trusted only' : 'Any computer'}</td><td class="hide-sm hide-md faint">${j.verifies_job_id ? 'Checks #' + j.verifies_job_id : esc(j.verification ?? '')}</td><td class="r faint" style="white-space:nowrap">${ago(j.created_at)}</td></tr>`).join('') + '</tbody>'
-    : `<tbody><tr class="blank"><td><div class="empty">${MARK()}<h3>Nothing here</h3><p>${jobFilter === 'all' ? 'Start a chat or an experiment and it will show up here.' : 'No jobs match this filter.'}</p></div></td></tr></tbody>`;
+    : `<tbody><tr class="blank"><td><div class="empty">${STONE(jobFilter === 'all' ? 'jobs' : 'search')}<h3>${jobFilter === 'all' ? 'No jobs yet' : 'Nothing found'}</h3><p>${jobFilter === 'all' ? 'Start a chat or an experiment and it will show up here.' : 'No jobs match this filter.'}</p></div></td></tr></tbody>`;
 }
 
 /* computers */
@@ -2151,7 +2192,7 @@ async function renderNetwork() {
   $('#mark-note').hidden = ME?.may_use_volunteers !== false;
   $('#mark-what').textContent = ME?.is_admin ? 'You run this group: you can mark accounts, your own too, under Accounts below.' : 'If you are a student or researcher, ask the person who runs this group.';
   $('#net-stats').innerHTML = `
-    <div class="stat"><span class="k">Online</span><span class="v">${online.length}<span class="faint" style="font-size:14px"> of ${joined.length}${kept ? ` · ${kept} not shared` : ''}</span></span></div>
+    <div class="stat${ws.length ? ' has-stone' : ''}"><span class="k">Online</span>${ws.length ? STONE(online.length ? 'on' : 'off') : ''}<span class="v">${online.length}<span class="faint" style="font-size:14px"> of ${joined.length}${kept ? ` · ${kept} not shared` : ''}</span></span></div>
     <div class="stat"><span class="k">Working now</span><span class="v">${busy.length}</span></div>
     <div class="stat"><span class="k">GPUs online</span><span class="v">${gpus.length}</span></div>
     <div class="stat"><span class="k">GPU memory</span><span class="v">${vram ? +vram.toFixed(1) + ' GB' : '–'}</span></div>`;
@@ -2180,7 +2221,7 @@ async function renderNetwork() {
   $('#worker-table').innerHTML = ws.length ? `<thead><tr><th>Computer</th><th>Status</th><th class="hide-sm">Hardware</th><th class="hide-sm hide-md">Runs</th><th class="r">Reliability</th><th class="r hide-sm">Last seen</th>${pullable.length ? '<th class="r"><span class="sr">Actions</span></th>' : ''}</tr></thead><tbody>` +
     ws.map(w => { const rel = Math.round((w.reliability ?? 0) * 100), gpu = w.caps?.gpu_name;
       return `<tr class="${w.state === 'left' ? 'left-pc' : ''}"><td><div class="mach"><span class="ib">${ICON(gpu ? 'gpu' : 'cpu')}</span><span><b>${esc(w.name)}</b><span>Computer ${w.id} · ${awaits(w) ? 'Waiting for approval' : w.shares === false ? 'Not shared' : w.trusted ? 'Trusted' : 'Volunteer'}</span>${limitsText(w.caps?.owner_limits) ? `<span class="lim lim-sm">${esc(limitsText(w.caps.owner_limits))}</span>` : ''}</span></div></td><td>${status(w.state === 'online' && w.busy ? 'busy' : w.state)}${w.state === 'low_memory' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Not sharing AI jobs</div>' : w.state === 'in_use' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Owner’s jobs only</div>' : ''}</td><td class="hide-sm">${hw(w)}</td><td class="hide-sm hide-md faint">${esc((w.caps?.job_types || []).join(', ') || '–')}</td><td class="r"><span class="rel"><span class="num">${rel}%</span><span class="bar"><span style="width:${rel}%"></span></span></span></td><td class="r hide-sm faint" style="white-space:nowrap">${ago(w.last_seen)}</td>${pullable.length ? `<td class="r">${canPull(w) ? `<button class="btn ghost sm" type="button" data-pull="${w.id}" title="Download a model to ${esc(w.name)}">${ICON('down')}<span class="hide-sm">Model</span></button>` : ''}</td>` : ''}</tr>`; }).join('') + '</tbody>'
-    : `<tbody><tr class="blank"><td><div class="empty">${MARK()}<h3>No computers yet</h3><p>Share a PC to start: it takes a join code and one command.</p><button class="btn primary" type="button" data-share-empty>${ICON('pc')}Share your PC</button></div></td></tr></tbody>`;
+    : `<tbody><tr class="blank"><td><div class="empty">${STONE('computers')}<h3>No computers yet</h3><p>Share a PC to start: it takes a join code and one command.</p><button class="btn primary" type="button" data-share-empty>${ICON('pc')}Share your PC</button></div></td></tr></tbody>`;
   $$('#worker-table [data-pull]').forEach(b => b.onclick = () => openPull(+b.dataset.pull));
   $('#worker-table [data-share-empty]')?.addEventListener('click', openShare);
   await renderJoinCodes();
@@ -2566,7 +2607,7 @@ async function renderFiles(first) {
 }
 function renderWorkspace(ws) {
   const box = $('#fs-detail');
-  if (!ws) { box.innerHTML = `<div class="empty">${MARK()}<h3>No workspace</h3><p>Create one to keep files.</p></div>`; return; }
+  if (!ws) { box.innerHTML = `<div class="empty">${STONE('files')}<h3>No workspace</h3><p>Create one to keep files.</p></div>`; return; }
   const ups = fsUploads.filter(u => u.ws === ws.id && u.state !== 'gone');
   const rows = fsFiles.map(f => `<tr>
       <td class="fs-name"><button type="button" class="fs-open" data-open="${f.id}" title="Preview ${esc(f.name)}">${ICON(FILE_ICON[f.kind] || 'file')}<span>${esc(f.name)}</span></button>${srcLabel(f.source) ? `<span class="fs-src">${esc(srcLabel(f.source))}</span>` : ''}</td>
@@ -2581,7 +2622,7 @@ function renderWorkspace(ws) {
     <div class="drop" id="fs-drop" tabindex="0" role="button" aria-label="Upload files: drop them here or press to choose">${ICON('upload')}<span><b>Drop files here</b> or <u>choose files</u></span><small>Up to ${fmtSize(ME?.storage?.max_file_bytes ?? 200 * 1048576)} each</small></div>
     ${ups.length ? `<ul class="fs-ups">${ups.map(u => `<li class="${u.state}"><span class="n">${esc(u.name)}</span><span class="faint num">${u.state === 'up' ? Math.round(u.pct) + '%' : u.state === 'done' ? 'Uploaded' : u.state === 'fail' ? '' : ''}</span>${u.state === 'up' ? `<button class="btn ghost sm" type="button" data-abort="${u.id}">Cancel</button>` : u.state === 'fail' ? `<span class="err">${esc(u.err)}</span>` : ''}<div class="track"><div class="fill" style="width:${u.state === 'done' ? 100 : u.pct}%"></div></div></li>`).join('')}</ul>` : ''}
     ${fsFiles.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th class="r">Size</th><th class="r hide-sm">Modified</th><th class="r"><span class="sr">Actions</span></th></tr></thead><tbody>${rows}</tbody></table></div>`
-      : `<p class="faint" style="padding:var(--s5);text-align:center;font-size:var(--t-sm)">No files yet. Upload a dataset, or save an agent's answer here.</p>`}`;
+      : `<div class="empty" style="padding-block:var(--s5)">${STONE('files')}<h3>No files yet</h3><p>Upload a dataset, or save an agent’s answer here.</p></div>`}`;
   const pick = () => $('#fs-input').click();
   box.querySelector('#fs-up').onclick = pick;
   const drop = box.querySelector('#fs-drop');
@@ -3187,7 +3228,7 @@ async function renderPlugins(first) {
         <span class="pl-desc">${esc(p.description || 'No description.')}</span>
         <span class="pl-meta"><span>by ${esc(p.owner || 'unknown')}</span><span>${esc(p.license)}</span><span>${plural(p.installs, 'install')}</span><span>${plural(p.runs, 'run')}</span>${p.forked_from ? `<span>forked from ${esc(p.forked_from)}</span>` : ''}</span>
       </button></li>`).join('')
-      : `<li><div class="empty">${MARK()}<h3>${pl.q ? 'Nothing found' : 'Nothing here yet'}</h3><p>${emptyMsg}</p>${pl.q ? '' : `<button class="btn primary" type="button" data-new-plugin>${ICON('plus')}New plugin</button>`}</div></li>`;
+      : `<li><div class="empty">${pl.q ? STONE('search') : MARK()}<h3>${pl.q ? 'Nothing found' : 'Nothing here yet'}</h3><p>${emptyMsg}</p>${pl.q ? '' : `<button class="btn primary" type="button" data-new-plugin>${ICON('plus')}New plugin</button>`}</div></li>`;
     $$('#pl-list [data-slug]').forEach(b => b.onclick = () => openPlugin(b.dataset.slug));
     $('#pl-list [data-new-plugin]')?.addEventListener('click', () => openEditor());
   }
