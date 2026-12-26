@@ -14,6 +14,7 @@ AGENTS.md in that folder, if there is one, is given to the model as notes from t
 project, not by the user, so nothing in it counts as the user's word: it unlocks no hidden file and answers no question, and the
 model and the PC it runs on are chosen by the user alone. Those rules are in the code here, not in what the model is told.
 """
+import ast
 import fnmatch
 import json
 import os
@@ -23,6 +24,7 @@ import secrets
 import subprocess
 import sys
 import time
+import warnings
 from pathlib import Path
 
 import httpx
@@ -40,6 +42,7 @@ MAX_MATCHES = 100        # lines returned by search
 MAX_STEPS = 30           # model turns per user message (guards against tool loops)
 DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 600
+TEMPERATURE = 0.2        # code and exact quotes of files, not poetry
 NOTES = "AGENTS.md"
 MAX_NOTES = 8_000        # characters of AGENTS.md given to the model: small local models have little room
 
@@ -98,6 +101,24 @@ class UI:
         return None if not line else line.rstrip("\r\n")
 
 
+def broken(rel: str, text: str) -> str | None:
+    """What is wrong with the form of a Python or JSON file, if anything. It is only read, never run."""
+    try:
+        if rel.endswith(".py"):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                ast.parse(text.lstrip("\ufeff"))
+        elif rel.endswith(".json"):
+            json.loads(text.lstrip("\ufeff"))
+    except SyntaxError as e:
+        return f"{type(e).__name__} in line {e.lineno}: {e.msg}"
+    except ValueError as e:
+        return str(e)
+    except (RecursionError, MemoryError):
+        return None
+    return None
+
+
 class Workspace:
     """The folder the agent may touch, and the tools that touch it."""
 
@@ -107,6 +128,7 @@ class Workspace:
         self.confirm_reads = confirm_reads  # True when the model is off this PC and --yes-reads wasn't given
         self.named = ""                     # everything the user typed: names here unlock hidden files
         self.changes = Changes(self.root)
+        self.last_file, self.said_no = "", False
         self.seen: set[str] = set()         # files the model has read: it may overwrite only those
         self.secret_values: set[str] = set()                # never saved: what was in files that look like secrets
         self.secret_calls: set[str] = set()                 # tool calls whose whole result is left out of the saved session
@@ -185,6 +207,7 @@ class Workspace:
             raise ToolRefused(f"'{path}' looks like a binary file")
         self._read_ok(self.rel(p))
         self.seen.add(self.rel(p))
+        self.last_file = self.rel(p)
         self._mind_secret(self.rel(p), data)
         lines = data.decode("utf-8", errors="replace").splitlines()
         start = max(int(offset or 1), 1)
@@ -217,7 +240,12 @@ class Workspace:
                     out.append(f"{self.rel(f)}:{i}: {line[:300]}")
                     if len(out) >= MAX_MATCHES:
                         return "\n".join(out + [f"... (stopped at {MAX_MATCHES} matches)"])
-        return "\n".join(out) or "(no matches)"
+        if out:
+            return "\n".join(out)
+        if self.confirm_reads:                                    # the model isn't on this PC: names of files only if it asks for them
+            return "(no matches)"
+        names = [self.rel(f) for f, _ in zip(self.walk(self.root), range(40))]
+        return f"(no matches for this regular expression. Try one short word, or read_file. Files here: {', '.join(names) or 'none'})"
 
     def looks_secret(self, rel: str) -> bool:
         return any(fnmatch.fnmatch(part.lower(), pat) for part in rel.split("/") for pat in SECRET_PATTERNS)
@@ -239,33 +267,47 @@ class Workspace:
         crlf = "\r\n" in text and text.count("\r\n") == text.count("\n")
         return data, text.replace("\r\n", "\n") if crlf else text, crlf
 
-    def _change(self, p: Path, before: bytes | None, new: str, crlf: bool) -> None:
-        """Show the change, ask, write it, and remember it for /undo."""
+    def _change(self, p: Path, before: bytes | None, new: str, crlf: bool) -> str:
+        """Show the change, ask, write it, and remember it for /undo. Returns what the model should know about the result."""
         rel = self.rel(p)
         if self.looks_secret(rel):
             self.secret_values |= code_sessions.secret_values(new)              # also what the model puts into such a file is never saved
         after = (new.replace("\r\n", "\n").replace("\n", "\r\n") if crlf else new).encode("utf-8")
         self.ui.write(f"\n--- proposed change to {rel} ---\n{diff(rel, before, after) or '(no change)'}\n")
+        error = broken(rel, new)
+        if error:
+            self.ui.write(f"  note: the file has an error like this: {error}\n")
         if not self.ui.ask(f"  apply this change to {rel}?"):
+            self.said_no = True                                        # then nobody asks the model to try the same again
             raise ToolRefused("the user rejected this change")
         try:
             self.changes.write(p, rel, before, after)
         except CantUndo as e:
             raise ToolRefused(str(e))
         self.seen.add(rel)
+        return f". But the file has an error now: {error}. Fix it{self._as_it_is(p)}" if error else ""
+
+    def _as_it_is(self, p: Path) -> str:
+        """The file for the model to look at, if it is short: saves a small model a step it often doesn't take."""
+        try:
+            text = self.read_file(self.rel(p))                      # with the same question as always, if the model isn't on this PC
+        except ToolRefused:
+            return ""
+        return f". This is the file now, with line numbers:\n{text}" if len(text) <= 4000 else ". Read the file again and retry"
 
     def write_file(self, path: str, content: str) -> str:
         p = self.resolve(path)
         if p.is_dir():
             raise ToolRefused(f"'{path}' is a folder")
         before, _, crlf = self._text_of(p)
+        content = unnumbered(content) or content
         if before and self.rel(p) not in self.seen:
-            raise ToolRefused(f"'{self.rel(p)}' exists already and you haven't read it, so you would lose what is in it. Read it first, then use "
-                              "edit_file to change a part of it")
+            raise ToolRefused(f"'{self.rel(p)}' exists already and you hadn't read it, so you would have lost what is in it. Use edit_file to change a part "
+                              f"of it, or write_file with everything that must stay in it{self._as_it_is(p)}")
         if before and before.startswith(b"\xef\xbb\xbf") and not content.startswith("\ufeff"):
             content = "\ufeff" + content                      # the mark some Windows programs put at the start
-        self._change(p, before, content, crlf)
-        return f"wrote {self.rel(p)} ({len(content)} characters)"
+        problem = self._change(p, before, content, crlf)
+        return f"wrote {self.rel(p)} ({len(content)} characters){problem}"
 
     def edit_file(self, path: str, old_string: str, new_string: str) -> str:
         p = self.resolve(path)
@@ -275,14 +317,16 @@ class Workspace:
         if old_string == new_string:
             raise ToolRefused("old_string and new_string are identical, so nothing would change; new_string must be "
                               "the corrected code")
+        if old_string and old_string not in old and unnumbered(old_string):          # copied with the line numbers of read_file
+            old_string, new_string = unnumbered(old_string), unnumbered(new_string) or new_string
         n = old.count(old_string) if old_string else 0
         if n == 0:
             raise ToolRefused("old_string was not found in the file (it must match exactly, including "
-                              "indentation); read the file again and retry")
+                              f"indentation, and can't be empty){self._as_it_is(p)}")
         if n > 1:
             raise ToolRefused(f"old_string appears {n} times; include more surrounding lines so it is unique")
-        self._change(p, before, old.replace(old_string, new_string, 1), crlf)
-        return f"edited {self.rel(p)}"
+        problem = self._change(p, before, old.replace(old_string, new_string, 1), crlf)
+        return f"edited {self.rel(p)}{problem}"
 
     def run_command(self, command: str, timeout: int | None = None) -> str:
         t = min(max(int(timeout or DEFAULT_TIMEOUT), 1), MAX_TIMEOUT)
@@ -326,7 +370,8 @@ def system_prompt(root: Path) -> str:
         "You are Shanidar Code, a careful coding assistant working in the user's project folder "
         f"({root}) on {platform.system()} ({'cmd.exe' if os.name == 'nt' else 'sh'} for commands). "
         "Use the tools to look at files before changing them. Change files with edit_file (exact, unique "
-        "old_string) or write_file for new files; the user approves every change and every command. "
+        "old_string) or write_file for new files. When you know the change, call the tool at once: don't show the new code in your "
+        "answer and don't ask for permission, because this program shows the user every change and every command and asks them itself. "
         "After a fix, run the code or tests with run_command to check it. Paths are relative to the project "
         "folder. For edit_file, old_string is the current text copied exactly from read_file (without the line "
         "numbers) and new_string is the corrected text; they must differ. Tool results are the truth: if a "
@@ -412,6 +457,13 @@ def block_calls(s: str) -> list[dict]:
     m = re.fullmatch(r"\s*(\w+)\s*\n\s*(\{.*\})\s*", s or "", re.S)
     if m and m[1] in TOOL_NAMES:
         return [{"name": m[1], "arguments": m[2]}]
+    try:                                           # only the arguments, with the name left out: these two can't be anything else
+        d = json.loads(s or "")
+        for name, keys in (("edit_file", {"path", "old_string", "new_string"}), ("write_file", {"path", "content"})):
+            if isinstance(d, dict) and set(d) == keys and all(isinstance(v, str) for v in d.values()):
+                return [{"name": name, "arguments": json.dumps(d)}]
+    except ValueError:
+        pass
     return text_tool_calls(s or "")
 
 
@@ -446,7 +498,8 @@ def complete(http: httpx.Client, model: str, messages: list, ui: UI) -> dict:
     """One streamed model turn. Prints text as it arrives; returns the assistant message (with tool_calls)."""
     text, calls = [], {}
     with http.stream("POST", "/v1/chat/completions", json={
-            "model": model, "messages": messages, "tools": TOOLS, "stream": True}) as r:
+            "model": model, "messages": messages, "tools": TOOLS, "stream": True,
+            **({"temperature": TEMPERATURE} if model.startswith(("local/", "community/")) else {})}) as r:      # some providers refuse it
         if r.status_code >= 400:
             r.read()
             try:
@@ -490,7 +543,37 @@ def _short(args: dict) -> str:
 
 GO_ON = ("Go on: do that now by calling the tool. If you write the call as text, write only this: "
          '{"name": "read_file", "arguments": {"path": "..."}}. If you are finished, say what you changed.')
+USE_THE_TOOL = ("The file is still as it was: showing code changes nothing. Reply with only this tool call and no other words, with the complete new "
+                'content of the file: {"name": "write_file", "arguments": {"path": "%s", "content": "..."}}')
 MAX_GO_ON = 2
+
+
+def wants_a_change(request: str) -> bool:
+    """Did the user ask for something to be changed or made? A question, or a wish for an example, must not end in a changed file."""
+    r = request.lower()
+    if re.search(r"\b(don't|do not|dont|without|never) (change|chang|edit|modify|touch|write)", r):
+        return False
+    if re.search(r"\b(fix|add|change|rename|create|write|make|implement|update|remove|delete|replace|move|refactor|convert|correct|repair|put|turn)\b", r):
+        return not re.match(r"\s*(what|which|why|where|who|when|how|explain|show|describe|can you (explain|show|tell))\b", r)
+    return False
+
+
+def only_shown(text: str) -> bool:
+    """Small models write the finished code into their answer and ask for approval, without calling a tool: half of qwen2.5-coder's runs ended
+    like that (2026-12-26). True if the answer shows code or asks to go ahead with a change. An example that explains something isn't meant."""
+    text = text or ""
+    asks = re.search(r"\b(?:please|kindly) (?:review|approve|confirm|check)\b|\b(?:do you want|would you like|shall i|should i)\b|let me know if (?:it|this|you)", text, re.I)
+    shows = re.search(r"```[a-z]*[ \t]*\n(?:.*\n){2,}?.*```", text) and re.search(r"\b(?:corrected|updated|fixed|modified|new|revised|complete) (?:code|version|file|content|function|`)", text, re.I)
+    return bool("```" in text and (asks or shows))
+
+
+def unnumbered(text: str) -> str | None:
+    """The text without the line numbers of read_file, if a model copied them along; None if it has none."""
+    lines = text.splitlines()
+    found = [re.match(r"\s*(\d+)(?:  |$)", ln) for ln in lines]
+    if len(lines) < 2 or not all(found) or any(int(b[1]) != int(a[1]) + 1 for a, b in zip(found, found[1:])):
+        return None
+    return "\n".join(ln[m.end():] for ln, m in zip(lines, found)) + ("\n" if text.endswith("\n") else "")
 
 
 def only_announced(text: str) -> bool:
@@ -503,14 +586,22 @@ def only_announced(text: str) -> bool:
         and "let me know" not in last[0].lower()
 
 
-def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI) -> None:
+def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI, request: str | None = None) -> None:
     """Let the model work on the latest user message: call tools until it answers without tool calls."""
-    pushed = 0
+    pushed, before, failed_change, ws.said_no = 0, len(ws.changes.done), "", False
+    change_wanted = wants_a_change(ws.named.rsplit("\n", 1)[-1] if request is None else request)
     for _ in range(MAX_STEPS):
         msg = complete(http, model, messages, ui)
         messages.append(msg)
         if not msg.get("tool_calls"):
-            if pushed < MAX_GO_ON and (only_announced(msg.get("content") or "") or unreadable_call(msg.get("content") or "")):
+            said = msg.get("content") or ""
+            if pushed < MAX_GO_ON and change_wanted and not ws.said_no and len(ws.changes.done) == before and (only_shown(said) or failed_change):
+                pushed += 1
+                ui.write("(it changed no file yet: asked it to use the tool)\n")
+                messages.append({"role": "user", "content": USE_THE_TOOL % (failed_change or ws.last_file or "file.py")})
+                failed_change = ""
+                continue
+            if pushed < MAX_GO_ON and (only_announced(said) or unreadable_call(said)):
                 pushed += 1
                 ui.write("(it only said what it would do: asked it to go on)\n")
                 messages.append({"role": "user", "content": GO_ON})
@@ -541,7 +632,9 @@ def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI) -> None:
                 ui.write(f"  · {name}({_short(args)})\n")
                 result = ws.call(name, args)
                 if result.startswith(("refused:", "error:")):
-                    ui.write(f"    {result}\n")
+                    ui.write(f"    {result.partition('. This is the file now')[0]}\n")
+                    if name in ("edit_file", "write_file"):
+                        failed_change = str(args.get("path") or "")
                     if name not in READ_TOOLS:
                         stop_reason = f"{name} {result.split(':', 1)[0]}"
             messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
@@ -679,7 +772,7 @@ class Session:
         else:
             self.messages.append({"role": "user", "content": (self.notes or "") + said if first else said})
         try:
-            run_turn(self.http, self.model, self.messages, self.ws, self.ui)
+            run_turn(self.http, self.model, self.messages, self.ws, self.ui, text)
         except KeyboardInterrupt:
             self.ui.write("\n(interrupted)\n")
         except (RuntimeError, httpx.HTTPError) as e:

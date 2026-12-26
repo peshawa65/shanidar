@@ -5,6 +5,7 @@ ctx.upload_checkpoint(bytes), ctx.download_checkpoint() -> bytes | None, ctx.wor
 """
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -72,14 +73,45 @@ class JobError(Exception):
     """The job itself can't succeed anywhere (e.g. the model doesn't support tools): don't retry it."""
 
 
+# In Ollama's template for qwen2.5 and others, an earlier step of the model that has text AND a tool call shows only the text
+_HIDES_CALLS = re.compile(r"\{\{-?\s*if \.Content\s*-?\}\}.{0,60}?\{\{-?\s*else if \.ToolCalls", re.S)
+_hides: dict[str, bool] = {}
+
+
+def hides_calls(model: str) -> bool:
+    """Does this model's template leave out tool calls that come with text? The model then sees itself say "now I'll change the file" and
+    nothing after it, and learns to stop there (found 2026-12-26: half of qwen2.5-coder's coding sessions ended like that)."""
+    if model not in _hides:
+        try:
+            r = httpx.post(f"{OLLAMA_URL}/api/show", json={"model": model}, timeout=5)
+            _hides[model] = bool(_HIDES_CALLS.search(r.json().get("template") or ""))
+        except Exception:
+            return False                                   # asked again next time
+    return _hides[model]
+
+
+def calls_as_text(messages: list[dict]) -> list[dict]:
+    """The same history with such calls written out in the text, the way these models write them."""
+    out = []
+    for m in messages:
+        if m.get("role") == "assistant" and m.get("content") and m.get("tool_calls"):
+            calls = "\n".join(json.dumps({"name": c["function"]["name"], "arguments": c["function"]["arguments"]}, ensure_ascii=False) for c in m["tool_calls"])
+            m = {**{k: v for k, v in m.items() if k != "tool_calls"}, "content": f"{m['content'].rstrip()}\n<tool_call>\n{calls}\n</tool_call>"}
+        out.append(m)
+    return out
+
+
 def run_chat_ollama(spec: dict, ctx) -> dict:
     """Streams tokens from Ollama and forwards them to the coordinator in small batches (~150 ms).
     With `tools`, the model may answer with tool calls instead of (or as well as) text."""
     ctx.log(f"ollama chat model={spec['model']}" + (f" tools={len(spec['tools'])}" if spec.get("tools") else ""))
     text, pending, last_flush, final, tool_calls = [], [], time.monotonic(), {}, []
+    messages = spec["messages"]
+    if any(m.get("tool_calls") and m.get("content") for m in messages) and hides_calls(spec["model"]):
+        messages = calls_as_text(messages)
     with httpx.stream(
         "POST", f"{OLLAMA_URL}/api/chat",
-        json={"model": spec["model"], "messages": spec["messages"], "stream": True, "keep_alive": KEEP_ALIVE,
+        json={"model": spec["model"], "messages": messages, "stream": True, "keep_alive": KEEP_ALIVE,
               "options": chat_options(spec),
               **({"tools": spec["tools"]} if spec.get("tools") else {}),
               **({"think": spec["think"]} if isinstance(spec.get("think"), bool) else {})},

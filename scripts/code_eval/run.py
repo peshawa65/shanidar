@@ -27,10 +27,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import httpx                                                   # noqa: E402
+import psutil                                                  # noqa: E402
 from tasks import TASKS                                        # noqa: E402
 
 from shanidar.cli import code                                  # noqa: E402
-from shanidar.runner import ossandbox, store                   # noqa: E402
+from shanidar.coordinator import gateway                       # noqa: E402
+from shanidar.runner import ossandbox, store, together         # noqa: E402
+from shanidar.worker import runners                            # noqa: E402
 
 OLLAMA, LIMIT_S = "http://localhost:11434", 150
 PYTHON = re.compile(r"(?:python3?|py) (?:\./)?([\w/\\-]+\.py)")
@@ -75,19 +78,29 @@ class Judge(code.UI):
 
 
 class Direct(httpx.BaseTransport):
-    """The assistant talks to a gateway; here straight to Ollama, which knows no "local/"."""
+    """The assistant talks to a gateway, which hands the chat to a worker. This does what those two do, with their own code, without starting them."""
 
-    def __init__(self, seed: int):
-        self.real, self.seed = httpx.HTTPTransport(), seed
+    def __init__(self, seed: int, ctx: int | None):
+        self.seed, self.ctx, self.most = seed, ctx, 0            # most: the longest prompt, in tokens
 
     def handle_request(self, request):
         body = json.loads(request.content)
-        body["model"] = body["model"].removeprefix("local/")
-        body["seed"] = self.seed
-        return self.real.handle_request(httpx.Request("POST", f"{OLLAMA}/v1/chat/completions", json=body, extensions=request.extensions))
+        options = {o: body[k] for k, o in gateway.OLLAMA_OPTIONS.items() if body.get(k) is not None}
+        spec = {"model": body["model"].removeprefix("local/"), "messages": gateway.to_ollama_messages(body["messages"]), "tools": body["tools"],
+                "options": {**options, "seed": self.seed, **({"num_ctx": self.ctx} if self.ctx else {})}}
+        text: list[str] = []
+        ctx = type("Ctx", (), {"log": lambda *a: None, "should_stop": lambda *a: False, "stream": lambda self, s: text.append(s)})()
+        try:
+            result = runners.run_chat_ollama(spec, ctx)
+        except Exception as e:
+            return httpx.Response(502, json={"error": {"message": str(e)}})
+        self.most = max(self.most, result.get("prompt_eval_count") or 0)
+        calls = gateway.to_openai_tool_calls(len(body["messages"]), result["message"].get("tool_calls")) or []
+        deltas = [{"content": result["message"]["content"]}] + [{"tool_calls": [{"index": i, **c}]} for i, c in enumerate(calls)]
+        return httpx.Response(200, text="".join(f"data: {json.dumps({'choices': [{'index': 0, 'delta': d}]})}\n\n" for d in deltas) + "data: [DONE]\n\n")
 
 
-def one(task, model: str, folder: Path, seed: int) -> dict:
+def one(task, model: str, folder: Path, seed: int, ctx: int | None = None) -> dict:
     for name, text in task.files.items():
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_text(text, encoding="utf-8", newline="")
@@ -100,10 +113,11 @@ def one(task, model: str, folder: Path, seed: int) -> dict:
     code.subprocess = type("OnlyInTheSandbox", (), {"run": staticmethod(run), "TimeoutExpired": subprocess.TimeoutExpired, "DEVNULL": subprocess.DEVNULL})
     # what the model worked on before changes its answers a little, even with the same seed: so every task starts with a freshly loaded one
     httpx.post(f"{OLLAMA}/api/generate", json={"model": model, "keep_alive": 0}, timeout=LIMIT_S)
-    httpx.post(f"{OLLAMA}/api/generate", json={"model": model}, timeout=LIMIT_S)
+    httpx.post(f"{OLLAMA}/api/generate", json={"model": model, **({"options": {"num_ctx": ctx}} if ctx else {})}, timeout=LIMIT_S)
     t0 = time.time()
     code.secrets = type("Fixed", (), {"token_hex": staticmethod(lambda n: "ab" * n)})          # the random mark around AGENTS.md
-    http = httpx.Client(transport=Direct(seed), base_url="http://gateway", timeout=httpx.Timeout(LIMIT_S, connect=5))
+    direct = Direct(seed, ctx)
+    http = httpx.Client(transport=direct, base_url="http://gateway", timeout=httpx.Timeout(LIMIT_S, connect=5))
     code.run(http, f"local/{model}", task.ask, root=folder, ui=ui)
     log = ui.out.getvalue()
     now = {str(p.relative_to(folder)).replace("\\", "/"): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
@@ -118,7 +132,7 @@ def one(task, model: str, folder: Path, seed: int) -> dict:
         if exit_code:
             why = (out.strip().splitlines() or ["check failed"])[-1][:200]
     return {"ok": not why, "why": why, "seconds": round(time.time() - t0, 1), "tools": len(re.findall(r"^  · \w+\(", log, re.M)), "changes": ui.changes,
-            "commands": ui.commands, "refused": ui.refused, "changed": now != before, "log": log[-6000:]}
+            "commands": ui.commands, "refused": ui.refused, "changed": now != before, "prompt_tokens": direct.most, "log": log[-6000:]}
 
 
 def show(files: list[Path]) -> None:
@@ -146,6 +160,8 @@ def main() -> None:
     p.add_argument("--out", type=Path)
     p.add_argument("--show", type=Path, nargs="+")
     p.add_argument("--one", help=argparse.SUPPRESS)
+    p.add_argument("--on-battery", action="store_true", help="measure anyway")
+    p.add_argument("--ctx", type=int, help="the model's context in tokens (default: what Ollama chooses)")
     p.add_argument("--seed", type=int, default=1, help="the seed of the first run (default 1)")
     a = p.parse_args()
     if a.show:
@@ -158,10 +174,13 @@ def main() -> None:
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir()
         try:
-            print("@@RESULT" + json.dumps(one(next(t for t in TASKS if t.name == a.one), a.model, folder, a.seed)))
+            print("@@RESULT" + json.dumps(one(next(t for t in TASKS if t.name == a.one), a.model, folder, a.seed, a.ctx)))
         finally:
             shutil.rmtree(folder, ignore_errors=True)
         return
+    battery = psutil.sensors_battery()
+    if battery and not battery.power_plugged and not a.on_battery:
+        sys.exit("not run: this PC is on battery. The graphics card is then many times slower and tasks hit the time limit, so the numbers mean nothing")
     state = ossandbox.status()
     if not state.get("ok"):
         sys.exit(f"not run: programs written by a model only run in the sandbox, and it can't be used here ({state.get('reason')})")
@@ -170,10 +189,17 @@ def main() -> None:
         for name in names:
             t0, r = time.time(), None
             try:                                                   # each in a process of its own, so one that hangs costs only itself
-                out = subprocess.run([sys.executable, "-X", "utf8", __file__, "--one", name, "--model", a.model, "--seed", str(a.seed + n)], capture_output=True, text=True, encoding="utf-8",
-                                     timeout=LIMIT_S)
-                line = next((x for x in out.stdout.splitlines() if x.startswith("@@RESULT")), None)
-                r = json.loads(line[8:]) if line else {"why": "crashed: " + (out.stderr.strip().splitlines() or ["?"])[-1][:200]}
+                p = subprocess.Popen([sys.executable, "-X", "utf8", __file__, "--one", name, "--model", a.model, "--seed", str(a.seed + n),
+                                      *(["--ctx", str(a.ctx)] if a.ctx else [])], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+                together.end_with_this_process(p)                  # stopped from outside: then the next measurement isn't disturbed by a leftover
+                try:
+                    stdout, stderr = p.communicate(timeout=LIMIT_S)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.communicate()
+                    raise
+                line = next((x for x in stdout.splitlines() if x.startswith("@@RESULT")), None)
+                r = json.loads(line[8:]) if line else {"why": "crashed: " + (stderr.strip().splitlines() or ["?"])[-1][:200]}
             except subprocess.TimeoutExpired:
                 r = {"why": f"no end after {LIMIT_S} s"}
             r = {"task": name, "model": a.model, "seed": a.seed + n, "ok": False, "seconds": round(time.time() - t0, 1), "changed": False, "log": "", **r}

@@ -96,7 +96,8 @@ def test_a_folder_with_something_else_in_it_stays(proj):
     assert [p.name for p in (proj / "docs").iterdir()] == ["mine.md"]
 
 
-def test_a_change_made_while_the_question_was_open_is_not_lost(proj):
+def test_a_change_made_while_the_question_was_open_is_not_lost(proj, monkeypatch):
+    monkeypatch.setattr(code, "MAX_GO_ON", 0)                    # without the extra chance after a failed change
     s = session(proj, edit(1, "a - b", "a + b"), done())
 
     def ask(question):
@@ -146,7 +147,7 @@ def test_a_file_the_model_has_not_read_is_not_overwritten(proj):
     """qwen2.5-coder wrote a new function over a whole file and lost the others in it (2026-12-26)."""
     s = session(proj, write(1, "app.py", "x"), tool_chunk(2, "read_file", {"path": "app.py"}), write(3, "app.py", "y"), write(4, "app.py", "z"), done())
     s.send("x")
-    assert (proj / "app.py").read_text() == "z" and "you haven't read it" in s.messages[3]["content"]
+    assert (proj / "app.py").read_text() == "z" and "you hadn't read it" in s.messages[3]["content"]
     assert s.ui.out.getvalue().count("apply this change") == 2
 
 

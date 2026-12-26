@@ -224,8 +224,9 @@ def test_tool_call_written_as_json_text_is_accepted():
     assert code.text_tool_calls('{"name": "read_file", "arguments": {}} and then') == []
 
 
-def test_batch_mixing_reads_and_changes_runs_only_the_reads(proj):
+def test_batch_mixing_reads_and_changes_runs_only_the_reads(proj, monkeypatch):
     """read + edit + run in one step: the model hasn't seen the file yet, so only the read runs."""
+    monkeypatch.setattr(code, "MAX_GO_ON", 0)                    # without the extra chance after a failed change
     batch = {"choices": [{"index": 0, "delta": {"tool_calls": [
         {"index": i, "id": f"c{i}", "type": "function", "function": {"name": n, "arguments": json.dumps(a)}}
         for i, (n, a) in enumerate([("read_file", {"path": "app.py"}),
@@ -378,7 +379,8 @@ def test_every_tool_call_in_a_longer_reply_counts():
         assert code.split_text_tool_calls(no_call) == (no_call, [])
 
 
-def test_a_failed_edit_in_such_a_reply_stops_the_run_after_it(proj):
+def test_a_failed_edit_in_such_a_reply_stops_the_run_after_it(proj, monkeypatch):
+    monkeypatch.setattr(code, "MAX_GO_ON", 0)                    # without the extra chance after a failed change
     reply = ('```json\n{"name": "edit_file", "arguments": {"path": "app.py", "old_string": "not there", "new_string": "x"}}\n```\nand\n'
              '```json\n{"name": "run_command", "arguments": {"command": "echo ran"}}\n```')
     sent, u = [], ui("y\ny\n")
@@ -427,3 +429,107 @@ def test_a_call_we_cannot_read_is_asked_for_again():
     assert code.unreadable_call('I will edit it.\n```python\nedit_file("a.py", "x", "y")\n```\nPlease review.')
     assert not code.unreadable_call("```python\nprint(1)\n```") and not code.unreadable_call("I used edit_file for that.")
     assert code.only_announced("The bug is clear.\n\nI'll edit the file accordingly.\n\nPlease review the changes.")
+
+
+@pytest.mark.parametrize("text,shown", [
+    ("Here is the corrected code:\n\n```python\ndef f():\n    return 1\n```\n\nPlease approve the changes.", True),
+    ("```python\ndef total_with_tax(p, t):\n```\nDo you want to proceed with this change?", True),
+    ("Here's the updated `a.py`:\n```python\nx = 1\ny = 2\n```", True),
+    ("A list comprehension looks like this:\n```python\nsquares = [\n  x * x for x in y\n]\n```\nIt builds a list.", False),
+    ("load is in store/disk.py and RETRIES is 7.", False), ("I fixed it. Please check the output.", False), ("", False)])
+def test_only_shown(text, shown):
+    assert code.only_shown(text) is shown
+
+
+def test_code_that_was_only_shown_goes_through_the_tool_and_the_question(proj):
+    shown = done("Here is the corrected code:\n```python\ndef add(a, b):\n    return a + b\n```\nPlease approve the changes.")
+    sent, u = [], ui("n\n")
+    s = code.Session(scripted([tool_chunk(1, "read_file", {"path": "app.py"}), shown,
+                               tool_chunk(2, "edit_file", {"path": "app.py", "old_string": "a - b", "new_string": "a + b"}), done("You said no.")], sent), "local/x", proj, u)
+    before = (proj / "app.py").read_text()
+    s.send("fix add")
+    assert sent[2]["messages"][-1] == {"role": "user", "content": code.USE_THE_TOOL % "app.py"} and "asked it to use the tool" in u.out.getvalue()
+    assert "apply this change to app.py? [y/N]" in u.out.getvalue() and (proj / "app.py").read_text() == before          # it changes nothing by itself
+    sent.clear()
+    s = code.Session(scripted([tool_chunk(1, "edit_file", {"path": "app.py", "old_string": "a - b", "new_string": "a + b"}), shown], sent), "local/x", proj, ui("y\n"))
+    s.send("fix add")
+    assert len(sent) == 2                                                          # a file was changed: showing it afterwards is fine
+
+
+def test_line_numbers_copied_from_read_file(proj):
+    assert code.unnumbered("    1  a\n    2    b\n    3\n") == "a\n  b\n\n" and code.unnumbered("1  a\n3  b") is None
+    assert code.unnumbered("1  a") is None and code.unnumbered("x = 1\ny = 2") is None
+    ws = code.Workspace(proj, ui("y\ny\n"))
+    ws.call("read_file", {"path": "app.py"})
+    assert ws.call("edit_file", {"path": "app.py", "old_string": "    1  def add(a, b):\n    2      return a - b", "new_string": "    1  def add(a, b):\n    2      return a + b"}) == "edited app.py"
+    assert (proj / "app.py").read_text().startswith("def add(a, b):\n    return a + b\n")
+    ws.call("write_file", {"path": "new.py", "content": "1  x = 1\n2  y = 2\n"})
+    assert (proj / "new.py").read_text() == "x = 1\ny = 2\n"
+
+
+def test_a_failed_change_shows_the_model_the_file(proj):
+    ws = code.Workspace(proj, ui("y\n"))
+    r = ws.call("write_file", {"path": "app.py", "content": "x"})
+    assert r.startswith("refused:") and "return a - b" in r and ws.call("write_file", {"path": "app.py", "content": "x"}).startswith("wrote")
+    r = ws.call("edit_file", {"path": "src/util.py", "old_string": "nope", "new_string": "x"})
+    assert "was not found" in r and "X = 1" in r
+    far = code.Workspace(proj, ui("n\n"), confirm_reads=True)                      # not on this PC: the same question first
+    r = far.call("edit_file", {"path": "app.py", "old_string": "nope", "new_string": "y"})
+    assert "return a" not in r and "send app.py to the model" in far.ui.out.getvalue()
+
+
+@pytest.mark.parametrize("request_,change", [
+    ("Fix the mean in stats.py", True), ("The last page is missing. Add it.", True), ("Rename calc to total", True), ("please make it faster", True),
+    ("Which file contains load? Don't change anything.", False), ("How would I add an option here?", False), ("Show me how to write a loop", False),
+    ("What does app.py do?", False), ("Explain the fix you made", False), ("add a test but do not change app.py", False)])
+def test_wants_a_change(request_, change):
+    assert code.wants_a_change(request_) is change
+
+
+def test_a_question_never_turns_into_a_change(proj):
+    shown = done("Like this:\n```python\ndef add(a, b):\n    return a + b\n```\nWould you like me to do it?")
+    sent = []
+    code.Session(scripted([shown], sent), "local/x", proj, ui()).send("How would I fix add?")
+    assert len(sent) == 1
+
+
+def test_a_no_from_the_user_is_the_end_of_it(proj):
+    sent, u = [], ui("n\n")
+    s = code.Session(scripted([tool_chunk(1, "edit_file", {"path": "app.py", "old_string": "a - b", "new_string": "a + b"}),
+                               done("Here is the updated code:\n```python\nx = 1\ny = 2\n```\nPlease approve.")], sent), "local/x", proj, u)
+    s.send("fix add")
+    assert len(sent) == 2 and "asked it to use the tool" not in u.out.getvalue()
+
+
+def test_after_a_failed_change_it_is_asked_once_more(proj):
+    bad = tool_chunk(1, "edit_file", {"path": "app.py", "old_string": "nope", "new_string": "x"})
+    sent = []
+    s = code.Session(scripted([bad, done("Please read the file first."), tool_chunk(2, "edit_file", {"path": "app.py", "old_string": "a - b", "new_string": "a + b"}), done("Fixed.")], sent),
+                     "local/x", proj, ui("y\n"))
+    s.send("fix add")
+    assert '"path": "app.py"' in sent[2]["messages"][-1]["content"] and "a + b" in (proj / "app.py").read_text()
+
+
+def test_a_call_without_the_tools_name():
+    args = {"path": "shop.py", "old_string": "calc", "new_string": "total"}
+    text = "Let me edit it.\n\n**edit_file:**\n```json\n" + json.dumps(args) + "\n```\nPlease confirm."
+    [c] = code.split_text_tool_calls(text)[1]
+    assert c["name"] == "edit_file" and json.loads(c["arguments"]) == args
+    for other in ({"path": "a"}, {"path": "a", "content": "x", "mode": "w"}, {"path": "a", "content": 5}, {"command": "rm x"}, ["path", "content"]):
+        assert code.block_calls(json.dumps(other)) == []                            # a command is never guessed
+
+
+def test_a_change_that_breaks_the_file_is_said(proj):
+    """Small models often replace the line above a block and leave the rest hanging."""
+    u = ui("y\ny\ny\n")
+    ws = code.Workspace(proj, u)
+    r = ws.call("edit_file", {"path": "app.py", "old_string": "def add(a, b):\n", "new_string": "def add(a, b):\nif a:\n"})
+    assert "But the file has an error now: IndentationError in line 2" in r and "if a:" in r and "note: the file has an error" in u.out.getvalue()
+    assert ws.call("write_file", {"path": "ok.py", "content": "x = '\\d'\n"}) == "wrote ok.py (9 characters)"
+    assert "error now" in ws.call("write_file", {"path": "c.json", "content": "{'a': 1}"}) and code.broken("notes.txt", "def (") is None
+
+
+def test_no_match_says_what_is_there(proj):
+    r = code.Workspace(proj, ui()).call("search", {"pattern": "the mean is wrong"})
+    assert "no matches" in r and "app.py" in r and "src/util.py" in r and ".env" not in r
+    assert code.Workspace(proj, ui("y\n"), confirm_reads=True).call("search", {"pattern": "zzz"}) == "(no matches)"

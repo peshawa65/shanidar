@@ -117,6 +117,12 @@ Small models make predictable mistakes; the CLI guards against them:
 - **Tool calls written as text.** Some models (qwen2.5-coder in Ollama) write the call as JSON in the reply
   instead of a real tool call. A reply that is, or ends with, JSON naming one of the six tools is treated
   as that call, and so is every such ``` block in a longer reply, in order. They still go through the same approvals.
+- **Showing instead of changing.** Models often write the finished code into their answer and ask you to approve it, without calling a
+  tool. If no file was changed, the assistant is asked to use the tool; you then see the diff and are asked as always.
+- **A change that doesn't fit.** If the text to replace isn't in the file, the model gets the file as it is now, to try again. Line numbers it
+  copied along are removed.
+- **A broken file is noticed.** After a change to a Python or JSON file, its form is checked (it isn't run). You and the model are told if there is
+  a syntax error.
 - **Saying instead of doing.** If a reply ends with "I'll fix this by …" and no tool call, the assistant is asked to go on, at most
   twice per message of yours. You see a line when that happens.
 
@@ -144,6 +150,18 @@ the CLI is the same either way.
 
 `scripts/code_eval` has ten small tasks, each with a check that decides right or wrong. `run.py` lets the assistant solve them with a model on
 your PC, several times, in throwaway folders. Programs run only inside Shanidar's own sandbox, because a model wrote them.
+
+`qwen2.5-coder:7b` on one laptop (RTX 3070, 8 GB), three runs of each task, same random seeds, 26 December 2026:
+
+| | right | no file changed at all |
+| --- | --- | --- |
+| before | 3 of 30 | 13 |
+| now | **10 of 30** | 6 |
+
+A bigger context (8,192 instead of 4,096 tokens) made no difference: these tasks are small, and the longest prompt had 2,453 tokens. So a
+7B model still gets most of these small tasks wrong. Check what it does, and use a bigger model for anything that matters.
+
+We improved the assistant while looking at these same ten tasks, so it may do worse on others. New tasks that it hasn't been tuned on are still missing.
 
 ## Where the ideas come from
 
