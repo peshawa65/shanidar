@@ -16,7 +16,7 @@ import httpx
 
 from shanidar.coordinator import (agents, auth, files, gateway, groups, jobs, leases, ledger, plugins, providers,
                                   history, knowledge, onboarding, pilot, pulls)
-from shanidar.coordinator import access, contexts, scheduler
+from shanidar.coordinator import access, contexts, scheduler, training
 from shanidar.coordinator.db import Database, log_event, now, row, tx
 from shanidar.coordinator.storage import Storage
 
@@ -120,6 +120,7 @@ def create_app(data_dir: Path | None = None, sweep: bool = True) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.db = Database(data_dir / "shanidar.db")
+        training.init(app.state.db.conn)
         app.state.storage = Storage(data_dir)
         app.state.streams = {}  # job_id -> {"attempt", "text"}: live partial output, memory only
         app.state.progress = {}  # job_id -> {"status", "completed", "total", "at"}: e.g. model download progress
@@ -148,6 +149,7 @@ def create_app(data_dir: Path | None = None, sweep: bool = True) -> FastAPI:
     knowledge.register(app)   # /knowledge: answers from your own documents, with citations
     agents.register(app)  # autonomous agents; resumes running agents after a restart
     files.register(app)   # workspaces and files on trusted storage
+    training.register(app)  # sharing chats for training: the notice, the marks, taking back (nothing is exported)
     return app
 
 
@@ -165,6 +167,7 @@ def _sweeper(db: Database, storage: Storage, stop: threading.Event) -> None:
     while not stop.is_set():
         try:
             agents.clear_jobs(db.conn, storage)      # of deleted agent runs, once they have ended
+            training.clear_deleted(db.conn, storage)  # the same for deleted chats
             requeued = leases.expire(db.conn, now())
             if requeued:
                 print(f"[sweeper] lease expired -> requeued/failed jobs {requeued}")

@@ -63,6 +63,7 @@ def test_this_pc_from_start_to_finish(tmp_path):
         page = get(r["url"])
         assert "connect-src 'self'" in page.headers["Content-Security-Policy"]
         assert json.load(get(r["url"] + "/me", r["key"]))["is_admin"]
+        assert json.load(get(r["url"] + "/training", r["key"])) == {"enabled": False}      # no notice about sharing chats here
         with pytest.raises(urllib.error.HTTPError):                          # other people on this PC can't make accounts
             urllib.request.urlopen(urllib.request.Request(
                 r["url"] + "/auth/signup", json.dumps({"name": "someone", "password": "long-enough"}).encode(),

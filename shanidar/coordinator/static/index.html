@@ -218,6 +218,27 @@ details.adv .dlg-sub { display: grid; grid-template-columns: repeat(2, minmax(0,
 .send { width: 34px; height: 34px; border-radius: 50%; border: 0; background: var(--btn); color: var(--btn-fg); display: grid; place-items: center; flex: none; transition: background .15s, opacity .15s; }
 .send:hover { background: var(--btn-hover); }
 .send.idle { opacity: .35; }
+.tr-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px var(--s4); margin-top: var(--s2); font-size: var(--t-xs); color: var(--muted); }
+.tr-line .linkish { font-weight: 500; min-height: 26px; }
+.tr-sw { display: inline-flex; align-items: center; gap: var(--s2); border: 0; background: none; padding: 3px 0; min-height: 26px; color: var(--fg); font: inherit; font-weight: 500; cursor: pointer; border-radius: var(--r-sm); }
+.tr-sw .track { flex: none; width: 32px; height: 18px; border-radius: 9px; background: var(--off-bg); border: 1px solid var(--muted); position: relative; }
+.tr-sw .track::after { content: ""; position: absolute; top: 2px; inset-inline-start: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--muted); }
+.tr-sw[aria-checked="true"] .track { background: var(--btn); border-color: var(--btn); }
+.tr-sw[aria-checked="true"] .track::after { background: var(--btn-fg); inset-inline-start: 16px; }
+.tr-sw:disabled { opacity: .6; cursor: default; }
+.tr-ask { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s4); margin-top: var(--s2); padding: var(--s3) var(--s4); border: 1px solid var(--line-2); border-radius: var(--r); background: var(--panel); font-size: var(--t-sm); }
+.tr-two { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); }
+.tr-notice { margin-block: auto; border: 1px solid var(--line-2); border-radius: 14px; background: var(--panel); padding: var(--s5) var(--s5) var(--s3); display: grid; gap: var(--s3); font-size: var(--t-sm); }
+.tr-notice h2 { font-size: 20px; outline-offset: 4px; }
+.tr-notice .lead { font-size: 15px; }
+.tr-notice ul { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--s2); color: var(--fg-2); }
+.tr-notice li b { color: var(--fg); }
+.tr-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s3) var(--s4); padding-block: var(--s3); border-top: 1px solid var(--line); position: sticky; bottom: 0; background: var(--panel); }   /* the switch is always in view, also on a phone */
+.tr-notice .tr-sw { font-size: 15px; min-height: 36px; text-align: start; }
+@media (max-width: 480px) { .tr-notice { padding: var(--s4) var(--s4) var(--s2); } .tr-foot { gap: var(--s2); } .tr-foot .btn { width: 100%; } .tr-two { width: 100%; } }
+#tr-list-rows .us-row { padding-inline: var(--s5); }
+#tr-list-rows b { display: block; }
+#tr-dialog .dlg-head { padding-bottom: var(--s4); }
 .chat-note { text-align: center; font-size: var(--t-xs); color: var(--faint); margin-top: var(--s2); }
 
 /* ===== labs ===== */
@@ -795,7 +816,7 @@ td.what { min-width: 10rem; }
     </header>
 
     <section class="view" id="view-chat" aria-label="Chat">
-      <div class="chat-col chat-top"><button class="btn ghost sm" type="button" id="newchat" hidden><svg class="ico" aria-hidden="true"><use href="#i-new"/></svg>New chat</button></div>
+      <div class="chat-col chat-top"><button class="btn ghost sm" type="button" id="delchat" hidden><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg>Delete this chat</button><button class="btn ghost sm" type="button" id="newchat" hidden><svg class="ico" aria-hidden="true"><use href="#i-new"/></svg>New chat</button></div>
       <div class="log" id="log"><div class="chat-col log-inner" id="log-inner" aria-live="polite"></div></div>
       <div class="chat-col">
         <div class="composer">
@@ -805,6 +826,13 @@ td.what { min-width: 10rem; }
             <div class="model-pick"><label for="model" class="hide-sm">Model</label><select id="model"></select></div>
             <button class="send idle" type="button" id="send" aria-label="Send" title="Send (Enter)"><svg class="ico" aria-hidden="true"><use href="#i-up"/></svg></button>
           </div>
+        </div>
+        <div class="tr-ask" id="tr-ask" role="group" aria-labelledby="tr-ask-t" hidden><span id="tr-ask-t" role="status"></span><span class="tr-two"><button class="btn sm" type="button" id="tr-keep">Keep them shared</button><button class="btn sm" type="button" id="tr-back">Take them back</button></span></div>
+        <div class="tr-line" id="tr-line" hidden>
+          <button class="tr-sw" type="button" role="switch" id="tr-switch" aria-checked="false" aria-label="Sharing for training"><span class="track" aria-hidden="true"></span><span>Sharing for training: <b id="tr-word">off</b></span></button>
+          <span id="tr-now" role="status"></span>
+          <button class="linkish" type="button" id="tr-one" hidden></button>
+          <button class="linkish" type="button" id="tr-list" hidden>Your shared chats</button>
         </div>
         <p class="chat-note">Answers can be wrong. Community models run on members' computers, so don't share private information with them.</p>
       </div>
@@ -933,6 +961,11 @@ td.what { min-width: 10rem; }
         <div class="us-find" id="us-find" hidden><input id="us-q" type="search" placeholder="Find an account" aria-label="Find an account" autocomplete="off"></div>
         <div id="us-list"></div>
       </div>
+      <div class="panel" id="tg-panel" hidden style="margin-bottom:var(--s5)">
+        <div class="runs-head"><span>Sharing chats for training <span class="faint hide-xs" style="font-weight:400">· admins only</span></span></div>
+        <p class="pilot-foot">Members are told before their first message, and each of them can switch it off. A shared chat only gets a mark in this group’s database: nothing is sent anywhere or trained yet. This page shows counts only, never who shares or what.</p>
+        <div class="us-row"><div><b id="tg-n"></b></div><button class="tr-sw" type="button" role="switch" id="tg-switch" aria-checked="true" aria-label="Members can share chats for training"><span class="track" aria-hidden="true"></span><span>Allowed in this group: <b id="tg-word">on</b></span></button></div>
+      </div>
       <div class="panel" id="jc-panel" hidden style="margin-bottom:var(--s5)">
         <div class="runs-head jc-head"><span>Join codes <span class="faint hide-xs" style="font-weight:400">· admins only</span></span><span style="display:flex;gap:var(--s3);align-items:center"><span class="faint" id="jc-count"></span><button class="btn sm" type="button" id="jc-new"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>New code</button></span></div>
         <div id="jc-list"></div>
@@ -1036,6 +1069,11 @@ td.what { min-width: 10rem; }
   </form>
 </dialog>
 
+<dialog id="tr-dialog" aria-labelledby="tr-d-title">
+  <div class="dlg-head"><div><h2 id="tr-d-title" tabindex="-1">Your shared chats</h2><p>“Stop sharing” removes the mark at once. The chat itself stays. Nothing shared is used for training yet.</p></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div id="tr-list-rows"></div>
+  <div class="dlg-foot"><button class="btn" type="button" id="tr-all">Take all back</button><button class="btn" type="button" data-close>Done</button></div>
+</dialog>
 <dialog id="ad-dialog" aria-labelledby="ad-title">
   <div class="dlg-head"><div><h2 id="ad-title" tabindex="-1"></h2><p id="ad-goal"></p></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div class="jc-body" id="ad-body"></div>
@@ -1362,7 +1400,118 @@ const logEl = $('#log'), inner = $('#log-inner');
 const SUGGEST = ['Explain how a neural network learns', 'Write a Python function to remove duplicates', 'Make a 4-week plan to learn statistics', 'What is open-source software?'];
 let noModels = false;
 const MARK_NOTE = 'Volunteers’ computers are only for students and researchers for now.';
+/* Sharing chats for training. The server decides what is shared (training.py); the page only shows what it says. */
+let TR;                      // GET /training. undefined: not loaded yet
+let CHAT = null;             // this chat on the server: {id, may, shared: how many messages}
+let keepOut = false;         // "Don't share this one", before the first message
+const trAsks = () => !!TR?.enabled && TR.state === 'not_asked';
+async function loadTraining() {
+  try { TR = await api('/training'); } catch (e) { TR ??= null; if (e.message === 'Please sign in') throw e; }
+  const n = $('#tr-notice');
+  if (trAsks() && !noModels) { if (!n) showNotice(); }
+  else if (n) { n.remove(); if (!history.length) welcome(); }
+  renderTraining();
+}
+function showNotice() {
+  const v = TR.notice; let on = true;
+  if (!history.length) inner.innerHTML = '';
+  const s = document.createElement('section'); s.className = 'tr-notice'; s.id = 'tr-notice'; s.setAttribute('aria-labelledby', 'tr-h');
+  s.innerHTML = `<h2 id="tr-h" tabindex="-1">${esc(v.title)}</h2><p class="lead" id="tr-lead">${esc(v.lead)}</p>
+    <ul>${v.points.map(([a, b]) => `<li><b>${esc(a)}:</b> ${esc(b)}</li>`).join('')}</ul>
+    <div class="tr-foot"><button class="tr-sw" type="button" role="switch" id="tr-n-switch" aria-checked="true" aria-label="${esc(v.switch)}"><span class="track" aria-hidden="true"></span><span>${esc(v.switch)}: <b id="tr-n-word">On</b></span></button><button class="btn primary" type="button" id="tr-go">Continue</button></div>`;
+  inner.appendChild(s);
+  s.querySelector('#tr-n-switch').onclick = e => {
+    on = !on; e.currentTarget.setAttribute('aria-checked', on); s.querySelector('#tr-n-word').textContent = on ? 'On' : 'Off';
+    s.querySelector('#tr-lead').textContent = on ? v.lead : 'Sharing is off. You can turn it on at any time next to the message box.';
+  };
+  s.querySelector('#tr-go').onclick = async e => {
+    const b = e.currentTarget; b.disabled = true;
+    try { TR = await api('/training/choice', { method: 'POST', body: JSON.stringify({ version: v.version, sharing: on }) }); }
+    catch (ex) { b.disabled = false; toast(sentence(ex.message), true); s.remove(); loadTraining().catch(() => {}); return; }
+    s.remove(); if (!history.length) welcome(); renderTraining(); $('#prompt').focus();
+  };
+}
+function trNow() {
+  const m = $('#model').value, never = m.startsWith('local/') ? 'Not shared: this model runs on your own PC.' : m.startsWith('knowledge:') ? 'Not shared: answers about your documents never are.'
+    : m && !m.startsWith('community/') ? 'Not shared: this model uses your own API key.' : '';
+  if (never) return never;
+  if (CHAT?.may && CHAT.shared) return 'This chat is shared.';
+  if (!CHAT && !keepOut) return 'This chat will be shared.';
+  if (CHAT?.may) return 'This chat will be shared.';
+  return !history.length ? 'This chat won’t be shared.' : (CHAT?.shared ? 'The rest of this chat isn’t shared.' : 'This chat isn’t shared.') + ' Start a new chat to share again.';
+}
+function renderTraining() {
+  const on = TR?.state === 'on', show = !!TR?.enabled && TR.state !== 'not_asked' && !noModels;
+  $('#delchat').hidden = !CHAT || !history.length;
+  $('#tr-line').hidden = !show;
+  if (!show || on) $('#tr-ask').hidden = true;
+  if (!show) return;
+  $('#tr-switch').setAttribute('aria-checked', on); $('#tr-word').textContent = on ? 'on' : 'off';
+  const now = on ? trNow() : ''; if ($('#tr-now').textContent !== now) $('#tr-now').textContent = now;
+  const one = $('#tr-one'), community = $('#model').value.startsWith('community/');
+  one.textContent = CHAT?.shared ? 'Stop sharing this one' : keepOut && !CHAT ? 'Share this one' : 'Don’t share this one';
+  one.hidden = !(CHAT?.shared || (on && community && (CHAT ? CHAT.may : !history.length)));
+  $('#tr-list').hidden = !TR.shared.chats;
+}
+$('#tr-switch').onclick = async e => {
+  const b = e.currentTarget, on = TR.state !== 'on'; b.disabled = true;
+  try {
+    TR = await api('/training/choice', { method: 'POST', body: JSON.stringify({ version: TR.notice.version, sharing: on }) });
+    if (!on && CHAT) CHAT.may = false;
+    if (!on && TR.shared.chats) { $('#tr-ask').hidden = false; $('#tr-ask-t').textContent = `Sharing is off. ${TR.shared.chats === 1 ? '1 chat was' : `${TR.shared.chats} chats were`} shared before.`; }
+    renderTraining();
+  } catch (ex) { toast(sentence(ex.message), true); await loadTraining().catch(() => {}); }
+  finally { b.disabled = false; if (document.activeElement === document.body) b.focus(); }
+};
+async function takeBack(id) {
+  const r = await api('/training/chats' + (id ? '/' + id : ''), { method: 'DELETE' });
+  if (CHAT && (!id || id === CHAT.id)) Object.assign(CHAT, { may: false, shared: 0 });
+  await loadTraining(); return r.taken_back;
+}
+$('#tr-keep').onclick = () => { $('#tr-ask').hidden = true; $('#tr-switch').focus(); };
+$('#tr-back').onclick = async () => { try { const n = await takeBack(); $('#tr-ask').hidden = true; toast(n === 1 ? '1 chat taken back' : `${n} chats taken back`); $('#tr-switch').focus(); } catch (e) { toast(sentence(e.message), true); } };
+$('#tr-one').onclick = async () => {
+  if (!CHAT) { keepOut = !keepOut; renderTraining(); return; }
+  try { await takeBack(CHAT.id); toast('This chat isn’t shared any more'); $('#tr-switch').focus(); } catch (e) { toast(sentence(e.message), true); }
+};
+const trDlg = $('#tr-dialog');
+trDlg.querySelectorAll('[data-close]').forEach(b => b.onclick = () => trDlg.close());
+async function renderShared() {
+  const rows = await api('/training/chats');
+  $('#tr-all').hidden = !rows.length;
+  $('#tr-list-rows').innerHTML = rows.length ? rows.map((c, i) => `<div class="us-row"><div><b>${esc(c.starts.length > 90 ? c.starts.slice(0, 90) + '…' : c.starts)}</b><span>${esc(c.model)} · ${ago(c.created_at)} · ${c.messages === 1 ? '1 message' : c.messages + ' messages'}</span></div>
+    <span class="ap-do"><button class="btn sm" type="button" data-tr-stop="${i}">Stop sharing<span class="sr">: ${esc(c.starts.slice(0, 40))}</span></button><button class="btn ghost sm danger" type="button" data-tr-del="${i}" aria-label="Delete the chat: ${esc(c.starts.slice(0, 40))}">${ICON('trash')}</button></span></div>`).join('')
+    : '<p class="faint" style="padding:var(--s5)">None of your chats is shared.</p>';
+  $$('#tr-list-rows [data-tr-stop]').forEach(b => b.onclick = async () => { b.disabled = true; try { await takeBack(rows[b.dataset.trStop].id); await renderShared(); $('#tr-d-title').focus(); } catch (e) { b.disabled = false; toast(sentence(e.message), true); } });
+  $$('#tr-list-rows [data-tr-del]').forEach(b => b.onclick = () => { trDlg.close(); openDeleteChat(rows[b.dataset.trDel].id, rows[b.dataset.trDel].starts); });
+}
+$('#tr-list').onclick = async () => { try { await renderShared(); trDlg.showModal(); $('#tr-d-title').focus(); } catch (e) { toast(sentence(e.message), true); } };
+$('#tr-all').onclick = async () => { try { const n = await takeBack(); toast(n === 1 ? '1 chat taken back' : `${n} chats taken back`); await renderShared(); $('#tr-d-title').focus(); } catch (e) { toast(sentence(e.message), true); } };
+/* one question before something that can't be undone. run() may throw: then the dialog says why and stays open */
+function askFirst({ title, sub = '', html, no, yes, run }) {
+  $('#ad-title').textContent = title; $('#ad-goal').textContent = sub;
+  $('#ad-body').innerHTML = html + '<p class="err" id="ad-err" role="alert"></p>';
+  $('#ad-foot').innerHTML = `<button class="btn" type="button" id="ad-no">${esc(no)}</button><button class="btn danger" type="button" id="ad-yes">${esc(yes)}</button>`;
+  $('#ad-no').onclick = () => adDlg.close();
+  $('#ad-yes').onclick = async e => { const b = e.currentTarget; b.disabled = true; $('#ad-err').textContent = ''; try { await run(); adDlg.close(); } catch (ex) { b.disabled = false; $('#ad-err').textContent = sentence(ex.message); } };
+  adDlg.showModal(); $('#ad-no').focus();
+}
+function openDeleteChat(id, starts) {
+  askFirst({ title: 'Delete this chat?', sub: starts.length > 140 ? starts.slice(0, 140) + '…' : starts, no: 'Keep it', yes: 'Delete chat',
+    html: `<p>This removes what you wrote and the answers from this group’s server. If the chat was shared, that ends too. It can’t be brought back.</p>
+      <p class="faint" style="font-size:var(--t-sm)">These stay: a line for each message in Jobs with its model and times, and any copy you saved on your own PC. Backups made before now still contain the chat. If you used your own API key, that company has its own copy.</p>`,
+    run: async () => {
+      if (CHAT?.id === id && controller) controller.abort();
+      const d = await api('/chats/' + id, { method: 'DELETE' });
+      if (CHAT?.id === id) newChat();
+      toast(d.jobs_cleared_when_they_end ? 'Chat deleted. A second computer is still checking an answer; that copy is removed when it ends.' : 'Chat deleted');
+      await loadTraining().catch(() => {});
+    } });
+}
+$('#delchat').onclick = () => CHAT && openDeleteChat(CHAT.id, history[0]?.content || '');
+function newChat() { if (controller) controller.abort(); history.length = 0; CHAT = null; keepOut = false; $('#tr-ask').hidden = true; welcome(); renderTraining(); }
 function welcome() {
+  if (trAsks() && !noModels) { showNotice(); $('#newchat').hidden = true; return; }
   if (noModels) {
     inner.innerHTML = `<div class="welcome start">${MARK()}<h1>No AI model is available to you yet</h1>
       <p>${ME?.may_use_volunteers === false ? MARK_NOTE + ' You can start in one of these ways:' : 'Free chat runs on community computers, and none with a model is online right now. You can start in one of these ways:'}</p>
@@ -1393,6 +1542,8 @@ async function send() {
   if (controller) { controller.abort(); return; }
   const text = $('#prompt').value.trim(); if (!text) { $('#prompt').focus(); return; }
   if (!$('#model').value) { toast('No AI model is available yet. Share your PC or add an API key in Connections to start.', true); return; }
+  if (TR === undefined) await loadTraining().catch(() => {});
+  if (trAsks()) { if (!$('#tr-notice')) showNotice(); $('#tr-notice').scrollIntoView({ block: 'nearest' }); $('#tr-h').focus(); return; }   // what was typed stays
   inner.querySelector('.welcome')?.remove(); $('#newchat').hidden = false;
   $('#prompt').value = ''; autosize();
   history.push({ role: 'user', content: text });
@@ -1407,12 +1558,15 @@ async function send() {
   const paint = () => { raf = 0; ans.innerHTML = md(acc); scrollDown(); };
   controller = new AbortController(); setSending(true);
   try {
-    const out = await gatewayChat(model, history, piece => { acc += piece; where.textContent = 'Writing…'; if (!raf) raf = requestAnimationFrame(paint); }, controller.signal);
+    if (!CHAT) { const c = await api('/chats', { method: 'POST', body: JSON.stringify({ share: !keepOut }) }).catch(() => null); if (c) CHAT = { id: c.id, may: c.may_be_shared, shared: 0 }; }
+    const chat = CHAT;
+    const out = await gatewayChat(model, history, piece => { acc += piece; where.textContent = 'Writing…'; if (!raf) raf = requestAnimationFrame(paint); }, controller.signal, chat?.id);
+    if (chat) { if (out?.shanidar?.shared_for_training) chat.shared++; else chat.may = false; }       // the rest repeats this answer, so it isn't shared either
     finish(out);
   } catch (e) {
-    if (e.name === 'AbortError') { stopped = true; finish(null); }
+    if (e.name === 'AbortError') { stopped = true; if (acc && CHAT) CHAT.may = false; finish(null); }
     else { if (raf) cancelAnimationFrame(raf); ans.classList.remove('typing'); ans.innerHTML = `<p class="err">${esc(sentence(e.message))}</p>`; where.textContent = model.split('/').slice(1).join('/') || model; history.pop(); }
-  } finally { controller = null; setSending(false); refreshMe().catch(() => {}); }
+  } finally { controller = null; setSending(false); refreshMe().then(loadTraining).catch(() => {}); }
   function finish(out) {
     if (raf) cancelAnimationFrame(raf);
     ans.classList.remove('typing'); ans.innerHTML = acc ? md(acc) : '<p class="faint">No answer.</p>';
@@ -1442,6 +1596,8 @@ async function sendKnowledge(id, text, m, ans, where, t0) {
     if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'Request failed (' + r.status + ')');
     ans.classList.remove('typing'); ans.innerHTML = knAnswerHTML(d, 'c' + (++knChatN));
     history.push({ role: 'assistant', content: d.answer || '' });
+    if (CHAT) CHAT.may = false; else keepOut = true;
+    renderTraining();
     const by = d.model ? (d.model.split('/').slice(1).join('/') || d.model) : '';
     m.querySelector('.msg-meta').innerHTML = `<span>${esc(['Knowledge: ' + name, by, ((performance.now() - t0) / 1000).toFixed(1) + ' s'].filter(Boolean).join(' · '))}</span><span class="faint">Answers come only from your documents. Each question is answered on its own.</span>`;
   } catch (e) {
@@ -1451,9 +1607,9 @@ async function sendKnowledge(id, text, m, ans, where, t0) {
   } finally { controller = null; setSending(false); scrollDown(); refreshMe().catch(() => {}); }
 }
 inner.addEventListener('click', e => { const b = e.target.closest('[data-copy-code]'); if (b) copyText(b.closest('pre').querySelector('code').textContent, b); });
-async function gatewayChat(model, messages, onText, signal) {
+async function gatewayChat(model, messages, onText, signal, chat) {
   const r = await fetch('/v1/chat/completions', { method: 'POST', signal,
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY },
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY, ...(chat ? { 'X-Shanidar-Chat': chat } : {}) },
     body: JSON.stringify({ model, messages, stream: true }) });
   if (r.status === 401) { showAuth(); throw new Error('Please sign in'); }
   if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error?.message || (typeof d.detail === 'string' ? d.detail : '') || 'Request failed (' + r.status + ')'); }
@@ -1500,16 +1656,16 @@ async function loadModels(force) {
   if (ms.includes(cur) || kn.some(c => 'knowledge:' + c.id === cur)) sel.value = cur;
   sel.disabled = !ms.length;
   const was = noModels; noModels = !ms.length;
-  if (was !== noModels && inner.querySelector('.welcome')) welcome();
-  syncSend();
+  if (was !== noModels && inner.querySelector('.welcome, .tr-notice')) welcome();
+  syncSend(); renderTraining();
 }
-$('#model').onchange = () => store.set('shanidar_model', $('#model').value);
+$('#model').onchange = () => { store.set('shanidar_model', $('#model').value); renderTraining(); };
 function autosize() { const t = $('#prompt'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, parseFloat(getComputedStyle(t).maxHeight) || 220) + 'px'; syncSend(); }
 addEventListener('resize', () => { if (view === 'chat') autosize(); });
 $('#prompt').addEventListener('input', autosize);
 $('#prompt').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!controller) send(); } });
 $('#send').onclick = send;
-$('#newchat').onclick = () => { if (controller) controller.abort(); history.length = 0; welcome(); $('#prompt').focus(); };
+$('#newchat').onclick = () => { newChat(); $('#prompt').focus(); };
 welcome();
 
 /* knowledge: ask questions about your own documents, answers with sources */
@@ -2028,7 +2184,7 @@ async function renderNetwork() {
   $$('#worker-table [data-pull]').forEach(b => b.onclick = () => openPull(+b.dataset.pull));
   $('#worker-table [data-share-empty]')?.addEventListener('click', openShare);
   await renderJoinCodes();
-  renderPilot(); renderInvites(); renderAccounts(); renderApprovals();
+  renderPilot(); renderInvites(); renderAccounts(); renderApprovals(); renderGroupSharing();
   await renderMine();
   await renderPulls();
 }
@@ -2686,6 +2842,25 @@ async function renderApprovals() {
     catch (e) { b.disabled = false; toast(sentence(e.message), true); }
   });
 }
+/* sharing chats for training (admins): counts, and the switch for the whole group */
+let tgNow = null;
+async function renderGroupSharing() {
+  const panel = $('#tg-panel');
+  if (!ME?.is_admin) { panel.hidden = true; return; }
+  try { tgNow = await api('/admin/training'); } catch { panel.hidden = true; return; }
+  const t = tgNow; panel.hidden = false;
+  $('#tg-n').textContent = !t.on ? 'Switched off: no notice, no switch, nothing shared.' : !t.chats ? 'No chats are shared.'
+    : `${t.messages === 1 ? '1 message' : t.messages + ' messages'} in ${t.chats === 1 ? '1 chat' : t.chats + ' chats'}, shared by ${t.people ? t.people + ' people' : `fewer than ${t.fewer_than} people`}.`;
+  $('#tg-switch').setAttribute('aria-checked', t.on); $('#tg-word').textContent = t.on ? 'on' : 'off';
+}
+$('#tg-switch').onclick = async () => {
+  const t = tgNow, put = body => api('/admin/training', { method: 'PUT', body: JSON.stringify(body) }).then(renderGroupSharing);
+  if (!t.on || !t.chats) { try { await put({ on: !t.on }); } catch (e) { toast(sentence(e.message), true); renderGroupSharing(); } return; }
+  askFirst({ title: 'Switch off sharing for the whole group?', no: 'Leave it on', yes: 'Switch it off',
+    html: `<p>This takes back ${t.chats === 1 ? 'the 1 shared chat' : `all ${t.chats} shared chats`} (${t.messages === 1 ? '1 message' : t.messages + ' messages'}) at once. The chats themselves stay.</p>
+      <p class="faint" style="font-size:var(--t-sm)">Members no longer see the notice or the switch. If you switch it on again, everyone is asked again and it starts from zero.</p>`,
+    run: () => put({ on: false, remove_marks: true }) });
+};
 /* accounts (admins): the host says who is a student or researcher */
 let usSig = '', usAll = [];
 async function renderAccounts() {
@@ -3216,7 +3391,8 @@ const anyDialogOpen = () => $$('dialog').some(d => d.open);
 
 /* refresh */
 async function refreshMe() {
-  const me = await api('/me'), fc = me.free_chats, may = ME?.may_use_volunteers; ME = me;
+  const me = await api('/me'), fc = me.free_chats, may = ME?.may_use_volunteers, other = ME && ME.id !== me.id; ME = me;
+  if (other) { TR = undefined; newChat(); }                 // someone else signed in here: nothing of the last person's chat goes on
   if (may !== me.may_use_volunteers && inner.querySelector('.welcome')) welcome();
   $('#who').textContent = me.name + (me.is_admin && me.name.toLowerCase() !== 'admin' ? ' · admin' : ''); $('#avatar').textContent = me.name.slice(0, 1);
   $('#who-credits').textContent = fmtC(me.balance.available) + ' credits';
@@ -3231,7 +3407,7 @@ async function refresh(first) {
   try {
     await refreshMe();
     $('#auth').hidden = true;
-    if (view === 'chat') await loadModels(first);
+    if (view === 'chat') { await loadModels(first); await loadTraining(); }
     if (view === 'labs' && !dlg.open) await renderLabs(first);
     if (view === 'agents' && !anyDialogOpen()) await renderAgents(first);
     if (view === 'files' && !anyDialogOpen()) await renderFiles(first);
@@ -3246,7 +3422,7 @@ async function refresh(first) {
 }
 setInterval(() => { if (view !== 'chat' && !document.hidden) refresh(); }, 2500);
 // Chat has no regular refresh, so look again for models that just appeared: a PC came online, or a download finished.
-const lookForModels = () => { if (KEY && view === 'chat' && !document.hidden && document.activeElement !== $('#model')) loadModels(true).catch(() => {}); };
+const lookForModels = () => { if (KEY && view === 'chat' && !document.hidden && document.activeElement !== $('#model')) loadModels(true).then(loadTraining).catch(() => {}); };
 setInterval(() => { if (noModels || !$('#model').options.length) lookForModels(); }, 4000);
 addEventListener('focus', lookForModels);
 setMode(LINK_INVITE && !KEY ? 'signup' : 'login');

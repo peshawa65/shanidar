@@ -91,6 +91,8 @@ class Gateway:
             if not self.thread.is_alive() or time.monotonic() > until:
                 raise RuntimeError("Shanidar's gateway did not start. The app's log has the details.")
             time.sleep(0.05)
+        from shanidar.coordinator import training
+        training.switch_group(app.state.db.conn, on=False, remove_marks=True)      # only this person and their own PC: nothing to share or ask
         self.url = f"http://127.0.0.1:{port}"
         return port
 

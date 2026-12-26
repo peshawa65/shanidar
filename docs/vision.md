@@ -45,6 +45,8 @@ The rules for shared data:
 
 1. **Chats: sharing starts on, and you can turn it off at any time.** You are told before your first message, and the switch stays visible in the chat. Nothing is
    shared before you have seen that notice, and chats from before this feature are never included.
+   For now "shared" is only a mark on a chat in your group's own database: nothing is exported, sent anywhere or trained. Before that changes there is a
+   new notice, and nothing shared until then is used unless you agree to that notice too.
 2. **Everything else is off until you choose it:** your files, answers about your documents, agent tasks, code, voice, and chats with a model on your own PC or with
    your own API key.
 3. **You can take it back.** It leaves the collection and every later training. We'll say plainly that a model that is already trained can't forget it.

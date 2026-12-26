@@ -48,6 +48,7 @@ def clear_content(conn, storage, job_id: int) -> None:
         spec = {"cleared": True, **({"model": j["spec"]["model"]} if (j["spec"] or {}).get("model") else {})}
         conn.execute("UPDATE jobs SET spec = ?, error = CASE WHEN error IS NULL THEN NULL ELSE 'removed' END WHERE id = ?", (json.dumps(spec), job_id))
         conn.execute("UPDATE events SET detail = NULL WHERE job_id = ? AND kind != 'submitted'", (job_id,))
+        conn.execute("DELETE FROM chat_turns WHERE job_id = ?", (job_id,))        # and with it the mark "shared for training"
         storage.clear_job(job_id)
 
 

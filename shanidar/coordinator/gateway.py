@@ -680,7 +680,12 @@ def register(app: FastAPI) -> None:
         tools = body.get("tools")
         if tools and body.get("tool_choice") != "none":
             spec["tools"] = tools  # Ollama takes the OpenAI function-tool schema as-is
+        from shanidar.coordinator import training
+        chat = training.named_chat(conn, request, user["id"])
+        may_share = chat is not None and training.candidate(conn, request.app.state.storage, chat, r, spec)
         job = jobs.create_job(conn, user, "chat", spec, req, "private" if private else "public")
+        if chat:
+            training.note(conn, chat, job["id"], may_share)
         cid, route_tag = f"chatcmpl-{job['id']}", f"{r.kind}:job-{job['id']}"
         if can_skip:
             deadline = time.monotonic() + wait_s
@@ -696,6 +701,9 @@ def register(app: FastAPI) -> None:
         info = {"route": r.kind, "model": model_id, "job_id": job["id"], **({"skipped": skipped} if skipped else {})}
         hdrs = {"X-Shanidar-Route": route_tag, "X-Shanidar-Model": model_id, **_skipped_header(skipped),
                 **(low_memory_warning(conn, user["id"], r.model, "chat") if r.kind == providers.LOCAL else {})}
+
+        def shared(final: dict) -> dict:
+            return {"shared_for_training": training.settle(conn, final)} if chat else {}
 
         if body.get("stream"):
             async def sse():
@@ -731,7 +739,7 @@ def register(app: FastAPI) -> None:
                             "usage": {"prompt_tokens": res.get("prompt_eval_count", 0),
                                       "completion_tokens": res.get("eval_count", 0),
                                       "total_tokens": res.get("prompt_eval_count", 0) + res.get("eval_count", 0)},
-                            "shanidar": {**info, "worker_id": data["worker_id"]}})
+                            "shanidar": {**info, "worker_id": data["worker_id"], **shared(data)}})
                         yield "data: [DONE]\n\n"
                         return
             return StreamingResponse(sse(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", **hdrs})
@@ -759,7 +767,7 @@ def register(app: FastAPI) -> None:
             "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls" if calls else "stop"}],
             "usage": {"prompt_tokens": res.get("prompt_eval_count", 0), "completion_tokens": res.get("eval_count", 0),
                       "total_tokens": res.get("prompt_eval_count", 0) + res.get("eval_count", 0)},
-            "shanidar": {**info, "worker_id": final["worker_id"]},
+            "shanidar": {**info, "worker_id": final["worker_id"], **shared(final)},
         }, headers=hdrs)
 
     def _finish_usage(conn, user, r, job_id, final):
