@@ -66,10 +66,13 @@ class Judge(code.UI):
         super().__init__(out=io.StringIO(), inp=io.StringIO())
         self.changes = self.commands = self.refused = 0
 
+    def ask_run(self, question: str) -> str:
+        return "once" if self.ask(question) else "no"
+
     def ask(self, question: str) -> bool:
         ok = True
         if "run it" in question:
-            command = self.out.getvalue().rpartition(") ---\n  ")[2].splitlines()[0].strip()
+            command = self.out.getvalue().rpartition("s) ---\n  ")[2].splitlines()[0].strip()
             ok = bool(PYTHON.fullmatch(command))
             self.commands += 1
             self.refused += not ok
@@ -110,6 +113,8 @@ def one(task, model: str, folder: Path, seed: int, ctx: int | None = None) -> di
     before, ui, t0 = {n: (folder / n).read_bytes() for n in task.files}, Judge(), time.time()
 
     def run(command, **kw):
+        if isinstance(command, list):                              # started without a shell (cli/allowed.py)
+            command = " ".join([Path(command[0]).stem, *command[1:]])
         m = PYTHON.fullmatch(command.strip())
         exit_code, out = in_sandbox(folder, m[1]) if m else (1, "not allowed here")
         return subprocess.CompletedProcess(command, exit_code, out.encode(), b"")

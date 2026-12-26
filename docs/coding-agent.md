@@ -18,10 +18,33 @@ In the interactive session:
 | --- | --- |
 | `/undo`, `/undo answer` | takes back the last change, or everything the last answer changed |
 | `/diff` | shows what the assistant changed in this session |
+| `/plan`, `/plan off` | plan mode: only read and make a plan; nothing changes until you approve it |
+| `/allowed`, `/allowed clear` | shows the commands that may run again without a question, or takes them all back |
 | `/sessions`, `/forget NUMBER` | lists the saved sessions of this project, or deletes one |
 | `/model [name]` | shows or switches the model |
 | `/clear` | starts a new conversation; changes in your files stay |
 | `/help`, `/exit` | |
+
+## Fewer questions: allowing one command
+
+Tests are run again and again. When the assistant wants to run `pytest`, `python -m pytest`, `python -m unittest` or `python FILE.py`, you can answer **a** (always): then
+**exactly this command** runs again without a question, in this session only.
+
+**Know what you allow:** a test runner runs the project's code as you, and that code can do anything you can do. What we make sure of is that nothing decides what
+runs without you having seen it:
+
+- Only those programs, with a short list of harmless options (`-q`, `-x`, `--lf`, `-k word`, a test file …). Nothing with `|`, `>`, `&`, `;`, quotes, variables or paths outside the
+  project. Never deleting, installing, the network or git. They run without a shell.
+- Changes you approved as a diff don't ask again; the question under the diff says that the command may run them.
+- It **does** ask again when a file changed in any other way, when a file that decides what runs changed (such as `conftest.py` or `pyproject.toml`, even if you approved it),
+  when another command ran in between, and after 20 times without a word from you.
+- Not offered with a model that isn't on this PC.
+- `/allowed` shows it and `/allowed clear` takes it back. No text can grant it: not `AGENTS.md`, not the model, not a saved session.
+
+## Plan first
+
+`shanidar code --plan`, or `/plan` in a session: the assistant can only read. It ends with a plan, marked as the model's own text. If you approve it, the assistant starts,
+**and still asks before every change and every command**. You can also type what should be different.
 
 ## Taking changes back
 

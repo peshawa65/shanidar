@@ -31,7 +31,7 @@ from pathlib import Path
 import httpx
 
 from shanidar import fitting
-from shanidar.cli import code_sessions
+from shanidar.cli import allowed, code_sessions
 from shanidar.cli.changes import CantUndo, Changes, diff, read
 
 DEFAULT_MODEL = os.environ.get("SHANIDAR_CODE_MODEL", "local/qwen2.5-coder:7b")
@@ -98,6 +98,14 @@ class UI:
             self.write("\n")
             return False
         return line.strip().lower() in ("y", "yes")
+
+    def ask_run(self, question: str) -> str:
+        """For a command that may be allowed: "once", "always" or "no". Everything that isn't a clear yes is a no."""
+        self.write(f"{question} [y]es, [a]lways this exact command in this session, [N]o ")
+        line = self.inp.readline()
+        if not line:
+            self.write("\n")
+        return {"y": "once", "yes": "once", "a": "always", "always": "always"}.get(line.strip().lower(), "no")
 
     def readline(self, prompt: str) -> str | None:
         self.write(prompt)
@@ -218,6 +226,9 @@ class Workspace:
         self.named = ""                     # everything the user typed: names here unlock hidden files
         self.changes = Changes(self.root)
         self.last_file, self.said_no = "", False
+        self.allowed = allowed.Allowed(self.root, SKIP_DIRS, self.looks_secret)          # commands that may run again without a question
+        self.on_this_pc = True              # a model elsewhere: every command is asked, because its output leaves this PC
+        self.plan_only = False              # plan mode: nothing but reading
         self.room = None                    # how much one result may weigh now, so that the model sees it whole
         self.outputs: dict[int, str] = {}   # long outputs of commands, for read_output; never saved
         self.seen: set[str] = set()         # files the model has read: it may overwrite only those
@@ -380,6 +391,9 @@ class Workspace:
         error = broken(rel, new)
         if error:
             self.ui.write(f"  note: the file has an error like this: {error}\n")
+        runs = self.allowed.may_run_it(rel)
+        if runs:
+            self.ui.write(f"  note: `{runs}` may then run this without asking\n")
         if not self.ui.ask(f"  apply this change to {rel}?"):
             self.said_no = True                                        # then nobody asks the model to try the same again
             raise ToolRefused("the user rejected this change")
@@ -388,6 +402,7 @@ class Workspace:
         except CantUndo as e:
             raise ToolRefused(str(e))
         self.seen.add(rel)
+        self.allowed.note_change(rel, after)
         return f". But the file has an error now: {error}. Fix it{self._as_it_is(p)}" if error else ""
 
     def _as_it_is(self, p: Path) -> str:
@@ -433,15 +448,33 @@ class Workspace:
 
     def run_command(self, command: str, timeout: int | None = None) -> str:
         t = min(max(int(timeout or DEFAULT_TIMEOUT), 1), MAX_TIMEOUT)
-        self.ui.write(f"\n--- command (in {self.root}, timeout {t}s) ---\n  {command}\n")
-        if not self.ui.ask("  run it?"):
-            raise ToolRefused("the user declined to run this command")
+        argv = self.allowed.parse(command) if self.on_this_pc else None          # None: can't be offered, and runs in the shell as typed
+        again = self.allowed.why_ask(command) if argv else ""
+        if again is None:
+            t, how = self.allowed.permissions[command.strip()].timeout, "repeat"
+            self.ui.write(f"\n--- command again (you allowed exactly this; /allowed takes it back) ---\n  {command}\n")
+        else:
+            self.ui.write(f"\n--- command (in {self.root}, timeout {t}s) ---\n  {command}\n" + (f"  (asking again: {again})\n" if again else ""))
+            if argv:
+                self.ui.write(f"  If you choose always: {allowed.WARNING}\n")
+                how = self.ui.ask_run("  run it?")
+            else:
+                how = "once" if self.ui.ask("  run it?") else "no"
+            if how == "no":
+                self.allowed.permissions.pop(command.strip(), None)
+                raise ToolRefused("the user declined to run this command")
         try:
-            r = subprocess.run(command, shell=True, cwd=self.root, capture_output=True, timeout=t,
+            r = subprocess.run(argv or command, shell=not argv, cwd=self.root, capture_output=True, timeout=t,
                                stdin=subprocess.DEVNULL)
             out, code = (r.stdout or b"") + (r.stderr or b""), r.returncode
         except subprocess.TimeoutExpired as e:
             out, code = (e.stdout or b"") + (e.stderr or b"") + f"\n(timed out after {t}s)".encode(), "timeout"
+        except OSError as e:
+            out, code = f"it couldn't be started: {e}".encode(), "error"
+        finally:
+            may = self.allowed.ran(command, argv, t, how)
+        if how == "always" and not may:
+            self.ui.write("(it can't be remembered: the project has too many files to check for changes. You'll be asked each time)\n")
         text = out.decode("utf-8", errors="replace")
         shown = text if len(text) < 2000 else text[:1000] + "\n...\n" + text[-1000:]
         self.ui.write(f"{shown.rstrip()}\n(exit {code})\n")
@@ -462,6 +495,8 @@ class Workspace:
               "write_file": self.write_file, "edit_file": self.edit_file, "run_command": self.run_command, "read_output": self.read_output}.get(name)
         if not fn:
             return f"error: unknown tool '{name}'"
+        if self.plan_only and name not in READ_TOOLS:
+            return "refused: this is plan mode, so nothing can be changed or run yet. Read what you need, then write the plan"
         try:
             return fn(**args)
         except ToolRefused as e:
@@ -601,7 +636,7 @@ def split_text_tool_calls(text: str) -> tuple[str, list[dict]]:
     return text, []
 
 
-def complete(http: httpx.Client, model: str, messages: list, ui: UI, tools: list | None = None, meter: Meter | None = None) -> dict:
+def complete(http: httpx.Client, model: str, messages: list, ui: UI, tools: list | None = None, meter: Meter | None = None, quiet: bool = False) -> dict:
     """One streamed model turn. Prints text as it arrives; returns the assistant message (with tool_calls)."""
     text, calls, usage, ctx, tools = [], {}, None, None, tools or TOOLS
     with http.stream("POST", "/v1/chat/completions", json={
@@ -622,7 +657,8 @@ def complete(http: httpx.Client, model: str, messages: list, ui: UI, tools: list
                 delta = choice.get("delta") or {}
                 if delta.get("content"):
                     text.append(delta["content"])
-                    ui.write(delta["content"])
+                    if not quiet:
+                        ui.write(delta["content"])
                 for tc in delta.get("tool_calls") or []:
                     slot = calls.setdefault(tc.get("index", len(calls)), {"id": None, "name": "", "arguments": ""})
                     slot["id"] = tc.get("id") or slot["id"]
@@ -631,7 +667,7 @@ def complete(http: httpx.Client, model: str, messages: list, ui: UI, tools: list
                     slot["arguments"] += fn.get("arguments") or ""
     if meter:
         meter.note(fitting.size(messages, tools), usage, ctx)
-    if text:
+    if text and not quiet:
         ui.write("\n")
     if not calls:
         prose, found = split_text_tool_calls("".join(text))
@@ -703,13 +739,15 @@ def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI, request: s
     meter = meter or Meter(model)
     for _ in range(MAX_STEPS):
         tools = TOOLS + ([READ_OUTPUT] if ws.outputs else [])
+        if ws.plan_only:
+            tools = [t for t in tools if t["function"]["name"] in READ_TOOLS]
         for harder in (False, True):
             sent, cut = fitted(messages, tools, meter, request or "", harder)
             if cut and not meter.told:
                 meter.told = True
                 ui.write("(this conversation is longer than the model can take in, so older steps are sent to it in short. Here nothing is lost)\n")
             try:
-                msg = complete(http, model, sent, ui, tools, meter)
+                msg = complete(http, model, sent, ui, tools, meter, quiet=ws.plan_only)
                 break
             except RuntimeError as e:
                 full, ctx = fitting.too_long(str(e))
@@ -719,6 +757,8 @@ def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI, request: s
         messages.append(msg)
         if not msg.get("tool_calls"):
             said = msg.get("content") or ""
+            if ws.plan_only:
+                return
             if pushed < MAX_GO_ON and change_wanted and not ws.said_no and len(ws.changes.done) == before and (only_shown(said) or failed_change):
                 pushed += 1
                 ui.write("(it changed no file yet: asked it to use the tool)\n")
@@ -779,11 +819,18 @@ def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI, request: s
 HELP = """commands:
   /undo           take back the last change; /undo answer takes back everything the last answer changed
   /diff           what changed in this session
+  /allowed        commands that may run again without a question; /allowed clear takes all back
+  /plan           only read and make a plan; nothing changes until you approve it (/plan off leaves it)
   /sessions       saved sessions of this project; /forget NUMBER deletes one
   /model [name]   show or change the model
   /clear          start again (changes in your files stay)
   /exit
 """
+
+
+PLAN_FIRST = ("(Plan mode. You can only read files now: you can't change anything or run anything. Look at what you need, then answer with a short numbered plan: which "
+              "files you would change and how, and how to check it. Don't write out the code.)")
+APPROVED = "I approve the plan. Make the changes now, step by step, with the tools."
 
 
 def close_open_calls(messages: list) -> None:
@@ -854,6 +901,7 @@ class Session:
     def clear(self) -> None:
         self.messages = [{"role": "system", "content": system_prompt(self.ws.root)}]
         self.ws.named = ""
+        self.ws.allowed.clear()
         self.load_notes()
 
     def load_notes(self) -> None:
@@ -886,6 +934,9 @@ class Session:
             self.meter = Meter(model)
         self.model = model
         self.ws.confirm_reads = not is_local(model) and not self.yes_reads
+        self.ws.on_this_pc = is_local(model)
+        if not is_local(model):
+            self.ws.allowed.clear()
         if self.notes and self.ws.confirm_reads and not self.notes_may_leave:       # loaded for a model on this PC; this one is elsewhere
             old = self.notes
             self.load_notes()
@@ -894,12 +945,32 @@ class Session:
                     m["content"] = m["content"].replace(old, self.notes or "")
         return True
 
-    def send(self, text: str) -> None:
-        self.ws.named += "\n" + text
+    def plan(self, text: str) -> None:
+        """Plan mode: the model can only read. Approving the plan allows nothing by itself: every change and every command is still asked."""
+        while text:
+            self.ws.plan_only = True
+            self.send(text, before=PLAN_FIRST)
+            last = self.messages[-1]
+            if last["role"] != "assistant" or not (last.get("content") or "").strip():
+                self.ui.write("(no plan came out of it; still in plan mode)\n")
+                return
+            self.ui.write(f"\n--- plan: written by the model. Nothing has been changed yet ---\n{last['content'].strip()}\n--- end of the plan ---\n")
+            answer = (self.ui.readline("approve this plan? It then starts, and still asks before every change and command. [y/N], or type what should change: ") or "").strip()
+            if answer.lower() in ("y", "yes"):
+                self.ws.plan_only = False
+                self.send(APPROVED, by_user=False)
+                return
+            text = "" if answer.lower() in ("", "n", "no") else answer
+        self.ui.write("not approved, and nothing was changed. Still in plan mode: type what you want, or /plan off\n")
+
+    def send(self, text: str, before: str = "", by_user: bool = True) -> None:
+        if by_user:                                                 # only the person's own words unlock a hidden file or count as being here
+            self.ws.named += "\n" + text
+        self.ws.allowed.user_is_here()
         self.ws.changes.turn += 1
         self.title = self.title or " ".join(text.split())[:80]
         first = not any(m["role"] == "user" for m in self.messages)
-        said = f"{self.aside}\n\n{text}" if self.aside else text
+        said = "\n\n".join(x for x in (self.aside, before, text) if x)
         self.aside = ""
         if self.messages[-1]["role"] == "user":                     # the last answer failed: many models accept no two user messages in a row
             self.messages[-1]["content"] += "\n\n" + said
@@ -955,7 +1026,7 @@ class Session:
 
     def repl(self) -> None:
         self.ui.write(f"Shanidar Code — model {self.model} — folder {self.ws.root}\n"
-                      f"{'Saved on this PC only (without it: --no-save). ' if self.keep else ''}Commands: /undo, /diff, /sessions, /model, /clear, /help, /exit\n")
+                      f"{'Saved on this PC only (without it: --no-save). ' if self.keep else ''}Commands: /undo, /diff, /plan, /allowed, /sessions, /model, /clear, /help, /exit\n")
         while True:
             try:
                 line = self.ui.readline("\n› ")
@@ -976,6 +1047,14 @@ class Session:
                 self.undo(line.endswith("answer"))
             elif line == "/diff":
                 self.ui.write(self.ws.changes.session_diff() or "the assistant changed nothing in this session\n")
+            elif line == "/allowed":
+                self.ui.write(self.ws.allowed.lines())
+            elif line == "/allowed clear":
+                self.ws.allowed.clear()
+                self.ui.write("every command is asked again\n")
+            elif line in ("/plan", "/plan off"):
+                self.ws.plan_only = line == "/plan"
+                self.ui.write("plan mode: the assistant can only read now. Type what you want to have done\n" if self.ws.plan_only else "plan mode is off\n")
             elif line == "/sessions":
                 self.sessions()
             elif line.startswith("/forget"):
@@ -986,6 +1065,8 @@ class Session:
                 self.ui.write("conversation cleared\n")
             elif line.startswith("/"):
                 self.ui.write(HELP)
+            elif self.ws.plan_only:
+                self.plan(line)
             else:
                 self.send(line)
 
@@ -1010,12 +1091,13 @@ def choose(root: Path, ui: UI, which: str) -> dict | None:
 
 
 def run(http, model: str | None, prompt: str | None, yes_reads: bool = False, root: Path | None = None,
-        ui: UI | None = None, notes: bool = True, save: bool = False, resume: str | None = None) -> None:
+        ui: UI | None = None, notes: bool = True, save: bool = False, resume: str | None = None, plan: bool = False) -> None:
     ui, root = ui or UI(), Path(root or os.getcwd()).resolve()
     old = choose(root, ui, resume) if resume else None
     s = Session(http, model or (old or {}).get("model") or DEFAULT_MODEL, root, ui, yes_reads, notes, save, old)
+    s.ws.plan_only = plan
     if prompt:
-        s.send(prompt)
+        (s.plan if plan else s.send)(prompt)
     else:
         s.repl()
 

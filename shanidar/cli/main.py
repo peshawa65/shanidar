@@ -266,6 +266,7 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     co.add_argument("-p", "--prompt", help="one task, then exit (otherwise an interactive session)")
     co.add_argument("--continue", dest="resume", nargs="?", const="last", metavar="NUMBER", help="go on with the last session of this project, or with this "
                     "one from the list (? lets you choose)")
+    co.add_argument("--plan", action="store_true", help="only read and make a plan first; nothing changes until you approve it")
     co.add_argument("--no-save", action="store_true", help="don't save this session (sessions are kept on this PC only)")
     co.add_argument("--sessions", action="store_true", help="list this project's saved sessions, and exit")
     co.add_argument("--forget", metavar="NUMBER", help="delete a saved session of this project (or: all), and exit")
@@ -430,7 +431,7 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
             return
         code.run(client or httpx.Client(base_url=a.url, headers={"Authorization": f"Bearer {_key(a)}"},
                                         timeout=httpx.Timeout(600, connect=10)),
-                 a.model, a.prompt, a.yes_reads, notes=not a.no_agents_md, save=not a.no_save, resume=a.resume)
+                 a.model, a.prompt, a.yes_reads, notes=not a.no_agents_md, save=not a.no_save, resume=a.resume, plan=a.plan)
         return
 
     http = client or httpx.Client(base_url=a.url, headers={"Authorization": f"Bearer {_key(a)}"}, timeout=30)
