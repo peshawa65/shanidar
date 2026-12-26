@@ -37,12 +37,16 @@ Speech recognition works well for a few big languages. We want people to be able
 ## Shanidar's own models
 
 One day we want models of our own that are good at one thing each, for example coding or listening. They would start from an open model, whose
-makers we name, and learn from examples that people **chose** to give.
+makers we name, and learn from chats and examples that people share.
 
-The rules for any donated data:
+**None of this is built yet, and nothing is collected for training today.**
 
-1. **Never by default.** Your chats, files, code and voice are not training data. Giving something is a separate choice, one purpose at a time.
-2. **You see exactly what you give** before it is sent.
+The rules for shared data:
+
+1. **Chats: sharing starts on, and you can turn it off at any time.** You are told before your first message, and the switch stays visible in the chat. Nothing is
+   shared before you have seen that notice, and chats from before this feature are never included.
+2. **Everything else is off until you choose it:** your files, answers about your documents, agent tasks, code, voice, and chats with a model on your own PC or with
+   your own API key.
 3. **You can take it back.** It leaves the collection and every later training. We'll say plainly that a model that is already trained can't forget it.
 4. **Only what is yours to give:** no passwords or keys, no other people's private data, no code you have no right to share.
 5. **Adults only for voice,** until we have a proper way to ask parents.
