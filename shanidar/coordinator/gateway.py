@@ -739,7 +739,7 @@ def register(app: FastAPI) -> None:
                             "usage": {"prompt_tokens": res.get("prompt_eval_count", 0),
                                       "completion_tokens": res.get("eval_count", 0),
                                       "total_tokens": res.get("prompt_eval_count", 0) + res.get("eval_count", 0)},
-                            "shanidar": {**info, "worker_id": data["worker_id"], **shared(data)}})
+                            "shanidar": {**info, "worker_id": data["worker_id"], "context": res.get("ctx"), **shared(data)}})
                         yield "data: [DONE]\n\n"
                         return
             return StreamingResponse(sse(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", **hdrs})
@@ -767,7 +767,7 @@ def register(app: FastAPI) -> None:
             "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls" if calls else "stop"}],
             "usage": {"prompt_tokens": res.get("prompt_eval_count", 0), "completion_tokens": res.get("eval_count", 0),
                       "total_tokens": res.get("prompt_eval_count", 0) + res.get("eval_count", 0)},
-            "shanidar": {**info, "worker_id": final["worker_id"], **shared(final)},
+            "shanidar": {**info, "worker_id": final["worker_id"], "context": res.get("ctx"), **shared(final)},
         }, headers=hdrs)
 
     def _finish_usage(conn, user, r, job_id, final):

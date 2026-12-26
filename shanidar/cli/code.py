@@ -24,11 +24,13 @@ import secrets
 import subprocess
 import sys
 import time
+import uuid
 import warnings
 from pathlib import Path
 
 import httpx
 
+from shanidar import fitting
 from shanidar.cli import code_sessions
 from shanidar.cli.changes import CantUndo, Changes, diff, read
 
@@ -75,6 +77,8 @@ TOOLS = [
         {"command": {"type": "string"}, "timeout": {"type": "integer", "description": f"seconds, max {MAX_TIMEOUT}"}},
         ["command"]),
 ]
+READ_OUTPUT = _fn("read_output", "Read on in the long output of a command that was shown to you only in part.",
+                  {"id": {"type": "integer", "description": "the output's id"}, "line": {"type": "integer", "description": "first line to read"}}, ["id"])
 
 
 class UI:
@@ -99,6 +103,91 @@ class UI:
         self.write(prompt)
         line = self.inp.readline()
         return None if not line else line.rstrip("\r\n")
+
+
+KEEP_OUTPUTS, OUTPUT_CHARS = 10, 2_000_000              # whole outputs of commands kept for read_output, in memory only
+_ERROR_LINE = re.compile(r"\b(error|errors|exception|traceback|failed|failure|fatal|panic|undefined|not found|cannot|assert\w*)\b|^\s*E\s{2,}|\w+Error\b", re.I)
+
+
+def whole_lines(lines: list[str], room: int, start: int = 1) -> tuple[str, int]:
+    """Numbered lines as far as they fit, and the number of the next one. At least one line, cut if it is endless."""
+    out, used = [], 0
+    for n, line in enumerate(lines, start):
+        text = f"{n:>5}  {line}"
+        w = fitting.weight(text) + 2
+        if used + w > room:
+            if not out:
+                out.append(text[:max(200, room // 3)] + " ... (long line, cut)")
+                n += 1
+            return "\n".join(out), n
+        out.append(text)
+        used += w
+    return "\n".join(out), start + len(lines)
+
+
+def digest(text: str, room: int, id_: int) -> str:
+    """A long output for the model: how it begins, how it ends, and the lines in between that look like errors. Whole lines, with their numbers."""
+    lines = text.splitlines()
+    head, after = whole_lines(lines, int(room * 0.2))
+    tail: list[str] = []
+    used, first = 0, len(lines) + 1                              # from the end backwards
+    for n in range(len(lines), after - 1, -1):
+        t = f"{n:>5}  {lines[n - 1]}"[:600]
+        used += fitting.weight(t) + 1
+        if used > room * 0.4 and tail:
+            break
+        tail.insert(0, t)
+        first = n
+    errors, used = [], 0
+    for n in range(after, first):
+        if _ERROR_LINE.search(lines[n - 1]):
+            t = f"{n:>5}  {lines[n - 1]}"[:300]
+            used += fitting.weight(t) + 1
+            if used > room * 0.3:
+                errors.append("      ... (more such lines)")
+                break
+            errors.append(t)
+    middle = "\n".join(errors) if errors else "(none)"
+    return (f"[long output, {len(lines):,} lines, kept as output {id_}. Below: its beginning, the lines after it that look like errors, and its end. For the rest "
+            f"call read_output with id {id_} and a line number]\n{head}\n[lines that look like errors]\n{middle}\n[the end]\n" + "\n".join(tail))
+
+
+class Meter:
+    """How much the model can take in at once, as far as it is known, and what the last call told about it."""
+
+    def __init__(self, model: str):
+        self.ctx = fitting.UNKNOWN_HERE if model.startswith(("local/", "community/")) else fitting.UNKNOWN_PROVIDER
+        self.per_char, self.told = fitting.TOKENS_PER_CHAR, False
+
+    def note(self, sent: int, usage: dict | None, ctx) -> None:
+        self.per_char = fitting.measured((usage or {}).get("prompt_tokens"), sent) or self.per_char
+        if isinstance(ctx, int) and not isinstance(ctx, bool) and fitting.LOWEST <= ctx <= fitting.HIGHEST:
+            self.ctx = ctx
+
+    @property
+    def room(self) -> int:
+        return fitting.room(self.ctx, self.per_char)
+
+
+def fitted(messages: list, tools: list, meter: Meter, goal: str, harder: bool = False) -> tuple[list, dict | None]:
+    """The conversation as it is sent: older steps shortened if it wouldn't fit. `messages` itself is never changed."""
+    if len(messages) < 2:
+        return messages, None
+    calls = {c["id"]: c["function"] for m in messages for c in m.get("tool_calls") or []}
+
+    def line(m: dict) -> str:
+        fn = calls.get(m.get("tool_call_id")) or {"name": "tool", "arguments": ""}
+        given, text = " ".join(fn["arguments"].split()), m.get("content") or ""
+        what = text.split("\n", 1)[0][:200] if text.startswith(("refused:", "error:", "skipped:", "wrote", "edited", "exit code")) else f"{len(text):,} characters"
+        return f"{fn['name']}({given[:120]}{'...' if len(given) > 120 else ''}): {what}. Part of it: {fitting.gist(text, goal)}"
+    turns: list[list[fitting.Part]] = []
+    for n, m in enumerate(messages[2:]):
+        if m["role"] == "assistant" or not turns:
+            turns.append([])
+        ours = m["role"] == "user" and (m["content"] == GO_ON or m["content"].startswith(USE_THE_TOOL[:40]))
+        kind = {"assistant": "model", "tool": "tool"}.get(m["role"], "nudge" if ours else "user")
+        turns[-1].append(fitting.Part(kind, n, m, lambda m=m: line(m)))
+    return fitting.fit(messages[0], messages[1], turns, tools, int(meter.room * (0.6 if harder else 1)))
 
 
 def broken(rel: str, text: str) -> str | None:
@@ -129,6 +218,8 @@ class Workspace:
         self.named = ""                     # everything the user typed: names here unlock hidden files
         self.changes = Changes(self.root)
         self.last_file, self.said_no = "", False
+        self.room = None                    # how much one result may weigh now, so that the model sees it whole
+        self.outputs: dict[int, str] = {}   # long outputs of commands, for read_output; never saved
         self.seen: set[str] = set()         # files the model has read: it may overwrite only those
         self.secret_values: set[str] = set()                # never saved: what was in files that look like secrets
         self.secret_calls: set[str] = set()                 # tool calls whose whole result is left out of the saved session
@@ -211,11 +302,23 @@ class Workspace:
         self._mind_secret(self.rel(p), data)
         lines = data.decode("utf-8", errors="replace").splitlines()
         start = max(int(offset or 1), 1)
-        chosen = lines[start - 1:start - 1 + int(limit)] if limit else lines[start - 1:]
-        text = "\n".join(f"{i:>5}  {line}" for i, line in enumerate(chosen, start))
-        if len(text) > MAX_READ:
-            text = text[:MAX_READ] + f"\n... (truncated; use offset/limit to read the rest of {len(lines)} lines)"
+        if start > len(lines) > 0:
+            return f"(the file has only {len(lines)} lines)"
+        chosen = lines[start - 1:start - 1 + max(1, int(limit))] if limit else lines[start - 1:]
+        text, after = whole_lines(chosen, min(MAX_READ, self.room or MAX_READ), start)
+        if after < start + len(chosen):
+            text += f"\n[This is not the end: lines {start}-{after - 1} of {len(lines)}. If what you need isn't above, read on with offset {after}, or use search]"
         return text or "(empty file)"
+
+    def read_output(self, id: int, line: int = 1) -> str:
+        text = self.outputs.get(int(id))
+        if text is None:
+            raise ToolRefused(f"there is no output {id} any more. Run the command again if you need it")
+        lines, start = text.splitlines(), max(1, int(line or 1))
+        if start > len(lines):
+            return f"(output {id} has only {len(lines)} lines)"
+        part, after = whole_lines(lines[start - 1:], min(MAX_OUTPUT, self.room or MAX_OUTPUT), start)
+        return part + (f"\n[This is not the end: lines {start}-{after - 1} of {len(lines)}. Read on with line {after}]" if after <= len(lines) else "")
 
     def search(self, pattern: str, path: str = ".", glob: str | None = None) -> str:
         try:
@@ -340,19 +443,23 @@ class Workspace:
         except subprocess.TimeoutExpired as e:
             out, code = (e.stdout or b"") + (e.stderr or b"") + f"\n(timed out after {t}s)".encode(), "timeout"
         text = out.decode("utf-8", errors="replace")
-        if len(text) > MAX_OUTPUT:
-            half = MAX_OUTPUT // 2
-            text = text[:half] + f"\n... ({len(text) - MAX_OUTPUT} characters cut) ...\n" + text[-half:]
         shown = text if len(text) < 2000 else text[:1000] + "\n...\n" + text[-1000:]
         self.ui.write(f"{shown.rstrip()}\n(exit {code})\n")
         if any(self.looks_secret(w.replace("\\", "/")) for w in re.split(r"[\s\"'=<>|;&()]+", command) if w):
             self.secret_values |= code_sessions.secret_values(text)
             self.secret_result = True
+        room = min(MAX_OUTPUT, self.room or MAX_OUTPUT)
+        if fitting.weight(text) > room:
+            n = max(self.outputs, default=0) + 1
+            self.outputs[n] = text if len(text) <= OUTPUT_CHARS else text[:OUTPUT_CHARS // 2] + "\n(a part in the middle was too long to keep)\n" + text[-OUTPUT_CHARS // 2:]
+            for old in sorted(self.outputs)[:-KEEP_OUTPUTS]:
+                del self.outputs[old]
+            text = digest(self.outputs[n], room, n)
         return f"exit code: {code}\n{text}"
 
     def call(self, name: str, args: dict) -> str:
         fn = {"list_files": self.list_files, "read_file": self.read_file, "search": self.search,
-              "write_file": self.write_file, "edit_file": self.edit_file, "run_command": self.run_command}.get(name)
+              "write_file": self.write_file, "edit_file": self.edit_file, "run_command": self.run_command, "read_output": self.read_output}.get(name)
         if not fn:
             return f"error: unknown tool '{name}'"
         try:
@@ -415,8 +522,8 @@ def _sse(response):
                 yield json.loads(data)
 
 
-TOOL_NAMES = {t["function"]["name"] for t in TOOLS}
-READ_TOOLS = {"list_files", "read_file", "search"}
+TOOL_NAMES = {t["function"]["name"] for t in [*TOOLS, READ_OUTPUT]}
+READ_TOOLS = {"list_files", "read_file", "search", "read_output"}
 
 
 def text_tool_calls(text: str) -> list[dict]:
@@ -494,11 +601,11 @@ def split_text_tool_calls(text: str) -> tuple[str, list[dict]]:
     return text, []
 
 
-def complete(http: httpx.Client, model: str, messages: list, ui: UI) -> dict:
+def complete(http: httpx.Client, model: str, messages: list, ui: UI, tools: list | None = None, meter: Meter | None = None) -> dict:
     """One streamed model turn. Prints text as it arrives; returns the assistant message (with tool_calls)."""
-    text, calls = [], {}
+    text, calls, usage, ctx, tools = [], {}, None, None, tools or TOOLS
     with http.stream("POST", "/v1/chat/completions", json={
-            "model": model, "messages": messages, "tools": TOOLS, "stream": True,
+            "model": model, "messages": messages, "tools": tools, "stream": True,
             **({"temperature": TEMPERATURE} if model.startswith(("local/", "community/")) else {})}) as r:      # some providers refuse it
         if r.status_code >= 400:
             r.read()
@@ -510,6 +617,7 @@ def complete(http: httpx.Client, model: str, messages: list, ui: UI) -> dict:
                 msg = r.text
             raise RuntimeError(f"{r.status_code}: {msg}")
         for chunk in _sse(r):
+            usage, ctx = chunk.get("usage") or usage, (chunk.get("shanidar") or {}).get("context") or ctx
             for choice in chunk.get("choices", []):
                 delta = choice.get("delta") or {}
                 if delta.get("content"):
@@ -521,6 +629,8 @@ def complete(http: httpx.Client, model: str, messages: list, ui: UI) -> dict:
                     fn = tc.get("function") or {}
                     slot["name"] += fn.get("name") or ""
                     slot["arguments"] += fn.get("arguments") or ""
+    if meter:
+        meter.note(fitting.size(messages, tools), usage, ctx)
     if text:
         ui.write("\n")
     if not calls:
@@ -529,7 +639,7 @@ def complete(http: httpx.Client, model: str, messages: list, ui: UI) -> dict:
             text, calls = [prose] if prose else [], {i: {"id": None, **c} for i, c in enumerate(found)}
     msg = {"role": "assistant", "content": "".join(text) or None}
     if calls:
-        msg["tool_calls"] = [{"id": c["id"] or f"call_{i}", "type": "function",
+        msg["tool_calls"] = [{"id": c["id"] or f"call_{uuid.uuid4().hex[:8]}_{i}", "type": "function",
                               "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}}
                              for i, c in sorted(calls.items())]
     return msg
@@ -586,12 +696,26 @@ def only_announced(text: str) -> bool:
         and "let me know" not in last[0].lower()
 
 
-def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI, request: str | None = None) -> None:
+def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI, request: str | None = None, meter: Meter | None = None) -> None:
     """Let the model work on the latest user message: call tools until it answers without tool calls."""
     pushed, before, failed_change, ws.said_no = 0, len(ws.changes.done), "", False
     change_wanted = wants_a_change(ws.named.rsplit("\n", 1)[-1] if request is None else request)
+    meter = meter or Meter(model)
     for _ in range(MAX_STEPS):
-        msg = complete(http, model, messages, ui)
+        tools = TOOLS + ([READ_OUTPUT] if ws.outputs else [])
+        for harder in (False, True):
+            sent, cut = fitted(messages, tools, meter, request or "", harder)
+            if cut and not meter.told:
+                meter.told = True
+                ui.write("(this conversation is longer than the model can take in, so older steps are sent to it in short. Here nothing is lost)\n")
+            try:
+                msg = complete(http, model, sent, ui, tools, meter)
+                break
+            except RuntimeError as e:
+                full, ctx = fitting.too_long(str(e))
+                if not full or harder:
+                    raise
+                meter.ctx = min(meter.ctx, ctx or max(fitting.LOWEST, int(fitting.size(sent, tools) * meter.per_char)))      # once more, with less
         messages.append(msg)
         if not msg.get("tool_calls"):
             said = msg.get("content") or ""
@@ -612,6 +736,10 @@ def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI, request: s
         # In a batch that mixes reads with changes/commands, run only the reads and ask for the rest again.
         defer = any(n in READ_TOOLS for n in names) and any(n not in READ_TOOLS for n in names)
         stop_reason = None
+        # what is sent besides the new results if all older steps are in short: the person's own words, and a line or two for each step
+        older = [m for m in messages[2:-1] if m["role"] != "tool"]
+        fixed = fitting.size([messages[0], messages[1], *(m for m in older if m["role"] == "user"), msg], tools) + min(meter.room // 3, 200 * len(older))
+        ws.room, got = fitting.room_for_results(fixed + 260 * len(names), meter.room), 0
         for tc in msg["tool_calls"]:
             name = tc["function"]["name"]
             if defer and name not in READ_TOOLS:
@@ -631,6 +759,10 @@ def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI, request: s
             else:
                 ui.write(f"  · {name}({_short(args)})\n")
                 result = ws.call(name, args)
+                if name in READ_TOOLS and got and got + fitting.weight(result) > ws.room:
+                    result = f"skipped: {fitting.NO_ROOM}"
+                    ui.write(f"    {result}\n")
+                got += fitting.weight(result)
                 if result.startswith(("refused:", "error:")):
                     ui.write(f"    {result.partition('. This is the file now')[0]}\n")
                     if name in ("edit_file", "write_file"):
@@ -674,7 +806,7 @@ class Session:
         self.http, self.ui, self.yes_reads = http, ui, yes_reads
         self.ws = Workspace(root, ui)
         self.offpc_ok = False
-        self.model = None
+        self.model, self.meter = None, None
         self.messages: list = []
         self.keep, self.told, self.id, self.created, self.title = save, set(), code_sessions.new_id(), time.time(), ""
         self.aside = ""                     # what happened between two messages (an undo), told to the model with the next one
@@ -750,6 +882,8 @@ class Session:
             if not self.ui.ask("!! Send your code off this PC for this session?"):
                 return False
             self.offpc_ok = True
+        if model != self.model:
+            self.meter = Meter(model)
         self.model = model
         self.ws.confirm_reads = not is_local(model) and not self.yes_reads
         if self.notes and self.ws.confirm_reads and not self.notes_may_leave:       # loaded for a model on this PC; this one is elsewhere
@@ -772,7 +906,7 @@ class Session:
         else:
             self.messages.append({"role": "user", "content": (self.notes or "") + said if first else said})
         try:
-            run_turn(self.http, self.model, self.messages, self.ws, self.ui, text)
+            run_turn(self.http, self.model, self.messages, self.ws, self.ui, text, self.meter)
         except KeyboardInterrupt:
             self.ui.write("\n(interrupted)\n")
         except (RuntimeError, httpx.HTTPError) as e:

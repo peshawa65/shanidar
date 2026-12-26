@@ -41,6 +41,10 @@ from pydantic import BaseModel, Field
 from starlette.requests import Request as StarletteRequest
 
 from shanidar.coordinator import auth, contexts, files, gateway, groups, jobs, plugins, providers
+from shanidar import fitting
+from shanidar.fitting import FULL, GIST_CHARS, KEEP_TURNS, NO_ROOM, READ_ABOUT, TOKENS_PER_CHAR  # noqa: F401
+from shanidar.fitting import gist as _gist
+from shanidar.fitting import size as _size
 from shanidar.coordinator.db import TERMINAL, now, row, tx
 
 SCHEMA = """
@@ -628,48 +632,16 @@ def _messages(run: dict, steps: list[dict]) -> list[dict]:
 
 # ---------- histories that no longer fit ----------
 
-FULL = 0.8                       # start shortening at this part of the context, because the count of tokens is an estimate
-KEEP_TURNS = 3                   # the last model steps with their results stay whole, if they fit
-TOKENS_PER_CHAR = 0.3            # per character as files.weight counts, until this run's own calls tell
 SHORTENED = "Older steps were shortened for the model, because its memory is full. Everything is still saved here."
-
-
-def _size(msgs: list[dict], schemas: list[dict]) -> int:
-    return files.weight(json.dumps([msgs, schemas], ensure_ascii=False))
 
 
 def _tokens_per_char(steps: list[dict]) -> float:
     """Measured at the last model call that says how many tokens it read."""
     for s in reversed(steps):
         d = s["data"] if s["kind"] == "model" and s["data"] else {}
-        used, chars = (d.get("usage") or {}).get("prompt_tokens"), d.get("prompt_chars")
-        if used and chars and chars > 500:
-            return min(1.5, max(0.15, used / chars))
+        if m := fitting.measured((d.get("usage") or {}).get("prompt_tokens"), d.get("prompt_chars")):
+            return m
     return TOKENS_PER_CHAR
-
-
-GIST_CHARS = 260
-
-
-def _gist(text: str, goal: str) -> str:
-    """The parts of a result that have most to do with the goal, word for word: those with the goal's words that are rare in this
-    result. Without such words, its beginning. (Seen 2026-12-24: with only the beginning left, llama3.1:8b made up the rest.)"""
-    text = re.sub(r"\A\[[^\n]*\]\n", "", text)                      # our own line about offsets
-    parts = [" ".join(p.split()) for p in re.split(r"(?<=[.!?\u061f])\s+|\n|(?<=\}),\s*", text)]
-    parts = [p for p in parts if p]
-    words = [set(re.findall(r"\w{3,}", p.lower())) for p in parts]
-    seen: dict[str, int] = {}
-    for w in (w for ws in words for w in ws):
-        seen[w] = seen.get(w, 0) + 1
-    wanted = {w for w in re.findall(r"\w{3,}", goal.lower()) if seen.get(w, 0) <= max(1, len(parts) // 4)}
-    score = [sum(1 / seen[w] for w in ws & wanted) for ws in words]
-    chosen, left = [], GIST_CHARS
-    for n in sorted(range(len(parts)), key=lambda n: (-score[n], n)):
-        if (score[n] <= 0 and chosen) or left < 40:
-            break
-        chosen.append((n, parts[n][:left]))
-        left -= len(parts[n]) + 5
-    return " ... ".join(p for _, p in sorted(chosen))
 
 
 def _line(s: dict, goal: str) -> str:
@@ -681,80 +653,23 @@ def _line(s: dict, goal: str) -> str:
             + (f", all of it: read_result with id {again['n']}" if again else "") + f". Part of it: {_gist(s['content'] or '', goal)}")
 
 
-def _room(steps: list[dict], ctx: int) -> int:
-    """How many characters a model call may have, the answer's own room left out."""
-    return int((ctx - min(MAX_TOKENS, ctx // 4)) * FULL / _tokens_per_char(steps))
-
-
 def room_for_results(run: dict, steps: list[dict], schemas: list[dict], ctx: int) -> int:
-    """How much the results of ONE model step may be together, so that the model really gets to see them. (Seen 2026-12-24: llama3.1:8b
-    asked for eight files at once; cut to fit, they were useless, and it answered nonsense.) One result always goes."""
     asked = [s for s in steps if s["kind"] == "model"][-1:]
     fixed = _size(_messages(run, asked), schemas) + 260 * len(asked and asked[0]["data"]["message"].get("tool_calls") or [])
-    return max(1500, int((_room(steps, ctx) - fixed) * 0.8))
-
-
-READ_ABOUT = 1500        # a next result is likely to be at least this long
-NO_ROOM = "not done yet: there was no room for this result. Call this tool again in your next step, with fewer calls at once."
+    return fitting.room_for_results(fixed, fitting.room(ctx, _tokens_per_char(steps)))
 
 
 def shorten(run: dict, steps: list[dict], schemas: list[dict], ctx: int, harder: bool = False) -> tuple[list[dict], dict | None]:
-    """The messages for the next model call, made to fit. Second: what was shortened, or None if nothing was.
-    From the oldest on: first results become one line each, then whole steps do. A tool call and its results always go together. The
-    last KEEP_TURNS steps are touched only if they alone are too much, and the very last one keeps at least the start of each result."""
-    msgs = _messages(run, steps)
-    room = int(_room(steps, ctx) * (0.6 if harder else 1))
-    if _size(msgs, schemas) <= room:
-        return msgs, None
-    turns: list[list[dict]] = []                                 # a model step with everything up to the next one
+    """The messages for the next model call, made to fit (fitting.fit). Second: what was shortened, or None if nothing was."""
+    turns: list[list[fitting.Part]] = []
     for s in steps:
         if s["kind"] == "model" and s["data"]:
             turns.append([])
         if turns:
-            turns[-1].append(s)
-    results: dict[int, str] = {}                                 # step id -> what is sent instead
-    dropped = 0
-
-    def build() -> list[dict]:
-        goal = run["goal"]
-        if dropped:
-            lines = []
-            for n, turn in enumerate(turns[:dropped], 1):
-                said = " ".join((turn[0]["data"]["message"].get("content") or "").split())[:150]
-                lines += [f"{n}. {said}".rstrip()] + [f"   {_line(s, run['goal'])}" for s in turn if s["kind"] == "tool"]
-            total = "\n".join(lines)
-            if len(total) > room // 3:                           # many steps: the newest of these lines matter most
-                total = "(the first ones are left out)\n" + total[-(room // 3):].split("\n", 1)[-1]
-            goal += (f"\n\n[Your first {dropped} steps, shortened because there was no room for all of it. Never guess what is missing: call "
-                     f"the tool again if you need more.\n{total}\n]")
-        out = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": goal}]
-        for turn in turns[dropped:]:
-            for s in turn:
-                out += [{**m, "content": results[s["id"]]} for m in _step_messages(s)] if s["id"] in results else _step_messages(s)
-        return out
-
-    def fits() -> bool:
-        return _size(build(), schemas) <= room
-    for keep in (KEEP_TURNS, 1):
-        older = turns[:-keep]
-        for s in (s for turn in older for s in turn if s["kind"] == "tool" and len(s["content"] or "") > 300):
-            if s["id"] not in results:
-                results[s["id"]] = f"[shortened: {_line(s, run['goal'])}. Never guess the rest: call the tool again if you need it]"
-                if fits():
-                    break
-        while not fits() and dropped < len(older):
-            dropped += 1
-        if fits():
-            break
-    if not fits() and turns:                                     # the last step alone is too much
-        last = [s for s in turns[-1] if s["kind"] == "tool" and len(s["content"] or "") > 300]
-        over = _size(build(), schemas) - room
-        each = max(150, (sum(len(s["content"][:RESULT_CHARS]) for s in last) - over) // max(1, len(last)) - 80)
-        for s in last:
-            if len(s["content"]) > each:
-                results[s["id"]] = f"[shortened: the first {each} of {len(s['content']):,} characters]\n{s['content'][:each]}"
-    gone = {s["id"] for turn in turns[:dropped] for s in turn if s["kind"] == "tool"}
-    return build(), {"results": len(set(results) - gone), "steps": dropped, "step_ids": sorted(set(results) | gone)}
+            kind = s["kind"] if s["kind"] in ("model", "tool") else "nudge"
+            turns[-1] += [fitting.Part(kind, s["id"], m, lambda s=s: _line(s, run["goal"])) for m in _step_messages(s)]
+    room = int(fitting.room(ctx, _tokens_per_char(steps)) * (0.6 if harder else 1))
+    return fitting.fit({"role": "system", "content": SYSTEM}, {"role": "user", "content": run["goal"]}, turns, schemas, room)
 
 
 def _note_shortened(conn, run_id: int, steps: list[dict], cut: dict) -> None:

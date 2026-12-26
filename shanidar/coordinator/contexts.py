@@ -3,6 +3,7 @@ the same model can have different sizes on different PCs. Agents use it to short
 import re
 
 from shanidar.coordinator import providers, scheduler
+from shanidar.fitting import HIGHEST, LOWEST, UNKNOWN_HERE, UNKNOWN_PROVIDER, too_long  # noqa: F401
 from shanidar.coordinator.db import now, row, tx
 
 SCHEMA = """
@@ -14,8 +15,6 @@ CREATE TABLE IF NOT EXISTS model_contexts (
     PRIMARY KEY (worker_id, model)
 );
 """
-UNKNOWN_HERE, UNKNOWN_PROVIDER = 4096, 32_000     # until someone reported it: Ollama's usual size, and what about every provider offers
-LOWEST, HIGHEST = 2048, 4_000_000                 # a report outside this is a mistake (or a joke by a volunteer's PC)
 
 
 def init(conn) -> None:
@@ -58,16 +57,3 @@ def known(conn, user_id: int, model_id: str, private: bool) -> int | None:
 
 def assumed(model_id: str) -> int:
     return UNKNOWN_PROVIDER if providers.route(model_id).kind == "provider" else UNKNOWN_HERE
-
-
-_TOO_LONG = re.compile(r"context[ _-]?(length|size|window)|too many tokens|(prompt|input|request|message)[^.]{0,40} too long|maximum.{0,20}tokens|n_ctx", re.I)
-_SIZE = re.compile(r"(?:maximum context length is|context (?:size|length|window)(?: of)?[^0-9]{0,20}|n_ctx\W{0,4})\s*(\d[\d,]{3,8})", re.I)
-
-
-def too_long(error: str) -> tuple[bool, int | None]:
-    """Does this error say that the text didn't fit? And how much would have, if it says so."""
-    if not _TOO_LONG.search(error or ""):
-        return False, None
-    m = _SIZE.search(error)
-    size = int(m[1].replace(",", "")) if m else None
-    return True, size if size and LOWEST <= size <= HIGHEST else None

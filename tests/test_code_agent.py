@@ -112,7 +112,7 @@ def test_run_command_with_approval_timeout_and_truncation(proj, monkeypatch):
     assert "timed out after 1s" in r
     monkeypatch.setattr(code, "MAX_OUTPUT", 200)
     r = ws.call("run_command", {"command": f'"{sys.executable}" -c "print(\'x\' * 5000)"'})
-    assert "characters cut" in r and len(r) < 400
+    assert "kept as output 1" in r and "long line, cut" in r and len(r) < 1000
 
 
 def test_offpc_model_needs_one_confirmation_and_read_approval(proj):

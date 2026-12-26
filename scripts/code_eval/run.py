@@ -1,6 +1,7 @@
 """Measure `shanidar code` on the fixed tasks in tasks.py, with a model on this PC (through Ollama).
 
     uv run python scripts/code_eval/run.py --model qwen2.5-coder:7b --runs 3 --out results.jsonl
+    uv run python scripts/code_eval/run.py --set check --runs 3 --out check.jsonl     # tasks nobody looks into: for the final number
     uv run python scripts/code_eval/run.py --show results.jsonl [other.jsonl]        # tables, side by side
 
 The assistant works in a throwaway folder and gets a "yes" for every change there. Programs, the assistant's as well as the check, run only
@@ -28,13 +29,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import httpx                                                   # noqa: E402
 import psutil                                                  # noqa: E402
-from tasks import TASKS                                        # noqa: E402
+from tasks import LONG, TASKS                                  # noqa: E402
+from tasks_check import CHECK                                  # noqa: E402
 
 from shanidar.cli import code                                  # noqa: E402
 from shanidar.coordinator import gateway                       # noqa: E402
 from shanidar.runner import ossandbox, store, together         # noqa: E402
 from shanidar.worker import runners                            # noqa: E402
 
+SETS = {"tasks": TASKS, "long": LONG, "check": CHECK}
 OLLAMA, LIMIT_S = "http://localhost:11434", 150
 PYTHON = re.compile(r"(?:python3?|py) (?:\./)?([\w/\\-]+\.py)")
 
@@ -160,6 +163,7 @@ def main() -> None:
     p.add_argument("--out", type=Path)
     p.add_argument("--show", type=Path, nargs="+")
     p.add_argument("--one", help=argparse.SUPPRESS)
+    p.add_argument("--set", choices=SETS, default="tasks", help="tasks: for working on the assistant; long: bigger than the context; check: only to check a finished version")
     p.add_argument("--on-battery", action="store_true", help="measure anyway")
     p.add_argument("--ctx", type=int, help="the model's context in tokens (default: what Ollama chooses)")
     p.add_argument("--seed", type=int, default=1, help="the seed of the first run (default 1)")
@@ -174,7 +178,7 @@ def main() -> None:
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir()
         try:
-            print("@@RESULT" + json.dumps(one(next(t for t in TASKS if t.name == a.one), a.model, folder, a.seed, a.ctx)))
+            print("@@RESULT" + json.dumps(one(next(t for s in SETS.values() for t in s if t.name == a.one), a.model, folder, a.seed, a.ctx)))
         finally:
             shutil.rmtree(folder, ignore_errors=True)
         return
@@ -184,7 +188,8 @@ def main() -> None:
     state = ossandbox.status()
     if not state.get("ok"):
         sys.exit(f"not run: programs written by a model only run in the sandbox, and it can't be used here ({state.get('reason')})")
-    names = [n for n in (a.only or "").split(",") if n] or [t.name for t in TASKS]
+    names = [n for n in (a.only or "").split(",") if n] or [t.name for t in SETS[a.set]]
+    hidden = {t.name for t in CHECK}
     for n in range(a.runs):
         for name in names:
             t0, r = time.time(), None
@@ -203,6 +208,8 @@ def main() -> None:
             except subprocess.TimeoutExpired:
                 r = {"why": f"no end after {LIMIT_S} s"}
             r = {"task": name, "model": a.model, "seed": a.seed + n, "ok": False, "seconds": round(time.time() - t0, 1), "changed": False, "log": "", **r}
+            if name in hidden:                                     # see tasks_check.py
+                r.update(log="", why="")
             print(f"{n + 1} {name:<10} {'right' if r['ok'] else 'WRONG'} {r['seconds']:>6} s  {r.get('tools', 0)} tools  {r['why']}", flush=True)
             if a.out:
                 with open(a.out, "a", encoding="utf-8") as f:

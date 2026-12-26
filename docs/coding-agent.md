@@ -66,11 +66,11 @@ unless you pass `--yes-reads`. With `local/` models, reads are free.
 | Tool | What it does | Asks you? |
 | --- | --- | --- |
 | `list_files` | recursive listing (max 400 entries) | no (local model) |
-| `read_file` | numbered lines, `offset`/`limit`, refuses binary files | no (local model) |
+| `read_file` | numbered lines, `offset`/`limit`; long files in pieces that fit the model, refuses binary files | no (local model) |
 | `search` | regular-expression search over files, optional `glob` (max 100 matches) | no (local model) |
 | `write_file` | create/overwrite a file — shows a diff first | **every time** |
 | `edit_file` | replace **one exact** occurrence of `old_string` — shows a diff | **every time** |
-| `run_command` | shell command in the project folder (`cmd.exe` on Windows, `sh` elsewhere), timeout 120 s (max 600), output cut to 10,000 characters | **every time** |
+| `run_command` | shell command in the project folder (`cmd.exe` on Windows, `sh` elsewhere), timeout 120 s (max 600); of a long output the model gets the start, the end and the lines that look like errors, and can read the rest | **every time** |
 
 Only `y`/`yes` approves; Enter, anything else, or end of input means no.
 
@@ -92,6 +92,19 @@ Whoever wrote the project wrote that text, not you, and it could be hostile. So 
 
 These rules are in the program, not just in what the model is told. A hostile file can still talk a model into *proposing* something bad,
 so read what you approve.
+
+## Long sessions, long files, long output
+
+A model can only take in so much at once (its context; often 4,096 tokens with Ollama, which is a few pages). The assistant asks the PC that runs the model how
+much that is, and then:
+
+- **A long conversation:** the oldest results are sent as one line each, then whole older steps. What **you** wrote is always sent in full. You see a line when it
+  starts. Your session itself, and what is saved, stays complete.
+- **A long file** is read in pieces of whole lines, and the model is told where to read on.
+- **A long output of a command:** the model gets its start, its end and the lines that look like errors, with their line numbers, and can read the rest
+  (`read_output`). The whole output is kept in memory until you leave; it isn't saved.
+
+Shortening is done by fixed rules, not by a model, so nothing is made up. The same rules are used for agents (`shanidar/fitting.py`).
 
 ## Safety rules
 
@@ -161,7 +174,11 @@ your PC, several times, in throwaway folders. Programs run only inside Shanidar'
 A bigger context (8,192 instead of 4,096 tokens) made no difference: these tasks are small, and the longest prompt had 2,453 tokens. So a
 7B model still gets most of these small tasks wrong. Check what it does, and use a bigger model for anything that matters.
 
-We improved the assistant while looking at these same ten tasks, so it may do worse on others. New tasks that it hasn't been tuned on are still missing.
+We improved the assistant while looking at these same ten tasks, so it may do worse on others. The `check` set below hasn't been measured yet.
+
+There are three sets: `tasks` (the ten above, for working on the assistant), `long` (two that are bigger than a small context) and `check`: twelve others that
+are only used to check a finished version. Of those, no log is stored, so that nobody improves the assistant for exactly these. From now on we quote the
+number of the `check` set.
 
 ## Where the ideas come from
 

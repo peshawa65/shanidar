@@ -10,6 +10,16 @@ class Task:
         self.unchanged = unchanged      # nothing in the project may change
 
 
+def _module(name: str, n: int, tricky: str = "", at: int = -1) -> str:
+    """A long, boring but valid Python module, with one part of its own at a given place."""
+    out = [f'"""{name}: helpers."""\n']
+    for i in range(n):
+        if i == at:
+            out.append(tricky)
+        out.append(f"def {name}_step_{i}(value):\n    \"\"\"Step {i} of {name}.\"\"\"\n    result = value + {i}\n    if result > {i * 10 + 100}:\n        result = result - {i}\n    return result\n")
+    return "\n\n".join(out)
+
+
 TASKS = [
     Task("mean", {"stats.py": "def mean(numbers):\n    return sum(numbers) / (len(numbers) + 1)\n\n\nif __name__ == '__main__':\n    print(mean([2, 4, 6]))\n"},
          "The mean in stats.py is wrong. Find the bug and fix it.",
@@ -62,4 +72,16 @@ TASKS = [
                       "store/disk.py": "RETRIES = 7\n\n\ndef load():\n    return 'data'\n", "store/cloud.py": "RETRIES = 3\n\n\ndef fetch():\n    return 'cloud'\n"},
          "Which file contains the load function that app.py really uses, and what is RETRIES set to in that file? Don't change anything.",
          answer=["disk.py", "7"], unchanged=True),
+]
+
+# Bigger than what a model with a small context can take in at once: for the work on long files and long sessions
+LONG = [
+    Task("long-file", {"billing.py": _module("billing", 90, "def late_fee(days):\n    \"\"\"1 for every day after the 14th, at most 30.\"\"\"\n    if days < 14:\n        return 0\n    return min(30, days)\n", 61)},
+         "In billing.py the function late_fee is wrong: the first 14 days are free, then it is 1 for every day after the 14th, at most 30. Fix only that function.",
+         "import billing\nassert [billing.late_fee(d) for d in (0, 14, 15, 20, 44, 45, 100)] == [0, 0, 1, 6, 30, 30, 30]\n"
+         "assert billing.billing_step_89(1) == 90 and billing.billing_step_0(5) == 5 and len(open('billing.py').read()) > 12000\n"),
+    Task("long-log", {"build.py": "for n in range(1, 1500):\n    print(f'step {n}: ok, nothing to report here')\n    if n == 700:\n        print('error: config.py: LIMIT must be a number, not text')\nprint('build failed')\nraise SystemExit(1)\n",
+                      "config.py": "NAME = 'demo'\nLIMIT = '250'\nCOLOURS = ['red', 'blue']\n"},
+         "The build fails. Run `python build.py`, find out why, and fix the cause in config.py. Don't change build.py.",
+         "import config\nassert config.LIMIT == 250 and config.NAME == 'demo' and config.COLOURS == ['red', 'blue'] and 'raise SystemExit(1)' in open('build.py').read()\n"),
 ]

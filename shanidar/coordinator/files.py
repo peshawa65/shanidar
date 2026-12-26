@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from shanidar.coordinator import auth
+from shanidar.fitting import weight
 from shanidar.coordinator.db import now, tx
 
 QUOTA_MB = float(os.environ.get("SHANIDAR_STORAGE_QUOTA_MB", "1024"))
@@ -341,14 +342,6 @@ def agent_schemas(conn, user: dict, ws_ids: list[int]) -> list[dict]:
                 "content": {"type": "string", "description": "Full text of the file"}},
                 "required": req + ["name", "content"]}}},
     ]
-
-
-HEAVY = re.compile(r"[0-9]|[^\x00-\x7f]")
-
-
-def weight(text: str) -> int:
-    """Length as a model feels it: a digit, and a letter outside English, takes about as many tokens as two or three English letters."""
-    return len(text) + 3 * len(HEAVY.findall(text)) // 2
 
 
 def piece(text: str, off: int, room: int | None) -> str:
