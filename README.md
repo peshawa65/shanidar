@@ -157,6 +157,9 @@ Planned or in progress, not done yet:
 - Object storage, multiple coordinators, region-aware scheduling, macOS workers tested on real hardware.
 - Training/fine-tuning at scale; today Labs runs a small demo classifier.
 
+The bigger goals, such as training your own specialised model and voice recognition for languages that have little of it, are in
+[Where Shanidar is going](docs/vision.md).
+
 ## Documentation
 
 - [Writing plugins](docs/plugins.md): the script contract, sandbox limits, private vs public and review
