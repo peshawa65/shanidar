@@ -332,4 +332,6 @@ def test_package_zip_is_an_allowlist(tmp_path, monkeypatch):
     for rel in planted:
         assert f"shanidar-src/{rel}" not in names
     assert "shanidar-src/shanidar/coordinator/static/index.html" in names
+    fonts = [n for n in names if "/static/fonts/" in n]
+    assert sum(n.endswith(".woff2") for n in fonts) == 21 and sum("/OFL-" in n for n in fonts) == 2
     assert all(n.endswith(".py") or n.endswith("pyproject.toml") or "/coordinator/static/" in n for n in names)

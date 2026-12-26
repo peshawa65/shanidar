@@ -117,7 +117,9 @@ def publishable(p: Path) -> bool:
     rel = p.relative_to(REPO / "shanidar")
     if p.suffix == ".py":
         return True
-    return rel.parts[:2] == ("coordinator", "static") and p.suffix.lower() in STATIC_UI_SUFFIXES
+    if rel.parts[:2] != ("coordinator", "static"):
+        return False
+    return p.suffix.lower() in STATIC_UI_SUFFIXES or (rel.parts[2] == "fonts" and p.name.startswith("OFL-"))     # their licences go with them
 
 
 def package_zip() -> bytes:

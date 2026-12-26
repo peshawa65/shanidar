@@ -21,6 +21,9 @@ from shanidar.coordinator.db import Database, log_event, now, row, tx
 from shanidar.coordinator.storage import Storage
 
 STATIC = Path(__file__).parent / "static"
+# The browser itself refuses anything the page would load from, or send to, another address. A chat on someone's own PC stays unseen by others.
+PAGE_RULES = ("default-src 'self' 'unsafe-inline' data: blob:; connect-src 'self'; object-src 'none'; "
+              "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
 
 # ---------- request bodies ----------
@@ -190,7 +193,17 @@ def _routes(app: FastAPI) -> None:
     @app.get("/", include_in_schema=False)
     def index():
         # no-cache: browsers revalidate, so users never keep a stale UI after an update
-        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache", "Content-Security-Policy": PAGE_RULES})
+
+    fonts = {p.name: p for p in (STATIC / "fonts").glob("*")}
+
+    @app.get("/fonts/{name}", include_in_schema=False)
+    def font(name: str):
+        if name not in fonts:
+            raise HTTPException(404, "no such font")
+        # a changed font gets a new name, so browsers may keep it for good
+        return FileResponse(fonts[name], media_type="font/woff2" if name.endswith(".woff2") else "text/plain; charset=utf-8",
+                            headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
     @app.get("/health")
     def health():

@@ -6,10 +6,31 @@
 <meta name="theme-color" content="#17191E">
 <title>Shanidar</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Crect width='256' height='256' rx='56' fill='%2317191E'/%3E%3Cg transform='translate(128 128) scale(.72) translate(-128 -128)'%3E%3Cpath d='M74 210V176A54 54 0 0 1 109.25 125.36L96.28 76.95A104 104 0 0 0 24 176V210ZM232 210V176A104 104 0 0 0 159.72 76.95L146.75 125.36A54 54 0 0 1 182 176V210Z' fill='%23F4F0E6'/%3E%3Cpath d='M154.72 56.96A122 122 0 0 0 101.28 56.96L123.6 140.27A36 36 0 0 1 132.4 140.27Z' fill='%23C98A1B'/%3E%3C/g%3E%3C/svg%3E">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@85,600;85,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
 <style>
+/* Fonts from this server (static/fonts, licences next to them), so no visitor's browser asks another one. The browser loads only the files
+   for letters the page has. Other scripts, and every text until a font is there, use the system's fonts. */
+@font-face { font-family: "Archivo"; font-weight: 600 700; font-stretch: 85%; font-display: swap; src: url(/fonts/archivo-v25-w85-vietnamese.woff2) format("woff2"); unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB; }
+@font-face { font-family: "Archivo"; font-weight: 600 700; font-stretch: 85%; font-display: swap; src: url(/fonts/archivo-v25-w85-latin-ext.woff2) format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Archivo"; font-weight: 600 700; font-stretch: 85%; font-display: swap; src: url(/fonts/archivo-v25-w85-latin.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 400; font-display: swap; src: url(/fonts/ibm-plex-mono-v23-400-cyrillic-ext.woff2) format("woff2"); unicode-range: U+0460-052F, U+1C80-1C8A, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F; }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 400; font-display: swap; src: url(/fonts/ibm-plex-mono-v23-400-cyrillic.woff2) format("woff2"); unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 400; font-display: swap; src: url(/fonts/ibm-plex-mono-v23-400-symbols2.woff2) format("woff2"); unicode-range: U+2000-2001, U+2004-2008, U+200A, U+23B8-23BD, U+2500-259F; }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 400; font-display: swap; src: url(/fonts/ibm-plex-mono-v23-400-vietnamese.woff2) format("woff2"); unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB; }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 400; font-display: swap; src: url(/fonts/ibm-plex-mono-v23-400-latin-ext.woff2) format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 400; font-display: swap; src: url(/fonts/ibm-plex-mono-v23-400-latin.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 500; font-display: swap; src: url(/fonts/ibm-plex-mono-v23-500-cyrillic-ext.woff2) format("woff2"); unicode-range: U+0460-052F, U+1C80-1C8A, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F; }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 500; font-display: swap; src: url(/fonts/ibm-plex-mono-v23-500-cyrillic.woff2) format("woff2"); unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 500; font-display: swap; src: url(/fonts/ibm-plex-mono-v23-500-symbols2.woff2) format("woff2"); unicode-range: U+2000-2001, U+2004-2008, U+200A, U+23B8-23BD, U+2500-259F; }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 500; font-display: swap; src: url(/fonts/ibm-plex-mono-v23-500-vietnamese.woff2) format("woff2"); unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB; }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 500; font-display: swap; src: url(/fonts/ibm-plex-mono-v23-500-latin-ext.woff2) format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 500; font-display: swap; src: url(/fonts/ibm-plex-mono-v23-500-latin.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "IBM Plex Sans"; font-weight: 400 600; font-stretch: 100%; font-display: swap; src: url(/fonts/ibm-plex-sans-v23-cyrillic-ext.woff2) format("woff2"); unicode-range: U+0460-052F, U+1C80-1C8A, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F; }
+@font-face { font-family: "IBM Plex Sans"; font-weight: 400 600; font-stretch: 100%; font-display: swap; src: url(/fonts/ibm-plex-sans-v23-cyrillic.woff2) format("woff2"); unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: "IBM Plex Sans"; font-weight: 400 600; font-stretch: 100%; font-display: swap; src: url(/fonts/ibm-plex-sans-v23-greek.woff2) format("woff2"); unicode-range: U+0370-0377, U+037A-037F, U+0384-038A, U+038C, U+038E-03A1, U+03A3-03FF; }
+@font-face { font-family: "IBM Plex Sans"; font-weight: 400 600; font-stretch: 100%; font-display: swap; src: url(/fonts/ibm-plex-sans-v23-vietnamese.woff2) format("woff2"); unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB; }
+@font-face { font-family: "IBM Plex Sans"; font-weight: 400 600; font-stretch: 100%; font-display: swap; src: url(/fonts/ibm-plex-sans-v23-latin-ext.woff2) format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "IBM Plex Sans"; font-weight: 400 600; font-stretch: 100%; font-display: swap; src: url(/fonts/ibm-plex-sans-v23-latin.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+
 /* Shanidar UI v2: Swiss minimal (brand/ui-direction.md).
    Basalt does the work; ochre appears once per view as the "keystone" (the key number or best result). */
 :root {
@@ -1284,7 +1305,7 @@ let ME = null;
 let stoneN = 0;
 function STONE(what) {
   const W = 'M174.6 211.1L154.3 123.4A212 212 0 0 1 249.7 123.4L229.4 211.1Z', id = 'stone' + ++stoneN, [look, up, mouth, full] =
-    { files: [12, 0, 'q16 14 32 0', 1], jobs: [0, 0, 'q16 14 32 0', 0], computers: [12, -2, 'q16 14 32 0', 0], search: [14, -4, 'm4 4h22', 1], offline: [8, 10, 'm1 9q15 -12 30 0', 0], on: [0, 0, 'q16 14 32 0', 1], off: [0, 0, 'q16 14 32 0', 0] }[what];
+    { files: [12, 0, 'q16 14 32 0', 1], jobs: [0, 0, 'q16 14 32 0', 0], computers: [12, -2, 'q16 14 32 0', 0], knowledge: [12, 0, 'q16 14 32 0', 1], labs: [12, -4, 'q16 14 32 0', 1], tasks: [12, -2, 'q16 14 32 0', 1], plugins: [12, 0, 'q16 14 32 0', 1], search: [14, -4, 'm4 4h22', 1], offline: [8, 10, 'm1 9q15 -12 30 0', 0], on: [0, 0, 'q16 14 32 0', 1], off: [0, 0, 'q16 14 32 0', 0] }[what];
   const line = (d, c, w, more = '') => `<path d="${d}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" ${more}/>`, eye = 'var(--bg)', soft = 'var(--muted)', y = 252 + up;
   const eyes = [150, 254].map(x => x + look).map(x => what === 'jobs' ? line(`M${x - 14} ${y + 2}q14 9 28 0`, eye, 8) : `<ellipse cx="${x}" cy="${y}" rx="${what === 'offline' ? 11 : 13}" ry="${what === 'offline' ? 14 : 18}" fill="${eye}"/>`).join('');
   const stone = `<mask id="${id}" maskUnits="userSpaceOnUse" x="0" y="90" width="400" height="280"><path d="M0 90h400v280H0z" fill="#fff"/><path d="${W}" stroke="#000" stroke-width="30" stroke-linejoin="round"/></mask>
@@ -1295,6 +1316,10 @@ function STONE(what) {
     files: () => line('M348 326V196a14 14 0 0 1 14-14h50l22 26h74a14 14 0 0 1 14 14v104z', soft, 8, dots),
     jobs: () => line('M352 152h160v30h-160zM352 214h160v30h-160zM352 276h160v30h-160z', soft, 8, dots),
     computers: () => line('M358 172h148a12 12 0 0 1 12 12v100a12 12 0 0 1-12 12H358a12 12 0 0 1-12-12V184a12 12 0 0 1 12-12zM432 296v20M394 318h76', soft, 8) + line('M404 238q12 8 24 0M440 238q12 8 24 0', soft, 7),
+    knowledge: () => line('M438 208C412 190 376 188 346 196V304C376 296 412 298 438 316C464 298 500 296 530 304V196C500 188 464 190 438 208V316', soft, 8, dots),
+    labs: () => line('M352 164V312H528M380 280L420 236L458 254L512 184', soft, 8, dots),
+    tasks: () => line('M372 146H508a14 14 0 0 1 14 14V312H358V160a14 14 0 0 1 14-14z', soft, 8, dots) + line('M382 178h18v18h-18zM424 187h70M382 222h18v18h-18zM424 231h70M382 266h18v18h-18zM424 275h70', soft, 6),
+    plugins: () => line('M360 204h44a24 24 0 1 1 36 0h44v36a24 24 0 1 1 0 36v38H360z', soft, 8, dots),
     search: () => line('M364 180a56 56 0 1 0 112 0a56 56 0 1 0-112 0M462 222l52 54', soft, 12),
     offline: () => line('M536 290h-62M474 262v56h-22a28 28 0 0 1 0-56zM424 276h-14M424 304h-14M334 262v56h22a28 28 0 0 0 0-56z', soft, 10) }[what]();
   return `<svg class="stone" viewBox="20 114 520 222" aria-hidden="true">${line('M24 330H536', soft, 5)}<g transform="translate(20 62) scale(.74)">${stone}</g>${thing}</svg>`;
@@ -1778,7 +1803,7 @@ async function renderKnowledge(first) {
   const box = $('#kn-detail'), c = knDetail;
   if (!c) {
     knBuiltFor = null;
-    box.innerHTML = `<div class="empty">${MARK()}<h3>Ask questions about your own documents</h3><p>Make a collection from one of your workspaces: lecture notes, guidelines, reports or a syllabus. Shanidar reads the files, then answers your questions from them and shows where each answer came from.</p><button class="btn primary" type="button" data-kn-new>${ICON('plus')}New collection</button></div>`;
+    box.innerHTML = `<div class="empty">${STONE('knowledge')}<h3>Ask questions about your own documents</h3><p>Make a collection from one of your workspaces: lecture notes, guidelines, reports or a syllabus. Shanidar reads the files, then answers your questions from them and shows where each answer came from.</p><button class="btn primary" type="button" data-kn-new>${ICON('plus')}New collection</button></div>`;
     return;
   }
   if (!fsList?.length) { try { fsList = await api('/files/workspaces'); } catch {} }
@@ -1995,7 +2020,7 @@ const EVT = { submitted: 'Submitted', leased: 'Started', checkpoint: 'Checkpoint
 function renderExp(j, all) {
   const box = $('#exp');
   if (!j) {
-    box.innerHTML = `<div class="empty">${MARK()}<h3>${all.length ? 'Pick an experiment' : 'No experiments yet'}</h3><p>${all.length ? 'Choose one from the list to see how it went.' : 'Train your first model on community computers. It takes about a minute once a computer picks it up.'}</p>${all.length ? '' : `<button class="btn primary" type="button" id="empty-new">${ICON('plus')}New experiment</button>`}</div>`;
+    box.innerHTML = `<div class="empty">${STONE('labs')}<h3>${all.length ? 'Pick an experiment' : 'No experiments yet'}</h3><p>${all.length ? 'Choose one from the list to see how it went.' : 'Train your first model on community computers. It takes about a minute once a computer picks it up.'}</p>${all.length ? '' : `<button class="btn primary" type="button" id="empty-new">${ICON('plus')}New experiment</button>`}</div>`;
     box.querySelector('#empty-new')?.addEventListener('click', () => $('#new-exp').click());
     return;
   }
@@ -2437,7 +2462,7 @@ function savedLine(r) {
 async function renderAgentDetail(force) {
   const box = $('#ag-detail');
   if (!agSel) {
-    box.innerHTML = `<div class="empty">${MARK()}<h3>No task selected</h3><p>Start a task, or pick one from the list.</p><button class="btn primary" type="button" id="ag-empty-new">${ICON('plus')}New task</button></div>`;
+    box.innerHTML = `<div class="empty">${STONE('tasks')}<h3>No task selected</h3><p>Start a task, or pick one from the list.</p><button class="btn primary" type="button" id="ag-empty-new">${ICON('plus')}New task</button></div>`;
     box.querySelector('#ag-empty-new').onclick = () => openAgentDialog();
     return;
   }
@@ -3228,7 +3253,7 @@ async function renderPlugins(first) {
         <span class="pl-desc">${esc(p.description || 'No description.')}</span>
         <span class="pl-meta"><span>by ${esc(p.owner || 'unknown')}</span><span>${esc(p.license)}</span><span>${plural(p.installs, 'install')}</span><span>${plural(p.runs, 'run')}</span>${p.forked_from ? `<span>forked from ${esc(p.forked_from)}</span>` : ''}</span>
       </button></li>`).join('')
-      : `<li><div class="empty">${pl.q ? STONE('search') : MARK()}<h3>${pl.q ? 'Nothing found' : 'Nothing here yet'}</h3><p>${emptyMsg}</p>${pl.q ? '' : `<button class="btn primary" type="button" data-new-plugin>${ICON('plus')}New plugin</button>`}</div></li>`;
+      : `<li><div class="empty">${STONE(pl.q ? 'search' : 'plugins')}<h3>${pl.q ? 'Nothing found' : 'Nothing here yet'}</h3><p>${emptyMsg}</p>${pl.q ? '' : `<button class="btn primary" type="button" data-new-plugin>${ICON('plus')}New plugin</button>`}</div></li>`;
     $$('#pl-list [data-slug]').forEach(b => b.onclick = () => openPlugin(b.dataset.slug));
     $('#pl-list [data-new-plugin]')?.addEventListener('click', () => openEditor());
   }
