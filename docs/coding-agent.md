@@ -10,8 +10,45 @@ shanidar code --model local/llama3.1:8b
 shanidar code --model openai/gpt-4o-mini        # code leaves your PC: warning + one confirmation
 ```
 
-Set a different default with `SHANIDAR_CODE_MODEL`. In the interactive session: `/model [name]` shows or switches
-the model, `/clear` forgets the conversation, `/exit` quits. The conversation is kept in memory only.
+Set a different default with `SHANIDAR_CODE_MODEL`.
+
+In the interactive session:
+
+| Command | What it does |
+| --- | --- |
+| `/undo`, `/undo answer` | takes back the last change, or everything the last answer changed |
+| `/diff` | shows what the assistant changed in this session |
+| `/sessions`, `/forget NUMBER` | lists the saved sessions of this project, or deletes one |
+| `/model [name]` | shows or switches the model |
+| `/clear` | starts a new conversation; changes in your files stay |
+| `/help`, `/exit` | |
+
+## Taking changes back
+
+`/undo` works without git. It puts a file back only if it is still exactly as the assistant left it. If you or a command changed it since, it
+says so and touches nothing. The assistant is told what you took back.
+
+**Not covered:** what a command did (`run_command`), such as a formatter or a program that writes files.
+
+## Saved sessions
+
+Sessions are saved **on this PC only**, in `~/.shanidar/code`, readable by you only. They contain the conversation, including the parts of
+your files the assistant read, and what `/undo` needs.
+
+```
+shanidar code --continue        # go on with the last session of this project
+shanidar code --continue ?      # choose from the list
+shanidar code --sessions        # the list
+shanidar code --forget 2        # delete one (or: all)
+shanidar code --no-save         # don't save this one
+```
+
+- **Secrets:** what came from files that look like secrets (`.env*`, `*.key`, `*.pem`) isn't saved, and neither are the values in them where
+  they turn up again. You see a line saying so. A password that you type into your message yourself, or that stands in an ordinary file,
+  can't be recognised and is saved.
+- Sessions are never sent anywhere by themselves and are never used for training. If you continue one with a model that isn't on this PC, you
+  are asked first, because the conversation so far goes there too.
+- They stay until you delete them.
 
 ## Where things run
 
@@ -58,6 +95,9 @@ so read what you approve.
 
 ## Safety rules
 
+- A file that exists is only overwritten as a whole if the assistant has read it. Line ends stay as they are, and files that aren't UTF-8 text
+  are not changed.
+
 - Paths outside the folder are refused (`..`, absolute paths, and symlinks that point out — paths are resolved
   before the check, and listings/searches never descend into symlinked folders).
 - Hidden unless you name them in your own message: `.git`, `.venv`, `venv`, `node_modules`, `__pycache__`,
@@ -99,6 +139,16 @@ rule from `AGENTS.md` in any run.
 Honest takeaway: 7–8B local models are good enough for small, well-described fixes, not for real refactors.
 Bigger local models (needs more VRAM, e.g. a 16 GB card) or a provider model via your own key do much better;
 the CLI is the same either way.
+
+## How we measure it
+
+`scripts/code_eval` has ten small tasks, each with a check that decides right or wrong. `run.py` lets the assistant solve them with a model on
+your PC, several times, in throwaway folders. Programs run only inside Shanidar's own sandbox, because a model wrote them.
+
+## Where the ideas come from
+
+Working in the terminal like this was made popular by Claude Code. Some ideas, such as shortening long histories and reading `AGENTS.md`, we also saw in
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (MIT licence). The code here is our own.
 
 ## Tests
 

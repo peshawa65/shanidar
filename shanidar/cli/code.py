@@ -7,13 +7,13 @@ code leaves the PC). The TOOLS always run here, in the CLI, inside the folder th
   run_command                     show the command, ask y/n every time; timeout + output truncation
 Paths outside the folder are refused, symlinks are never followed out of it, and .git/.venv/node_modules
 and secret-looking files (.env*, *.key, *.pem) are hidden unless the user names them in their own message.
-The conversation is kept in memory only.
+Every change is remembered until you leave, so /undo can take it back without git (changes.py). The conversation is saved on this PC only
+(code_sessions.py), unless --no-save.
 
 AGENTS.md in that folder, if there is one, is given to the model as notes from the project. It is text by whoever wrote the
 project, not by the user, so nothing in it counts as the user's word: it unlocks no hidden file and answers no question, and the
 model and the PC it runs on are chosen by the user alone. Those rules are in the code here, not in what the model is told.
 """
-import difflib
 import fnmatch
 import json
 import os
@@ -22,9 +22,13 @@ import re
 import secrets
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import httpx
+
+from shanidar.cli import code_sessions
+from shanidar.cli.changes import CantUndo, Changes, diff, read
 
 DEFAULT_MODEL = os.environ.get("SHANIDAR_CODE_MODEL", "local/qwen2.5-coder:7b")
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache"}
@@ -102,6 +106,11 @@ class Workspace:
         self.ui = ui
         self.confirm_reads = confirm_reads  # True when the model is off this PC and --yes-reads wasn't given
         self.named = ""                     # everything the user typed: names here unlock hidden files
+        self.changes = Changes(self.root)
+        self.seen: set[str] = set()         # files the model has read: it may overwrite only those
+        self.secret_values: set[str] = set()                # never saved: what was in files that look like secrets
+        self.secret_calls: set[str] = set()                 # tool calls whose whole result is left out of the saved session
+        self.secret_result = False          # the last tool result came from such a file
 
     # ---- path rules -------------------------------------------------------------------------------------------
     def rel(self, p: Path) -> str:
@@ -175,6 +184,8 @@ class Workspace:
         if b"\0" in data[:8192]:
             raise ToolRefused(f"'{path}' looks like a binary file")
         self._read_ok(self.rel(p))
+        self.seen.add(self.rel(p))
+        self._mind_secret(self.rel(p), data)
         lines = data.decode("utf-8", errors="replace").splitlines()
         start = max(int(offset or 1), 1)
         chosen = lines[start - 1:start - 1 + int(limit)] if limit else lines[start - 1:]
@@ -200,6 +211,7 @@ class Workspace:
                 continue
             if b"\0" in data[:8192]:
                 continue
+            self._mind_secret(self.rel(f), data, only_if=rx)
             for i, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
                 if rx.search(line):
                     out.append(f"{self.rel(f)}:{i}: {line[:300]}")
@@ -207,30 +219,59 @@ class Workspace:
                         return "\n".join(out + [f"... (stopped at {MAX_MATCHES} matches)"])
         return "\n".join(out) or "(no matches)"
 
-    def _approve_change(self, p: Path, old: str, new: str) -> None:
+    def looks_secret(self, rel: str) -> bool:
+        return any(fnmatch.fnmatch(part.lower(), pat) for part in rel.split("/") for pat in SECRET_PATTERNS)
+
+    def _mind_secret(self, rel: str, data: bytes, only_if=None) -> None:
+        """The model gets to see a file that looks like a secret (the user named it): remember its values, so that they are never saved."""
+        text = data.decode("utf-8", errors="replace")
+        if self.looks_secret(rel) and (only_if is None or only_if.search(text)):
+            self.secret_values |= code_sessions.secret_values(text)
+            self.secret_result = True
+
+    def _text_of(self, p: Path) -> tuple[bytes | None, str, bool]:
+        """(the bytes, the text with plain line ends, does it use Windows line ends)."""
+        data = read(p)
+        try:
+            text = (data or b"").decode("utf-8")
+        except UnicodeDecodeError:
+            raise ToolRefused(f"'{self.rel(p)}' isn't UTF-8 text; changing it here would damage it")
+        crlf = "\r\n" in text and text.count("\r\n") == text.count("\n")
+        return data, text.replace("\r\n", "\n") if crlf else text, crlf
+
+    def _change(self, p: Path, before: bytes | None, new: str, crlf: bool) -> None:
+        """Show the change, ask, write it, and remember it for /undo."""
         rel = self.rel(p)
-        diff = difflib.unified_diff(old.splitlines(keepends=True), new.splitlines(keepends=True),
-                                    fromfile=f"a/{rel}" if old or p.exists() else "/dev/null", tofile=f"b/{rel}")
-        text = "".join(line if line.endswith("\n") else line + "\n" for line in diff)
-        self.ui.write(f"\n--- proposed change to {rel} ---\n{text or '(no change)'}\n")
+        if self.looks_secret(rel):
+            self.secret_values |= code_sessions.secret_values(new)              # also what the model puts into such a file is never saved
+        after = (new.replace("\r\n", "\n").replace("\n", "\r\n") if crlf else new).encode("utf-8")
+        self.ui.write(f"\n--- proposed change to {rel} ---\n{diff(rel, before, after) or '(no change)'}\n")
         if not self.ui.ask(f"  apply this change to {rel}?"):
             raise ToolRefused("the user rejected this change")
+        try:
+            self.changes.write(p, rel, before, after)
+        except CantUndo as e:
+            raise ToolRefused(str(e))
+        self.seen.add(rel)
 
     def write_file(self, path: str, content: str) -> str:
         p = self.resolve(path)
         if p.is_dir():
             raise ToolRefused(f"'{path}' is a folder")
-        old = p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
-        self._approve_change(p, old, content)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content, encoding="utf-8", newline="")
+        before, _, crlf = self._text_of(p)
+        if before and self.rel(p) not in self.seen:
+            raise ToolRefused(f"'{self.rel(p)}' exists already and you haven't read it, so you would lose what is in it. Read it first, then use "
+                              "edit_file to change a part of it")
+        if before and before.startswith(b"\xef\xbb\xbf") and not content.startswith("\ufeff"):
+            content = "\ufeff" + content                      # the mark some Windows programs put at the start
+        self._change(p, before, content, crlf)
         return f"wrote {self.rel(p)} ({len(content)} characters)"
 
     def edit_file(self, path: str, old_string: str, new_string: str) -> str:
         p = self.resolve(path)
         if not p.is_file():
             raise ToolRefused(f"'{path}' is not a file (use write_file to create it)")
-        old = p.read_text(encoding="utf-8", errors="replace")
+        before, old, crlf = self._text_of(p)
         if old_string == new_string:
             raise ToolRefused("old_string and new_string are identical, so nothing would change; new_string must be "
                               "the corrected code")
@@ -240,9 +281,7 @@ class Workspace:
                               "indentation); read the file again and retry")
         if n > 1:
             raise ToolRefused(f"old_string appears {n} times; include more surrounding lines so it is unique")
-        new = old.replace(old_string, new_string, 1)
-        self._approve_change(p, old, new)
-        p.write_text(new, encoding="utf-8", newline="")
+        self._change(p, before, old.replace(old_string, new_string, 1), crlf)
         return f"edited {self.rel(p)}"
 
     def run_command(self, command: str, timeout: int | None = None) -> str:
@@ -262,6 +301,9 @@ class Workspace:
             text = text[:half] + f"\n... ({len(text) - MAX_OUTPUT} characters cut) ...\n" + text[-half:]
         shown = text if len(text) < 2000 else text[:1000] + "\n...\n" + text[-1000:]
         self.ui.write(f"{shown.rstrip()}\n(exit {code})\n")
+        if any(self.looks_secret(w.replace("\\", "/")) for w in re.split(r"[\s\"'=<>|;&()]+", command) if w):
+            self.secret_values |= code_sessions.secret_values(text)
+            self.secret_result = True
         return f"exit code: {code}\n{text}"
 
     def call(self, name: str, args: dict) -> str:
@@ -503,20 +545,86 @@ def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI) -> None:
                     if name not in READ_TOOLS:
                         stop_reason = f"{name} {result.split(':', 1)[0]}"
             messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
+            if ws.secret_result:
+                ws.secret_calls.add(tc["id"])
+                ws.secret_result = False
     ui.write(f"(stopped after {MAX_STEPS} steps)\n")
 
 
+HELP = """commands:
+  /undo           take back the last change; /undo answer takes back everything the last answer changed
+  /diff           what changed in this session
+  /sessions       saved sessions of this project; /forget NUMBER deletes one
+  /model [name]   show or change the model
+  /clear          start again (changes in your files stay)
+  /exit
+"""
+
+
+def close_open_calls(messages: list) -> None:
+    """After an interruption: a tool call without a result would make the next request invalid."""
+    answered = {m.get("tool_call_id") for m in messages if m["role"] == "tool"}
+    out = []
+    for n, m in enumerate(messages):
+        out.append(m)
+        nxt = messages[n + 1]["role"] if n + 1 < len(messages) else None
+        if m["role"] in ("assistant", "tool") and nxt != "tool":
+            asked = next((x for x in reversed(out) if x["role"] == "assistant"), {}).get("tool_calls") or []
+            out += [{"role": "tool", "tool_call_id": c["id"], "content": "interrupted by the user: not done"} for c in asked if c["id"] not in answered]
+            answered |= {c["id"] for c in asked}
+    messages[:] = out
+
+
 class Session:
-    def __init__(self, http, model: str, root: Path, ui: UI, yes_reads: bool = False, notes: bool = True):
+    def __init__(self, http, model: str, root: Path, ui: UI, yes_reads: bool = False, notes: bool = True, save: bool = False, resume: dict | None = None):
         self.use_notes, self.notes, self.notes_may_leave = notes, None, False
         self.http, self.ui, self.yes_reads = http, ui, yes_reads
         self.ws = Workspace(root, ui)
         self.offpc_ok = False
         self.model = None
         self.messages: list = []
+        self.keep, self.told, self.id, self.created, self.title = save, set(), code_sessions.new_id(), time.time(), ""
+        self.aside = ""                     # what happened between two messages (an undo), told to the model with the next one
+        if resume:
+            self.messages = resume["messages"]                       # before the model is chosen: it is part of what would leave this PC
         if not self.set_model(model):
             raise SystemExit("cancelled: your code stays on this PC")
-        self.clear()
+        if resume:
+            self._resume(resume)
+        else:
+            self.clear()
+
+    def _resume(self, s: dict) -> None:
+        self.id, self.created, self.title = s["id"], s.get("created", time.time()), s.get("title", "")
+        self.messages[:1] = [{"role": "system", "content": system_prompt(self.ws.root)}]
+        close_open_calls(self.messages)
+        self.notes, self.notes_may_leave = s.get("notes") or None, not is_local(s.get("model") or "") or not is_local(self.model)
+        self.ws.changes.load(s.get("changes") or [])
+        self.ui.write(f"Continuing your session of {time.strftime('%Y-%m-%d %H:%M', time.localtime(s.get('updated', 0)))}: {self.title}\n"
+                      "Files may have changed since, so the assistant reads them again.\n")
+        self.aside = "(This conversation goes on after a break. Files may have changed since: read a file again before you change it.)"
+
+    def save(self) -> None:
+        """After every answer. Without what came from files that look like secrets, and the user is told."""
+        if not self.keep or not any(m["role"] == "user" for m in self.messages):
+            return
+        ws = self.ws
+        messages = [{**m, "content": code_sessions.LEFT_OUT} if m.get("tool_call_id") in ws.secret_calls else m for m in self.messages]
+        try:
+            code_sessions.save(code_sessions.without({
+                "id": self.id, "root": str(ws.root), "model": self.model, "created": self.created, "updated": time.time(), "title": self.title,
+                "notes": self.notes, "messages": messages}, ws.secret_values) | {"changes": ws.changes.dump(self._leave_out)})
+        except OSError as e:
+            if "save" not in self.told:
+                self.ui.write(f"(this session can't be saved: {e})\n")
+            self.told.add("save")
+            return
+        if (ws.secret_calls or ws.secret_values) and "secret" not in self.told:
+            self.told.add("secret")
+            self.ui.write("(this session is saved on this PC, but without the content of the files that look like secrets)\n")
+
+    def _leave_out(self, path: str) -> bool:
+        return self.ws.looks_secret(path) or any(v.encode() in (c.after + (c.before or b"")) for c in self.ws.changes.done if c.path == path for v in self.ws.secret_values)
 
     def clear(self) -> None:
         self.messages = [{"role": "system", "content": system_prompt(self.ws.root)}]
@@ -543,8 +651,9 @@ class Session:
         if not is_local(model) and not self.offpc_ok:
             where = "community PCs run by other people" if model.startswith("community/") else \
                 f"the provider '{model.split('/', 1)[0]}' with your API key"
+            so_far = "\n!! So will this conversation so far, with the files that were read in it." if any(m["role"] == "user" for m in self.messages) else ""
             self.ui.write(f"\n!! WARNING: '{model}' does not run on this PC. Files the assistant reads from "
-                          f"{self.ws.root}\n!! (and command output) will be sent to {where}.\n")
+                          f"{self.ws.root}\n!! (and command output) will be sent to {where}.{so_far}\n")
             if not self.ui.ask("!! Send your code off this PC for this session?"):
                 return False
             self.offpc_ok = True
@@ -560,18 +669,66 @@ class Session:
 
     def send(self, text: str) -> None:
         self.ws.named += "\n" + text
+        self.ws.changes.turn += 1
+        self.title = self.title or " ".join(text.split())[:80]
         first = not any(m["role"] == "user" for m in self.messages)
-        self.messages.append({"role": "user", "content": (self.notes or "") + text if first else text})
+        said = f"{self.aside}\n\n{text}" if self.aside else text
+        self.aside = ""
+        if self.messages[-1]["role"] == "user":                     # the last answer failed: many models accept no two user messages in a row
+            self.messages[-1]["content"] += "\n\n" + said
+        else:
+            self.messages.append({"role": "user", "content": (self.notes or "") + said if first else said})
         try:
             run_turn(self.http, self.model, self.messages, self.ws, self.ui)
         except KeyboardInterrupt:
             self.ui.write("\n(interrupted)\n")
         except (RuntimeError, httpx.HTTPError) as e:
             self.ui.write(f"\nerror: {e}\n")
+        close_open_calls(self.messages)
+        self.save()
+
+    def undo(self, whole_answer: bool) -> None:
+        changes = self.ws.changes
+        if not changes.done:
+            self.ui.write("nothing to take back: the assistant changed no file (what commands did isn't covered)\n")
+            return
+        try:
+            back = changes.undo(whole_answer)
+        except (CantUndo, OSError) as e:
+            self.ui.write(f"{e}\n")
+            return
+        names = []
+        for c in back:
+            self.ui.write(f"  {c.path}: {'removed again (it was new)' if c.before is None else 'as before'}\n")
+            self.ws.seen.discard(c.path)
+            names += [c.path] if c.path not in names else []
+        left = sum(c.turn == back[-1].turn for c in changes.done)
+        if left:
+            self.ui.write(f"  ({left} more change{'s' if left > 1 else ''} of that answer: /undo again, or /undo answer)\n")
+        self.aside = (self.aside + "\n" if self.aside else "") + f"(I took back your last change{'s' if len(back) > 1 else ''} to {', '.join(names)}. The file is as it was before.)"
+        self.save()
+
+    def sessions(self) -> list[dict]:
+        found = code_sessions.all_sessions(self.ws.root)
+        self.ui.write("".join(code_sessions.line(n, s) + ("  <- this one" if s["id"] == self.id else "") + "\n" for n, s in enumerate(found, 1))
+                      or "no saved sessions of this project\n")
+        return found
+
+    def forget(self, which: str) -> None:
+        found = code_sessions.all_sessions(self.ws.root)
+        s = found[int(which) - 1] if which.isdigit() and 0 < int(which) <= len(found) else next((s for s in found if s["id"] == which), None)
+        if s is None or not code_sessions.forget(s["id"]):
+            self.ui.write("no such session (/sessions shows the numbers)\n")
+            return
+        if s["id"] == self.id:
+            self.keep = False
+            self.ui.write("deleted, and the rest of this session isn't saved either\n")
+        else:
+            self.ui.write(f"deleted: {s.get('title', '')}\n")
 
     def repl(self) -> None:
         self.ui.write(f"Shanidar Code — model {self.model} — folder {self.ws.root}\n"
-                      "Commands: /model [name], /clear, /exit\n")
+                      f"{'Saved on this PC only (without it: --no-save). ' if self.keep else ''}Commands: /undo, /diff, /sessions, /model, /clear, /help, /exit\n")
         while True:
             try:
                 line = self.ui.readline("\n› ")
@@ -588,20 +745,63 @@ class Session:
                 if arg and not self.set_model(arg):
                     self.ui.write("kept the previous model\n")
                 self.ui.write(f"model: {self.model}\n")
+            elif line in ("/undo", "/undo answer"):
+                self.undo(line.endswith("answer"))
+            elif line == "/diff":
+                self.ui.write(self.ws.changes.session_diff() or "the assistant changed nothing in this session\n")
+            elif line == "/sessions":
+                self.sessions()
+            elif line.startswith("/forget"):
+                self.forget(line[len("/forget"):].strip())
             elif line == "/clear":
+                self.id, self.created, self.title = code_sessions.new_id(), time.time(), ""      # the old one stays in the list
                 self.clear()
                 self.ui.write("conversation cleared\n")
             elif line.startswith("/"):
-                self.ui.write("commands: /model [name], /clear, /exit\n")
+                self.ui.write(HELP)
             else:
                 self.send(line)
 
 
+def choose(root: Path, ui: UI, which: str) -> dict | None:
+    """The session to continue: "last", a number or id from the list, or "?" to be asked."""
+    found = code_sessions.all_sessions(root)
+    if not found:
+        ui.write("no saved session of this project, so this is a new one\n")
+        return None
+    if which == "?":
+        ui.write("".join(code_sessions.line(n, s) + "\n" for n, s in enumerate(found, 1)))
+        which = (ui.readline("continue which one? (Enter: a new session) ") or "").strip()
+        if not which:
+            return None
+    if which == "last":
+        return found[0]
+    s = found[int(which) - 1] if which.isdigit() and 0 < int(which) <= len(found) else next((s for s in found if s["id"] == which), None)
+    if s is None:
+        raise SystemExit(f"no saved session {which!r} of this project (shanidar code --sessions lists them)")
+    return s
+
+
 def run(http, model: str | None, prompt: str | None, yes_reads: bool = False, root: Path | None = None,
-        ui: UI | None = None, notes: bool = True) -> None:
-    ui = ui or UI()
-    s = Session(http, model or DEFAULT_MODEL, Path(root or os.getcwd()), ui, yes_reads, notes)
+        ui: UI | None = None, notes: bool = True, save: bool = False, resume: str | None = None) -> None:
+    ui, root = ui or UI(), Path(root or os.getcwd()).resolve()
+    old = choose(root, ui, resume) if resume else None
+    s = Session(http, model or (old or {}).get("model") or DEFAULT_MODEL, root, ui, yes_reads, notes, save, old)
     if prompt:
         s.send(prompt)
     else:
         s.repl()
+
+
+def list_or_forget(forget: str | None, root: Path | None = None, ui: UI | None = None) -> None:
+    """`shanidar code --sessions` and `--forget NUMBER|all`: needs no model and no gateway."""
+    ui, root = ui or UI(), Path(root or os.getcwd()).resolve()
+    found = code_sessions.all_sessions(root)
+    if forget is None:
+        ui.write("".join(code_sessions.line(n, s) + "\n" for n, s in enumerate(found, 1)) or "no saved sessions of this project\n")
+        ui.write(f"They are in {code_sessions.home()}, on this PC only.\n")
+        return
+    chosen = found if forget == "all" else [found[int(forget) - 1]] if forget.isdigit() and 0 < int(forget) <= len(found) else [s for s in found if s["id"] == forget]
+    if not chosen:
+        raise SystemExit("no such session (shanidar code --sessions shows the numbers)")
+    ui.write(f"deleted: {sum(code_sessions.forget(s['id']) for s in chosen)}\n")

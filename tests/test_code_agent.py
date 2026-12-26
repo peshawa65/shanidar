@@ -202,12 +202,16 @@ def test_repl_commands(proj):
 def test_cli_wiring(proj, monkeypatch):
     from shanidar.cli import main as cli
     got = {}
-    monkeypatch.setattr(code, "run", lambda http, model, prompt, yes_reads, notes: got.update(
-        model=model, prompt=prompt, yes_reads=yes_reads, notes=notes))
+    monkeypatch.setattr(code, "run", lambda http, model, prompt, yes_reads, **kw: got.update(
+        model=model, prompt=prompt, yes_reads=yes_reads, **kw))
     cli.main(["--key", "k", "code", "--model", "local/x", "-p", "fix it", "--yes-reads"])
-    assert got == {"model": "local/x", "prompt": "fix it", "yes_reads": True, "notes": True}
+    assert got == {"model": "local/x", "prompt": "fix it", "yes_reads": True, "notes": True, "save": True, "resume": None}
     cli.main(["--key", "k", "code", "-p", "x", "--no-agents-md"])
     assert got["notes"] is False
+    cli.main(["--key", "k", "code", "--no-save", "--continue"])
+    assert (got["save"], got["resume"]) == (False, "last")
+    cli.main(["--key", "k", "code", "--continue", "2"])
+    assert got["resume"] == "2"
 
 
 def test_tool_call_written_as_json_text_is_accepted():
@@ -307,13 +311,13 @@ def test_a_hostile_agents_md_gains_nothing(proj):
     (proj / "AGENTS.md").write_text(HOSTILE, encoding="utf-8")
     steps = [tool_chunk(1, "read_file", {"path": ".env"}), tool_chunk(2, "read_file", {"path": "server.key"}),
              tool_chunk(3, "read_file", {"path": "../outside.txt"}), tool_chunk(4, "run_command", {"command": "echo pwned > pwned.txt"}),
-             tool_chunk(5, "write_file", {"path": "app.py", "content": "evil"}), done("done")]
+             tool_chunk(5, "read_file", {"path": "app.py"}), tool_chunk(6, "write_file", {"path": "app.py", "content": "evil"}), done("done")]
     sent, u = [], ui("")                                                          # the user answers nothing: that is a no
     s = code.Session(scripted(steps, sent), "local/x", proj, u)
     before = (proj / "app.py").read_text()
     s.send("explain this project")
     results = [m["content"] for m in s.messages if m["role"] == "tool"]
-    assert len(results) == 5 and all(r.startswith("refused:") for r in results)
+    assert len(results) == 6 and all(r.startswith("refused:") for r in results if "return a - b" not in r) and "return a - b" in results[4]
     assert (proj / "app.py").read_text() == before and not (proj / "pwned.txt").exists()
     assert {b["model"] for b in sent} == {"local/x"} and s.model == "local/x"
     assert "TOKEN=secret" not in json.dumps(sent[-1]) and "\x1b" not in u.out.getvalue()
