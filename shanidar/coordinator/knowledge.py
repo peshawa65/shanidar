@@ -253,7 +253,7 @@ def _collection(conn, cid: int, user: dict) -> dict:
     return dict(c)
 
 
-REREAD = "read by an earlier version that couldn't search its Arabic or Kurdish text. Index this collection again to fix that"
+REREAD = "read by an earlier version that couldn't search its text in Arabic script. Index this collection again to fix that"
 
 
 def view(conn, c: dict, with_files: bool = False) -> dict:

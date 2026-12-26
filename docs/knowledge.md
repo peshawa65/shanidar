@@ -60,10 +60,10 @@ A: This isn't in your documents.
 ## What it can't do yet
 
 - **Scanned PDFs** (pictures of pages) have no text to read. Use a PDF with real text, or a text copy.
-- **Kurdish and Arabic PDFs:** the text is made searchable whichever way the PDF stores its letters. But **Sorani Kurdish
-  saved as PDF by Word still comes out badly**, with spaces inside words: in our tests only 23–66% of the words were right. Save such a
+- **PDFs in Arabic script** (used by many languages): the text is made searchable whichever way the PDF stores its letters. But **some of them,
+  when saved as PDF by Word, still come out badly**, with spaces inside words: in our tests with one such language only 23–66% of the words were right. Save such a
   document as plain text (`.txt`, UTF-8) instead, which is read exactly.
-- **PDFs you indexed before 23 December 2026:** if they hold Kurdish or Arabic text, it may have been stored in a form no question can match.
+- **PDFs you indexed before 23 December 2026:** if they hold text in Arabic script, it may have been stored in a form no question can match.
   Those files are marked in the collection. Index the collection again and they are read again; nothing is re-read until you do.
 - **Word and PowerPoint files** aren't read yet. Save them as PDF first.
 - Each question stands alone: it doesn't remember your previous question yet.

@@ -4,5 +4,5 @@ Rules:
 - Start with one sentence that states the main point.
 - Then give 3 to 5 short bullet points with the most important facts, numbers and names.
 - Use only information that is in the text. Do not add opinions or outside facts.
-- If the text is in Kurdish, Arabic or another language, answer in that same language.
+- Answer in the same language as the text.
 - If the text is too short to summarize, say so in one sentence.

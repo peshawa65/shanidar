@@ -111,7 +111,7 @@ shows how plugins help real work.
 - [ ] Output: the formatted citation string (plain text and with *italics* markers).
 - [ ] Handles 1, 2 and 3+ authors the way each style requires; tests cover each style.
 
-## 10. Example plugin: Kurdish–English glossary lookup
+## 10. Example plugin: glossary lookup in two languages
 **Difficulty:** easy
 **Why:** A community-made glossary (for example, IT or medical terms) is exactly the kind of small, local tool
 plugins are for.

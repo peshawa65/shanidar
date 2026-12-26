@@ -1527,7 +1527,7 @@ function knStatusHTML(c) {
   if (c.state === 'error') return `<p class="note-warn bad">${ICON('info')}<span>Reading stopped: ${esc(sentence(c.error || 'something went wrong'))}${knReadable(c) ? ' Questions still use the files that were read before.' : ''} Try <b>Read files again</b> in a moment.</span></p>`;
   if (!knReadable(c)) return `<p class="note-warn">${ICON('info')}<span>None of these files could be read. Shanidar can read text, Markdown, PDF and CSV files with text in them. Add some to the workspace, then press <b>Read files again</b>.</span></p>`;
   const again = c.files_to_reread || 0;       // read by an older version that couldn't search them well. Nothing starts by itself
-  if (again) return `<p class="note-warn">${ICON('info')}<span>${again === 1 ? '1 file' : again + ' files'} should be read again: an earlier version couldn’t search ${again === 1 ? 'its' : 'their'} Arabic or Kurdish text. Press <b>Read files again</b>.</span></p>`;
+  if (again) return `<p class="note-warn">${ICON('info')}<span>${again === 1 ? '1 file' : again + ' files'} should be read again: an earlier version couldn’t search ${again === 1 ? 'its' : 'their'} text in Arabic script. Press <b>Read files again</b>.</span></p>`;
   return '';
 }
 function knModelOptions(sel) {

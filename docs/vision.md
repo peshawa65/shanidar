@@ -3,15 +3,15 @@
 This page is about **goals**. Nothing here is a promise or has a date. What works today is in the
 [README](../README.md#what-works-today).
 
-**The idea:** AI shouldn't only be something you rent from far away. A group of people should be able to run it on their own computers,
-and one day train it for what they need, in their own language.
+**The idea:** AI shouldn't only be for people who can pay for expensive subscriptions and APIs. Anyone, anywhere, should be able to use it: on their
+own computer, or on computers that people share. And one day communities should be able to train it for what they need, in their own language.
 
 | | Today | Goal |
 | --- | --- | --- |
 | **Run** | Open models on your own PC or a group's PCs, tested on Windows, Linux and GitHub's Macs | More hardware: ARM computers, AMD and Intel graphics, real Macs |
 | **Code** | `shanidar code`, a small terminal assistant that asks before every change | An assistant you'd choose for daily work, with models that run on your own PC |
 | **Train** | Small training examples in Labs, one PC for each run, continued on another PC if one goes offline | Teach an open model your subject, on computers your group already has |
-| **Speak** | Nothing yet | Speech recognition, and later voice assistants, for languages that big companies serve badly. Kurdish first |
+| **Speak** | Nothing yet | Speech recognition, and later voice assistants, for every language that big companies serve badly |
 | **Phones** | The web page works on a phone | A phone app |
 
 ## Your own specialised model
@@ -24,10 +24,11 @@ fixed test whether it really got better.
 
 Speech recognition works well for a few big languages. We want people to be able to build it for their own.
 
-- **Kurdish is first, not the only one.** Any community can choose its language.
-- **We start with what exists.** [Mozilla Common Voice](https://commonvoice.mozilla.org) already collects spoken sentences in many languages,
-  Kurdish among them, and researchers have trained Kurdish models. We don't want to ask people for the same recordings twice.
-- **Then we repair it.** More hours don't help if the words are wrong. The maintainer listened to open Kurdish recordings and heard many mistakes, and it
+- **Every language is equal.** There is no first one. Anyone can start their own language, and as many as we like can grow at the same time.
+- **One open library.** It would hold what people choose to give: recordings, sentences, corrections, and their opinions about what sounds right.
+- **We start with what exists.** [Mozilla Common Voice](https://commonvoice.mozilla.org) already collects spoken sentences in many languages.
+  We don't want to ask people for the same recordings twice.
+- **Then we repair it.** More hours don't help if the words are wrong. We listened to some open recordings and heard many mistakes, and it
   isn't clear who will fix them. So checking and correcting recordings matters as much as making new ones, and it may as well be us.
 - **Then we fill the gaps.** You would see a sentence, read it aloud, and others would check it. Everyday rooms and ordinary microphones are fine, because a
   model has to work there too. The words must still be clear.

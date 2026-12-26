@@ -1,5 +1,5 @@
 # csv-stats: mean / min / max / count for every numeric column of a CSV.
-# Input:  the CSV text itself (first row = column names), e.g. "city,temp\nErbil,31\nSulaymaniyah,27"
+# Input:  the CSV text itself (first row = column names), e.g. "city,temp\nLima,19\nOslo,4"
 #         or {"csv": "...", "delimiter": ";"}
 # Output: {"rows": n, "columns": {"temp": {"count": 2, "mean": 29.0, "min": 27.0, "max": 31.0}, ...},
 #          "skipped": ["city"]}     <- columns that are not numbers
