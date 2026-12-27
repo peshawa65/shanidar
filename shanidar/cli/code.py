@@ -30,7 +30,7 @@ from pathlib import Path
 
 import httpx
 
-from shanidar import fitting
+from shanidar import fitting, plain
 from shanidar.cli import allowed, code_sessions
 from shanidar.cli.changes import CantUndo, Changes, diff, read
 
@@ -88,7 +88,8 @@ class UI:
         self.out, self.inp = out or sys.stdout, inp or sys.stdin
 
     def write(self, text: str) -> None:
-        self.out.write(text)
+        """Everything on the screen goes through here: characters that would hide or move other text are shown instead (plain.py)."""
+        self.out.write(plain.visible(text))
         self.out.flush()
 
     def ask(self, question: str) -> bool:
@@ -286,7 +287,7 @@ class Workspace:
 
     # ---- tools ------------------------------------------------------------------------------------------------
     def _read_ok(self, what: str) -> None:
-        if self.confirm_reads and not self.ui.ask(f"  send {what} to the model (it is not on this PC)?"):
+        if self.confirm_reads and not self.ui.ask(f"  send {plain.exact(what)} to the model (it is not on this PC)?"):
             raise ToolRefused("the user declined to share this")
 
     def list_files(self, path: str = ".") -> str:
@@ -387,14 +388,14 @@ class Workspace:
         if self.looks_secret(rel):
             self.secret_values |= code_sessions.secret_values(new)              # also what the model puts into such a file is never saved
         after = (new.replace("\r\n", "\n").replace("\n", "\r\n") if crlf else new).encode("utf-8")
-        self.ui.write(f"\n--- proposed change to {rel} ---\n{diff(rel, before, after) or '(no change)'}\n")
+        self.ui.write(f"\n--- proposed change to {plain.exact(rel)} ---\n{diff(rel, before, after) or '(no change)'}\n")
         error = broken(rel, new)
         if error:
             self.ui.write(f"  note: the file has an error like this: {error}\n")
         runs = self.allowed.may_run_it(rel)
         if runs:
             self.ui.write(f"  note: `{runs}` may then run this without asking\n")
-        if not self.ui.ask(f"  apply this change to {rel}?"):
+        if not self.ui.ask(f"  apply this change to {plain.exact(rel)}?"):
             self.said_no = True                                        # then nobody asks the model to try the same again
             raise ToolRefused("the user rejected this change")
         try:
@@ -447,14 +448,17 @@ class Workspace:
         return f"edited {self.rel(p)}{problem}"
 
     def run_command(self, command: str, timeout: int | None = None) -> str:
+        command = command.replace("\r\n", "\n")
+        if wrong := plain.wrong_command(command):
+            raise ToolRefused(wrong)
         t = min(max(int(timeout or DEFAULT_TIMEOUT), 1), MAX_TIMEOUT)
         argv = self.allowed.parse(command) if self.on_this_pc else None          # None: can't be offered, and runs in the shell as typed
         again = self.allowed.why_ask(command) if argv else ""
         if again is None:
             t, how = self.allowed.permissions[command.strip()].timeout, "repeat"
-            self.ui.write(f"\n--- command again (you allowed exactly this; /allowed takes it back) ---\n  {command}\n")
+            self.ui.write(f"\n--- command again (you allowed exactly this; /allowed takes it back) ---\n{plain.command(command)}")
         else:
-            self.ui.write(f"\n--- command (in {self.root}, timeout {t}s) ---\n  {command}\n" + (f"  (asking again: {again})\n" if again else ""))
+            self.ui.write(f"\n--- command (in {self.root}, timeout {t}s) ---\n{plain.command(command)}" + (f"  (asking again: {again})\n" if again else ""))
             if argv:
                 self.ui.write(f"  If you choose always: {allowed.WARNING}\n")
                 how = self.ui.ask_run("  run it?")
@@ -682,7 +686,7 @@ def complete(http: httpx.Client, model: str, messages: list, ui: UI, tools: list
 
 
 def _short(args: dict) -> str:
-    s = ", ".join(f"{k}={json.dumps(v, ensure_ascii=False)[:60]}" for k, v in args.items()
+    s = ", ".join(f"{plain.exact(k)[:30]}={json.dumps(v, ensure_ascii=False)[:60]}" for k, v in args.items()
                   if k not in ("content", "old_string", "new_string"))
     return s
 
@@ -797,14 +801,14 @@ def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI, request: s
             except ValueError as e:
                 result = f"error: arguments are not valid JSON: {e}"
             else:
-                ui.write(f"  · {name}({_short(args)})\n")
+                ui.write(f"  · {plain.exact(name)[:60]}({_short(args)})\n")
                 result = ws.call(name, args)
                 if name in READ_TOOLS and got and got + fitting.weight(result) > ws.room:
                     result = f"skipped: {fitting.NO_ROOM}"
                     ui.write(f"    {result}\n")
                 got += fitting.weight(result)
                 if result.startswith(("refused:", "error:")):
-                    ui.write(f"    {result.partition('. This is the file now')[0]}\n")
+                    ui.write("    " + result.partition(". This is the file now")[0].replace("\n", "\n    ") + "\n")        # indented: it may repeat the model's words
                     if name in ("edit_file", "write_file"):
                         failed_change = str(args.get("path") or "")
                     if name not in READ_TOOLS:
@@ -997,7 +1001,7 @@ class Session:
             return
         names = []
         for c in back:
-            self.ui.write(f"  {c.path}: {'removed again (it was new)' if c.before is None else 'as before'}\n")
+            self.ui.write(f"  {plain.exact(c.path)}: {'removed again (it was new)' if c.before is None else 'as before'}\n")
             self.ws.seen.discard(c.path)
             names += [c.path] if c.path not in names else []
         left = sum(c.turn == back[-1].turn for c in changes.done)

@@ -21,7 +21,7 @@ import sys
 
 import httpx
 
-from shanidar import config
+from shanidar import config, plain
 
 
 def _key(a) -> str:
@@ -316,6 +316,7 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     rs.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     _add_plugin_commands(sub)
     a = p.parse_args(argv)
+    plain.protect_terminal()                         # names, answers and logs come from other people
 
     if a.cmd == "sandbox":
         import json as _json
@@ -619,9 +620,10 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
                     pr = j.get("progress") or {}
                     pct = f"{pr['percent']:5.1f}%" if pr.get("percent") is not None else "   …  "
                     size = f" of {pr['total'] / 2**30:.2f} GB" if pr.get("total") else ""
-                    print(f"\r{worker}: {pct}{size}  {pr.get('status', j['state'])[:40]:<40}", end="", flush=True)
+                    plain.progress(f"{worker}: {pct}{size}  {pr.get('status', j['state'])[:40]:<40}")
                     if j["state"] in ("succeeded", "failed", "cancelled"):
-                        print(f"\r{worker}: {j['state']}" + (f" — {j['error']}" if j.get("error") else "") + " " * 40)
+                        plain.progress(f"{worker}: {j['state']}" + (f" — {j['error']}" if j.get("error") else "") + " " * 40)
+                        print()
                         del pending[job_id]
     elif a.cmd == "pulls":
         for p in call("GET", "/models/pulls"):

@@ -6,8 +6,11 @@ overwritten. What commands did (run_command) is not recorded: only changes made 
 import base64
 import difflib
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from shanidar import plain
 
 
 class CantUndo(Exception):
@@ -34,8 +37,14 @@ def as_text(data: bytes | None) -> str:
     return (data or b"").decode("utf-8", errors="replace").replace("\r\n", "\n")
 
 
+def _lines(text: str) -> list[str]:
+    """Only a line break ends a line. str.splitlines also ends one at a lone CR and other characters, which then wouldn't be shown."""
+    return re.findall(r"[^\n]*\n|[^\n]+", text)
+
+
 def diff(path: str, old: bytes | None, new: bytes | None) -> str:
-    lines = difflib.unified_diff(as_text(old).splitlines(keepends=True), as_text(new).splitlines(keepends=True),
+    path = plain.exact(path)
+    lines = difflib.unified_diff(_lines(as_text(old)), _lines(as_text(new)),
                                  fromfile=f"a/{path}" if old is not None else "/dev/null", tofile=f"b/{path}" if new is not None else "/dev/null")
     text = "".join(ln if ln.endswith("\n") else ln + "\n" for ln in lines)
     return text or ("(only line endings or bytes differ)\n" if old != new else "")

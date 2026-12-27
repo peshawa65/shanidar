@@ -7,6 +7,7 @@ import os
 import random
 import re
 import struct
+import threading
 import time
 import types
 
@@ -48,7 +49,8 @@ def _real_rules(monkeypatch):
     monkeypatch.setattr(store, "is_pinned", REAL_IS_PINNED)
     monkeypatch.setattr(ossandbox, "status", lambda run_if_stale=True: {"ok": True})
     monkeypatch.setattr(sources, "memory", lambda: MEM)
-    monkeypatch.setattr(time, "sleep", lambda s: None)
+    real = time.sleep                                        # only here: idle threads left by other tests would otherwise never rest
+    monkeypatch.setattr(time, "sleep", lambda s: None if threading.current_thread() is threading.main_thread() else real(s))
 
 
 class Web:

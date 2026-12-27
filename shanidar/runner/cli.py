@@ -11,6 +11,7 @@ import time
 
 import httpx
 
+from shanidar import plain
 from shanidar.runner import catalog, engine, sources, store
 
 
@@ -21,8 +22,7 @@ def _bar(prefix: str):
         if time.monotonic() - last[0] > 0.5 or done >= total:
             last[0] = time.monotonic()
             pct = 100 * done / total if total else 100
-            sys.stdout.write(f"\r{prefix} {done / 2**30:5.2f} / {total / 2**30:.2f} GB  {pct:5.1f}%")
-            sys.stdout.flush()
+            plain.progress(f"{prefix} {done / 2**30:5.2f} / {total / 2**30:.2f} GB  {pct:5.1f}%")
     return show
 
 
@@ -170,4 +170,4 @@ def serve(port: int = 11435) -> None:
     import uvicorn
     from shanidar.runner.serve import app
     print(f"Shanidar runner: OpenAI-compatible API at http://127.0.0.1:{port}/v1 (this PC only). Ctrl+C stops.")
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning", use_colors=False)

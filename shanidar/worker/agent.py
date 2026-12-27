@@ -19,7 +19,7 @@ from pathlib import Path
 
 import httpx
 
-from shanidar import config
+from shanidar import config, plain
 from shanidar.worker import idle, probe
 from shanidar.worker.limits import Limits, LiveLimits, apply_to_caps, within_hours
 from shanidar.worker.runners import RUNNERS, JobError, Released, warm_up
@@ -483,6 +483,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--print-tag", action="store_true", help="print the label of this worker's containers, and exit")
     p.add_argument("--register-only", action="store_true", help="register/join, write settings, and exit")
     a = p.parse_args(argv)
+    plain.protect_terminal()                         # a job's error text comes from someone else
     if a.print_tag:
         print(home_tag(a.home))
         return

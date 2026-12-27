@@ -141,6 +141,10 @@ Shortening is done by fixed rules, not by a model, so nothing is made up. The sa
 - Commands are shown verbatim before you approve them. There is no extra sandbox for approved commands —
   they run as you, like typing them yourself.
 
+- **Nothing can hide on the screen.** A terminal obeys some characters instead of showing them (they erase a line or turn the reading direction around). Everything
+  the assistant prints shows them as text, such as `\x1b`. A command that contains one is refused before you are asked, and so is one too long to check
+  (over 2,000 characters or 20 lines). A command of several lines has a mark in front of each line, and long gaps are shown as `<200 spaces>`.
+
 ## Help for small local models
 
 Small models make predictable mistakes; the CLI guards against them:
