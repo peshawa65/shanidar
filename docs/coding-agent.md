@@ -188,7 +188,12 @@ the CLI is the same either way.
 
 ## How we measure it
 
-`scripts/code_eval` has ten small tasks, each with a check that decides right or wrong. `run.py` lets the assistant solve them with a model on
+**The number to quote: `qwen2.5-coder:7b`, the default, gets 16 of 36 right** (the twelve `check` tasks, three runs each, 28 December 2026, a laptop with an RTX 3070
+and 8 GB). So more than half are wrong. These tasks are only used to check a
+finished version: nobody looks at how the model fails in them while improving the assistant. Another model, `qwen2.5:7b`, gets 14 of 36:
+with so few runs that is no real difference.
+
+`scripts/code_eval` has ten more small tasks, each with a check that decides right or wrong. `run.py` lets the assistant solve them with a model on
 your PC, several times, in throwaway folders. Programs run only inside Shanidar's own sandbox, because a model wrote them.
 
 `qwen2.5-coder:7b` on one laptop (RTX 3070, 8 GB), three runs of each task, same random seeds, 26 December 2026:
@@ -201,11 +206,19 @@ your PC, several times, in throwaway folders. Programs run only inside Shanidar'
 A bigger context (8,192 instead of 4,096 tokens) made no difference: these tasks are small, and the longest prompt had 2,453 tokens. So a
 7B model still gets most of these small tasks wrong. Check what it does, and use a bigger model for anything that matters.
 
-We improved the assistant while looking at these same ten tasks, so it may do worse on others. The `check` set below hasn't been measured yet.
+We improved the assistant while looking at these same ten tasks, so they don't say how it does on others. Measured again on 28 December 2026, with long conversations,
+allowed commands and plan mode added (`e7d3b49`): still 10 of 30.
+
+Two tasks with a file or a log bigger than the model's memory, three runs each, 27 December 2026:
+
+| | before shortening | now |
+| --- | --- | --- |
+| `qwen2.5-coder:7b` | 0 of 6 | **3 of 6** (the log every time, the long file never) |
+| `qwen2.5:7b` | 2 of 6 | **5 of 6** (but the log takes it 70 to 98 seconds) |
 
 There are three sets: `tasks` (the ten above, for working on the assistant), `long` (two that are bigger than a small context) and `check`: twelve others that
-are only used to check a finished version. Of those, no log is stored, so that nobody improves the assistant for exactly these. From now on we quote the
-number of the `check` set.
+are only used to check a finished version. Of those, no log is stored, so that nobody improves the assistant for exactly these. The
+number at the top comes from this set.
 
 ## Where the ideas come from
 

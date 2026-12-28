@@ -9,8 +9,8 @@ inside Shanidar's OS sandbox (no internet, none of your files, no writing), beca
 other command gets a "no". Without a working sandbox nothing is run at all.
 
 Models answer differently every time. So that two versions of the assistant can be compared, run 1 always uses the same random seed and the same
-folder, run 2 the next, and so on: as long as both versions send the model the same text, they get the same answer. Still, a few of 30 more
-or less can be chance: look at which tasks changed and why ("log" in the results) before believing a number.
+folder, run 2 the next, and so on: as long as both versions send the model the same text, they nearly always get the same answer (not always:
+probably because a graphics card doesn't add up in the same order every time). So a few of 30 more or less can be chance: look at which tasks changed and why ("log" in the results) before believing a number.
 """
 import argparse
 import collections
