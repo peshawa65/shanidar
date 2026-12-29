@@ -219,6 +219,8 @@ class SandboxEngine(eng.Engine):
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
                 self.proc, self.model = None, None
+                if self.ended:
+                    raise eng.OutOfMemory(f"this PC ran out of memory while loading {name}")
                 raise eng.EngineError(f"the sandboxed llama-server stopped while loading {name} (no logs are kept "
                                       "in the sandbox; try the same model with `shanidar run` to see the error)")
             try:
@@ -247,6 +249,11 @@ class _Container:
     def poll(self):
         r = _docker("inspect", "-f", "{{.State.Running}}", self.name, check=False, timeout=30)
         return None if r.stdout.strip() == "true" else 1
+
+    def end(self):
+        _docker("kill", self.name, check=False, timeout=30)
+
+    terminate = end
 
 
 _SANDBOX: SandboxEngine | None = None

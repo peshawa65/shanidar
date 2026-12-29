@@ -40,12 +40,12 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.requests import Request as StarletteRequest
 
-from shanidar.coordinator import auth, contexts, files, gateway, groups, jobs, plugins, providers
+from shanidar.coordinator import auth, contexts, files, gateway, groups, jobs, plugins, providers, shown, waiting
 from shanidar import fitting
 from shanidar.fitting import FULL, GIST_CHARS, KEEP_TURNS, NO_ROOM, READ_ABOUT, TOKENS_PER_CHAR  # noqa: F401
 from shanidar.fitting import gist as _gist
 from shanidar.fitting import size as _size
-from shanidar.coordinator.db import TERMINAL, now, row, tx
+from shanidar.coordinator.db import TERMINAL, add_column, now, row, tx
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent_runs (
@@ -145,6 +145,8 @@ class NewRun(BaseModel):
 
 def init(conn) -> None:
     conn.executescript(SCHEMA)
+    add_column(conn, "agent_runs", "error_code", "TEXT")                          # out_of_memory: why it is paused
+    add_column(conn, "agent_runs", "memory_stops", "INTEGER NOT NULL DEFAULT 0")
 
 
 def _ready(state) -> None:
@@ -905,6 +907,12 @@ async def loop(app, run_id: int, stop: asyncio.Event) -> None:
             ctx = min(ctx, size or int(_size(msgs, schemas) * _tokens_per_char(steps)))         # it didn't fit after all: once more, with less
         if stop.is_set():
             return  # paused/cancelled while the model was thinking; this call is simply redone on resume
+        if err and (job := _model_job(conn, run_id)) and job["error_code"] == shown.OUT_OF_MEMORY:
+            # nothing is wrong with the task: what it did so far stays, and this call is redone when the person resumes it
+            _add_step(conn, run_id, "note", content="Paused: the computer that runs the model ran out of memory "
+                      f"{job['memory_stops']} times. Resume to try again.")
+            _set_state(conn, run_id, "paused", error_code=shown.OUT_OF_MEMORY, memory_stops=job["memory_stops"])
+            return
         with tx(conn):  # count the model call against the step limit
             conn.execute("UPDATE agent_runs SET steps_used = steps_used + 1, updated_at = ? WHERE id = ?", (now(), run_id))
         if err:
@@ -998,8 +1006,18 @@ class Runner:
             self.start(r["id"])
 
 
+def _model_job(conn, run_id: int) -> dict | None:
+    """The latest model call of this run that went to a PC."""
+    return row(conn.execute("SELECT j.* FROM agent_jobs a JOIN jobs j ON j.id = a.job_id WHERE a.run_id = ? AND j.type = 'chat' ORDER BY j.id DESC LIMIT 1",
+                            (run_id,)).fetchone())
+
+
 def _view(conn, run: dict, with_steps: bool = False) -> dict:
     out = dict(run)
+    job = _model_job(conn, run["id"])
+    out.update(waiting.short(waiting.add(conn, [job])[0]) if job else {k: None for k in waiting.WAITING})
+    if run["state"] != "running":
+        out.update(waiting_reason=None, can_run_now=None)
     out["active_seconds"] = round(_active_seconds(run), 1)
     out["max_minutes"] = run["max_seconds"] / 60
     if with_steps:
@@ -1098,7 +1116,7 @@ def register(app: FastAPI) -> None:
         run = owned(conn, run_id, user)
         if run["state"] != "paused":
             raise HTTPException(409, f"the run is {run['state']}, not paused")
-        _set_state(conn, run_id, "running")
+        _set_state(conn, run_id, "running", error_code=None, memory_stops=0)
         _add_step(conn, run_id, "note", content="Resumed.")
         runner(request).start(run_id)
         return _view(conn, _run(conn, run_id))

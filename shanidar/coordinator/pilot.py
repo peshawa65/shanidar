@@ -189,6 +189,7 @@ def stats(conn, since: float, until: float, pilot: str | None = None, include_ad
     moved_sql = f"SELECT DISTINCT job_id FROM events WHERE kind = ? AND job_id IN (SELECT id {jobs_in})"
     moved = [r[0] for r in conn.execute(moved_sql, ("requeued", *uargs, *win))]
     handed = [r[0] for r in conn.execute(moved_sql, ("released", *uargs, *win))]
+    handed = list(set(handed) | {r[0] for r in conn.execute(moved_sql, ("out_of_memory", *uargs, *win))})
 
     def done(job_ids):
         if not job_ids:

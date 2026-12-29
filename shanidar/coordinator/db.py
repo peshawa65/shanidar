@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS leases (
     status TEXT NOT NULL DEFAULT 'active'   -- active | completed | expired | released
 );
 CREATE INDEX IF NOT EXISTS leases_active ON leases(status, expires_at);
+CREATE INDEX IF NOT EXISTS leases_job ON leases(job_id);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY,
     job_id INTEGER,
@@ -143,7 +144,10 @@ ADDED_COLUMNS = {
              "verification": "TEXT",            # on a volunteer's job: pending | passed | failed
              "name": "TEXT",                    # human label (e.g. a Labs experiment name)
              "parent_id": "INTEGER REFERENCES jobs(id)",      # piece of a split job (group)
-             "speculative_of": "INTEGER REFERENCES jobs(id)"},  # backup copy of a slow piece
+             "speculative_of": "INTEGER REFERENCES jobs(id)",  # backup copy of a slow piece
+             "waiting_reason": "TEXT",          # why a PC handed it back, while it is queued again (waiting.py)
+             "memory_stops": "INTEGER NOT NULL DEFAULT 0",    # how often a PC ran out of memory with it
+             "error_code": "TEXT"},             # out_of_memory | NULL
 }
 
 # Job states: queued | leased | succeeded | failed | cancelled ; groups: running | succeeded | failed | cancelled

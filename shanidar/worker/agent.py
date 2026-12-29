@@ -20,9 +20,9 @@ from pathlib import Path
 import httpx
 
 from shanidar import config, plain
-from shanidar.worker import idle, probe
+from shanidar.worker import idle, memguard, probe
 from shanidar.worker.limits import Limits, LiveLimits, apply_to_caps, within_hours
-from shanidar.worker.runners import RUNNERS, JobError, Released, warm_up
+from shanidar.worker.runners import RUNNERS, JobError, Released, close_model, warm_up
 
 HOME = Path(os.environ.get("SHANIDAR_WORKER_HOME", Path.home() / ".shanidar" / "worker"))
 CAPS_REFRESH_S = 60.0
@@ -111,7 +111,7 @@ class JobContext:
 
     def should_stop(self) -> bool:
         # the owner is back: other people's long jobs save and go back to the queue; the owner's own carry on
-        return (self.w.paused or self.job_id in self.w.lost_jobs
+        return (self.w.paused or self.job_id in self.w.lost_jobs or self.job_id in getattr(self.w, "memory_stops", ())
                 or (getattr(self.w, "auto_reason", None) is not None and not self.owner_job))
 
     def upload_checkpoint(self, data: bytes) -> None:
@@ -145,6 +145,9 @@ class Worker:
         self.lost_jobs: set[int] = set()
         self.auto_reason: str | None = None
         self.caps_dirty = False
+        self.guard: memguard.Guard | None = memguard.Guard(idle.total_ram_mb())
+        self.running: JobContext | None = None      # the model job that works now
+        self.memory_stops: set[int] = set()         # jobs whose model was closed because memory ran out
         self.low_memory_reason: str | None = None  # set while free RAM is under SHANIDAR_MIN_FREE_RAM_MB
         self.latest_caps: dict | None = None   # last probe result; sent with the next heartbeat when new
         self.caps_unsent = False
@@ -238,6 +241,9 @@ class Worker:
         try:
             m = self.limits().min_free_ram_mb   # the owner's own threshold, if set in limits.json
             reason = idle.low_memory(**({"min_ram_mb": m} if m is not None else {}))
+            guard = getattr(self, "guard", None)
+            if reason is None and guard is not None and guard.enough_mb is not None:
+                reason = guard.resting(time.monotonic(), idle.free_ram_mb(), idle.MIN_FREE_RAM_MB if m is None else m)
         except Exception as e:  # never let a probe failure stop the worker
             print(f"[memory] {e}")
             reason = None
@@ -250,7 +256,28 @@ class Worker:
         """Keeps the low-memory state fresh for heartbeats (cheap: one psutil call every 2 s)."""
         while not self.stop.is_set():
             self.check_memory()
+            try:
+                self.guard_memory()
+            except Exception as e:                  # this thread protects the owner: it must go on
+                print(f"[memory] {e}")
             self.stop.wait(2)
+
+    def guard_memory(self) -> None:
+        """While a model works: nearly no free memory for some seconds, and it is closed. Also the owner's own: a PC without memory helps nobody."""
+        ctx = self.running
+        if ctx is None:
+            self.guard.low = 0
+        elif ctx.job_id in self.memory_stops or self.guard.must_stop(idle.free_ram_mb()):
+            self.memory_stops.add(ctx.job_id)       # first this, so that the job's thread knows why its model is gone
+            if self.running is not ctx:             # it ended this very moment
+                self.memory_stops.discard(ctx.job_id)
+                return
+            close_model(ctx)                        # again every 2 seconds, until the job's thread has ended
+
+    def rest(self, ctx) -> None:
+        m = self.limits().min_free_ram_mb
+        self.guard.stopped(time.monotonic(), idle.MIN_FREE_RAM_MB if m is None else m, ctx.free_before)
+        self.check_memory()
 
     def caps_loop(self) -> None:
         """Re-probes capabilities (Ollama models, Docker, GPU) once a minute or right after a model pull.
@@ -324,20 +351,26 @@ class Worker:
         print(f"-> job {jid} ({job['type']}, attempt {job['attempts']})")
         ctx = JobContext(self, job)
         self.current_job = jid
+        guard = getattr(self, "guard", None)
+        if guard is not None and job["type"] in MODEL_JOB_TYPES:
+            ctx.free_before = idle.free_ram_mb()
+            self.running = ctx
         try:
             result = RUNNERS[job["type"]](job["spec"], ctx)
-        except Released as e:
-            if jid not in self.lost_jobs:
-                self.http.post(f"/worker/jobs/{jid}/release", json={"error": str(e), "code": "owner_needs_pc"})
-                print(f"   job {jid} released back to the queue ({e})")
-            return
         except Exception as e:
-            print(f"   job {jid} failed: {type(e).__name__}: {str(e)[:200]}")
-            self.http.post(f"/worker/jobs/{jid}/fail", json={"error": f"{type(e).__name__}: {e}",
-                                                             "retryable": not isinstance(e, JobError)})
+            if guard is None or jid in self.lost_jobs or not (jid in self.memory_stops or getattr(e, "memory", False)):
+                self.not_finished(jid, e)
+                return
+            self.running = None
+            close_model(ctx)                        # Ollama gives the memory back only when the request has ended
+            self.rest(ctx)
+            print("[memory] this PC was running out of memory, so the AI model was closed and its job handed back")
+            self.http.post(f"/worker/jobs/{jid}/release", json={"error": self.low_memory_reason or "low memory: a model was closed",
+                                                                "code": "out_of_memory", "memory_stop": True})
             return
         finally:
-            self.current_job = None
+            self.current_job = self.running = None
+            getattr(self, "memory_stops", set()).discard(jid)
             remove_workdir(ctx.workdir)  # inputs, checkpoints and outputs never stay on this PC
         r = self.http.post(f"/worker/jobs/{jid}/complete", json={"result": result})
         if r.status_code == 409:
@@ -345,6 +378,16 @@ class Worker:
         else:
             r.raise_for_status()
             print(f"   job {jid} done, credit: {r.json().get('credit')}")
+
+    def not_finished(self, jid: int, e: Exception) -> None:
+        if isinstance(e, Released):
+            if jid not in self.lost_jobs:
+                self.http.post(f"/worker/jobs/{jid}/release", json={"error": str(e), "code": "owner_needs_pc"})
+                print(f"   job {jid} released back to the queue ({e})")
+        else:
+            print(f"   job {jid} failed: {type(e).__name__}: {str(e)[:200]}")
+            self.http.post(f"/worker/jobs/{jid}/fail", json={"error": f"{type(e).__name__}: {e}",
+                                                             "retryable": not isinstance(e, JobError)})
 
     def cleanup_orphans(self) -> None:
         """Containers from a previous crashed run of this worker are no longer supervised (their lease

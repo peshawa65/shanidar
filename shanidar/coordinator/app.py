@@ -16,7 +16,7 @@ import httpx
 
 from shanidar.coordinator import (agents, auth, files, gateway, groups, jobs, leases, ledger, plugins, providers,
                                   history, knowledge, onboarding, pilot, pulls)
-from shanidar.coordinator import access, contexts, scheduler, training
+from shanidar.coordinator import access, contexts, scheduler, training, waiting
 from shanidar.coordinator.db import Database, log_event, now, row, tx
 from shanidar.coordinator.storage import Storage
 
@@ -105,6 +105,7 @@ class Result(BaseModel):
 class Failure(BaseModel):
     error: str
     retryable: bool = True  # False: the job can't succeed on any worker (don't burn the other attempts)
+    memory_stop: bool = False  # with a hand-back: the job had started, and this PC ran out of memory with it
     code: str | None = None  # with a hand-back: one of shown.CODES. The person who asked sees only this, never `error`
 
 
@@ -346,12 +347,12 @@ def _routes(app: FastAPI) -> None:
                            {"model": model}, body.classification)
 
     @app.get("/jobs")
-    def list_jobs(limit: int = 50, user=Depends(auth.current_user), conn=Depends(db)):
+    def list_jobs(limit: int = 50, user=Depends(auth.current_user), conn=Depends(db), st=Depends(storage)):
         if user["is_admin"]:
             rows = conn.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (limit,))
         else:
             rows = conn.execute("SELECT * FROM jobs WHERE user_id = ? ORDER BY id DESC LIMIT ?", (user["id"], limit))
-        return [row(r) for r in rows]
+        return waiting.add(conn, [row(r) for r in rows], st)
 
     @app.get("/jobs/{job_id}/stream")
     async def stream_job(job_id: int, request: Request, user=Depends(auth.current_user)):
@@ -382,13 +383,14 @@ def _routes(app: FastAPI) -> None:
     @app.get("/workers")
     def list_workers(user=Depends(auth.current_user), conn=Depends(db)):
         """`approved`: did the host agree that this PC works for others? `shares`: does this PC work for anyone but its owner? `for_you`: may YOUR jobs run on it?
-        `said_no` (only on your own PCs, and for the host): the host answered no, so it isn't waiting."""
+        `memory_stops_24h`, `last_memory_stop_at`, `last_memory_stop_model` and `said_no` (only on your own PCs, and for the host): the host answered no, so it isn't waiting."""
         out, may = [], access.may_use_volunteers(conn, user["id"])
         for r in conn.execute("SELECT * FROM workers ORDER BY id"):
             w = row(r)
             w.pop("token_hash")
             if w["owner_user_id"] == user["id"] or user["is_admin"]:
                 w["said_no"] = scheduler.host_refused(w)
+                w.update(waiting.of_pc(conn, w["id"]))
             w["approved"] = scheduler.host_agreed(w)
             w["shares"] = w["approved"] and not (w["caps"] or {}).get("only_my_jobs")
             w["for_you"] = scheduler.open_to(w, w["caps"], user["id"], may)[0]
@@ -513,7 +515,7 @@ def _routes(app: FastAPI) -> None:
 
     @app.post("/worker/jobs/{job_id}/release")
     def job_release(job_id: int, body: Failure, w=Depends(auth.current_worker), conn=Depends(db)):
-        if not leases.release(conn, w, job_id, body.error, now(), body.code):
+        if not leases.release(conn, w, job_id, body.error, now(), body.code, body.memory_stop):
             raise HTTPException(409, "lease no longer held")
         return {"ok": True}
 

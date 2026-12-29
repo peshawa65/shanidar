@@ -30,6 +30,9 @@ class Storage:
         tmp.write_bytes(data)
         tmp.replace(d / "checkpoint.bin")  # atomic swap: readers never see a partial checkpoint
 
+    def has_checkpoint(self, job_id: int) -> bool:
+        return (self.root / "jobs" / str(job_id) / "checkpoint.bin").exists()
+
     def load_checkpoint(self, job_id: int) -> bytes | None:
         p = self.root / "jobs" / str(job_id) / "checkpoint.bin"
         return p.read_bytes() if p.exists() else None

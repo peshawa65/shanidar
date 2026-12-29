@@ -79,6 +79,11 @@ def free_ram_mb() -> int:
     return int(psutil.virtual_memory().available / 2**20)
 
 
+def total_ram_mb() -> int:
+    import psutil
+    return int(psutil.virtual_memory().total / 2**20)
+
+
 def free_vram_mb() -> int | None:
     try:
         import pynvml

@@ -7,7 +7,7 @@ import re
 
 PC_PROBLEM = "the computer that worked on this had a problem and couldn't finish it"
 # errors a worker means for the person who asked, or that say nothing about the PC
-_ABOUT_THE_JOB = re.compile(r"JobError: |RuntimeError: container exited with code -?\d+$|worker lease expired$|removed$")
+_ABOUT_THE_JOB = re.compile(r"JobError: |RuntimeError: container exited with code -?\d+$|worker lease expired$|the computers that tried this ran out of memory|removed$")
 _PATH = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\\w|~[\\/]|(?<![\w:/])/(?:home|Users|root|var|tmp|mnt|media|run|opt|private|Volumes)/")
 OUT_OF_MEMORY, OWNER, LEFT = CODES = ("out_of_memory", "owner_needs_pc", "pc_left")
 # events whose text is written by the coordinator and says nothing about a PC

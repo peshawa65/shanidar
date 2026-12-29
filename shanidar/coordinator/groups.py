@@ -16,7 +16,7 @@ import json
 import statistics
 
 from shanidar import config
-from shanidar.coordinator import access, jobs
+from shanidar.coordinator import access, jobs, waiting
 from shanidar.coordinator.db import TERMINAL, log_event, now, row, tx
 
 MAX_PIECES = 200
@@ -203,7 +203,7 @@ def combine(g: dict, ps: list[dict], storage) -> dict:
 
 def view(conn, storage, gid: int) -> dict:
     g = jobs.job_view(conn, storage, gid)
-    kids = _children(conn, gid)
+    kids = waiting.add(conn, _children(conn, gid))
     ps = pieces(kids)
 
     def piece_state(p):  # a piece finished by its backup counts as succeeded, not as its cancelled original
@@ -217,6 +217,7 @@ def view(conn, storage, gid: int) -> dict:
                                           ("queued", "leased", "succeeded", "failed", "cancelled")},
                      "backups": sum(1 for c in kids if c.get("speculative_of"))}
     g["children"] = [{"id": c["id"], "name": c["name"], "params": (c["spec"] or {}).get("params"), "state": c["state"],
+                      **{k: c[k] for k in (*waiting.WAITING, "error_code", "memory_stops")},
                       "worker_id": c["worker_id"], "attempts": c["attempts"], "speculative_of": c["speculative_of"],
                       "result": storage.load_result(c["id"]) if c["state"] == "succeeded" else None} for c in kids]
     g["result"] = storage.load_result(gid)

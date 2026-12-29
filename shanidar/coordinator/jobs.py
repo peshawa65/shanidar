@@ -7,7 +7,7 @@ from contextvars import ContextVar
 from fastapi import HTTPException
 
 from shanidar import config
-from shanidar.coordinator import access, shown
+from shanidar.coordinator import access, shown, waiting
 from shanidar.coordinator.db import log_event, now, row, tx
 
 
@@ -58,6 +58,7 @@ def job_view(conn, storage, job_id: int, with_detail: bool = False, reader: dict
     if job is None:
         raise HTTPException(404, "job not found")
     if with_detail:
+        waiting.add(conn, [job], storage)
         job["result"] = storage.load_result(job_id)
         job["log"] = storage.read_log(job_id)
         host, me = bool(reader and reader["is_admin"]), reader["id"] if reader else None
@@ -67,17 +68,23 @@ def job_view(conn, storage, job_id: int, with_detail: bool = False, reader: dict
     return job
 
 
-async def follow(state, job_id: int, is_disconnected, reader: dict | None = None):
+async def follow(state, job_id: int, is_disconnected, reader: dict | None = None, tell_waiting: bool = False):
     """Yield ("status", {...}) | ("reset", {}) | ("delta", text) | ("done", job) until the job finishes.
+    With `tell_waiting` also ("waiting", {...}): why it waits after a PC handed it back, each time something in it changes.
     'reset' means the answer starts again from the beginning: on another PC, or on the same one after it had handed the job back."""
     conn, st = state.db.conn, state.storage
-    sent, run, last_status, streamed = 0, None, None, ""
+    sent, run, last_status, streamed, told = 0, None, None, "", None
     while not await is_disconnected():
         j = job_view(conn, st, job_id)
         status = (j["state"], j["worker_id"], j["attempts"])
         if status != last_status:
             last_status = status
             yield "status", {"state": j["state"], "worker_id": j["worker_id"], "attempts": j["attempts"]}
+        if tell_waiting and (j["waiting_reason"] or told):
+            now_ = waiting.short(waiting.add(conn, [j])[0])
+            if now_ != told:
+                yield "waiting", now_
+            told = now_ if now_["waiting_reason"] else None
         buf = state.streams.get(job_id)
         if buf:
             if buf["run"] != run:
@@ -92,6 +99,10 @@ async def follow(state, job_id: int, is_disconnected, reader: dict | None = None
             final = job_view(conn, st, job_id, with_detail=True, reader=reader)
             # the live buffer is dropped on completion; deliver whatever text wasn't streamed yet
             full = ((final.get("result") or {}).get("message") or {}).get("content")
+            last = conn.execute("SELECT MAX(id) FROM leases WHERE job_id = ?", (job_id,)).fetchone()[0]
+            if isinstance(full, str) and run is not None and run != last:      # by another run, too quick to be seen above: maybe shorter than the old half
+                yield "reset", {}
+                streamed = ""
             if isinstance(full, str) and len(full) > len(streamed):
                 if not full.startswith(streamed):
                     yield "reset", {}

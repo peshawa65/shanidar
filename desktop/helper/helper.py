@@ -123,12 +123,61 @@ def _listen(port: int | None) -> socket.socket:
 
 
 # ---------- the worker ----------
+class MemoryStops:
+    """When, in the last 24 hours, this PC ran out of memory and which model was closed for it. Only that is kept, in one small file,
+    for the note to the PC's owner. Whatever is wrong with the file, the helper works on: then there is just no note."""
+    DAY = 86400
+
+    def __init__(self, file: Path):
+        self.file, self.lock, self.list = file, threading.Lock(), []
+        try:
+            for at, model in json.loads(file.read_text(encoding="utf-8")):
+                self.list.append((float(at), str(model)[:200] if model else None))
+        except (OSError, ValueError, TypeError, RecursionError):
+            self.list = []
+
+    def _save(self) -> None:
+        try:
+            if self.list:
+                self.file.parent.mkdir(parents=True, exist_ok=True)
+                self.file.write_text(json.dumps(self.list), encoding="utf-8")
+            else:
+                self.file.unlink(missing_ok=True)
+        except OSError as e:
+            print(f"[memory] note not saved: {e}")
+
+    def _drop_old(self) -> bool:
+        t = time.time()
+        fresh = [s for s in self.list if t - self.DAY < s[0] <= t + 60]      # not from the future either: the clock may have been set back
+        changed, self.list = len(fresh) != len(self.list), fresh[-100:]
+        return changed
+
+    def add(self, model: str | None) -> None:
+        with self.lock:
+            self.list.append((time.time(), model))
+            self._drop_old()
+            self._save()
+
+    def forget(self) -> None:
+        with self.lock:
+            self.list = []
+            self._save()
+
+    def view(self) -> dict:
+        with self.lock:
+            if self._drop_old():
+                self._save()
+            at, model = self.list[-1] if self.list else (None, None)
+            return {"memory_stops_24h": len(self.list), "last_memory_stop_at": at, "last_memory_stop_model": model}
+
+
 class PC:
     """This PC as a worker. In a group it works for its owner alone ("own") until they choose to share it ("share")."""
 
     def __init__(self, home: Path):
         self.home, self.worker, self.thread, self.error, self.starting, self.use = home, None, None, None, False, None
         self.cancelled = threading.Event()
+        self.memory_stops = MemoryStops(home / "memory-stops.json")
 
     def start(self, url: str, name: str, key: str, code: str | None = None, use: str = "own") -> None:
         if self.starting or self.running:
@@ -150,6 +199,8 @@ class PC:
                 return replace(super().get(), only_my_jobs=True)
         agent.LiveLimits = LiveLimits if share else OnlyMine
 
+        pc = self
+
         class AppWorker(agent.Worker):
             def cleanup_orphans(self):
                 """No Docker here: another worker's containers on this PC could have the same name."""
@@ -168,7 +219,18 @@ class PC:
                 if self.stop.is_set():      # stopped while it was asking for work: hand it straight back
                     self.http.post(f"/worker/jobs/{job['id']}/release", json={"error": "the PC stopped sharing"})
                     return
+                spec = job.get("spec")
+                self.asked_for = str(spec.get("model") or "")[:200] or None if isinstance(spec, dict) else None
                 super().run_job(job)
+
+            def rest(self, ctx):
+                """The worker calls this each time it has closed a model because memory ran out."""
+                super().rest(ctx)
+                try:                            # only a note for the owner: the worker goes on without it
+                    if pc.worker is self:
+                        pc.memory_stops.add(self.asked_for)
+                except Exception as e:
+                    print(f"[memory] no note: {type(e).__name__}: {e}")
         try:
             w = AppWorker(url, self.home, name, key, None, ["echo", "chat", "embed", "pull"], share, join_code=code)
             if cancelled.is_set():
@@ -231,6 +293,7 @@ class PC:
                 pass
             for name in ("worker.json", "approval.json"):
                 (self.home / name).unlink(missing_ok=True)
+        self.memory_stops.forget()
 
     def pause(self, on: bool) -> None:
         from shanidar.worker.agent import paused_flag
@@ -248,7 +311,7 @@ class PC:
         return {"use": self.use, "approved": approved, "said_no": said_no, "starting": self.starting, "on": self.running,
                 "paused": self.paused(), "error": self.error,
                 "busy": bool(w and w.current_job), "in_use": bool(w and w.auto_reason),
-                "low_memory": bool(w and w.low_memory_reason), "sandbox": caps.get("isolation_ai")}
+                "low_memory": bool(w and w.low_memory_reason), "sandbox": caps.get("isolation_ai"), **self.memory_stops.view()}
 
     def models_changed(self) -> None:
         if self.worker:
@@ -581,7 +644,13 @@ class Helper:
         return self._models.page(name)
 
     def stop(self) -> None:
-        """Back to nothing running (used when changing how the app is used, and at the end)."""
+        """For "Change how I use Shanidar": nothing runs any more, and this PC is out of its group."""
+        pc = self._pc or PC(self._home / "worker" / "group")
+        self._end()
+        pc.memory_stops.forget()
+
+    def _end(self) -> None:
+        """Back to nothing running."""
         self._models.cancel.set()
         self._gateway.stop()                            # first: stopping the worker waits for a model that is still loading
         if self._pc:
@@ -622,7 +691,7 @@ def main() -> None:
         with leaving:                                   # never given back: a signal and the closed pipe often come together
             threading.Timer(5, os._exit, (0,)).start()  # never hang on the way out
             try:
-                helper.stop()
+                helper._end()
             finally:
                 os._exit(0)                             # threads still waiting for work must not keep us alive
     # On a thread of its own, because Python runs this in the middle of whatever the main thread is doing.

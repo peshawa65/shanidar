@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from shanidar import config
-from shanidar.coordinator import access, anthropic_api, auth, groups, jobs, providers, scheduler
+from shanidar.coordinator import access, anthropic_api, auth, groups, jobs, providers, scheduler, waiting
 from shanidar.coordinator.db import now, row, tx
 
 # Generation options passed through to Ollama on local/community routes (OpenAI name -> Ollama name).
@@ -705,6 +705,8 @@ def register(app: FastAPI) -> None:
         def shared(final: dict) -> dict:
             return {"shared_for_training": training.settle(conn, final)} if chat else {}
 
+        page = request.headers.get("x-shanidar-status") == "1"        # our web page: it is told why an answer waits, and can start it again
+
         if body.get("stream"):
             async def sse():
                 try:
@@ -714,9 +716,20 @@ def register(app: FastAPI) -> None:
                     cancel_abandoned(conn, job["id"])
 
             async def _sse_body():
-                sent_any = False
-                async for kind, data in jobs.follow(request.app.state, job["id"], request.is_disconnected):
-                    if kind == "delta":
+                sent_any = restarted = False
+
+                def status(d: dict) -> str:
+                    return f"data: {json.dumps({'choices': [], 'shanidar_status': {**d, 'restarted': restarted}})}\n\n"
+                async for kind, data in jobs.follow(request.app.state, job["id"], request.is_disconnected, tell_waiting=page):
+                    if kind == "waiting":
+                        restarted = restarted or sent_any                       # what the page shows is the beginning of an answer that won't go on
+                        yield status(data)
+                    elif kind == "reset" and page:
+                        if sent_any and not restarted:                          # it was handed on before anyone saw it wait
+                            restarted = True
+                            yield status({k: None for k in waiting.WAITING})
+                        sent_any = restarted = False
+                    elif kind == "delta":
                         if not sent_any:
                             yield _chunk(cid, model_id, {"role": "assistant", "content": ""})
                             sent_any = True
@@ -727,7 +740,8 @@ def register(app: FastAPI) -> None:
                     elif kind == "done":
                         _finish_usage(conn, user, r, job["id"], data)
                         if data["state"] != "succeeded":
-                            yield f"data: {json.dumps({'error': {'message': data.get('error') or 'job failed', 'type': 'server_error'}})}\n\n"
+                            more = {"code": data["error_code"], "memory_stops": data["memory_stops"], "on_your_pc": data["on_your_pc"]} if page else {}
+                            yield f"data: {json.dumps({'error': {'message': data.get('error') or 'job failed', 'type': 'server_error', **more}})}\n\n"
                             return
                         res = data["result"]
                         calls = to_openai_tool_calls(job["id"], res.get("message", {}).get("tool_calls"))

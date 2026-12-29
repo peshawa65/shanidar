@@ -34,6 +34,10 @@ class _Proc:
 
     kill = terminate
 
+    def end(self):
+        """Only ends the programs. Closing is left to terminate(), which runs exactly once: a handle closed twice may already be someone else's."""
+        self.proc.terminate()
+
     def wait(self, timeout=None):
         try:
             return self.proc.wait(timeout)

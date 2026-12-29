@@ -40,6 +40,38 @@ ALLOWED_IMAGES = [i for i in os.environ.get("SHANIDAR_ALLOWED_IMAGES", "shanidar
 class Released(Exception):
     """Job handed back to the queue (owner needs the PC, or the lease was lost) after checkpointing."""
 
+    def __init__(self, why: str, memory: bool = False):
+        super().__init__(why)
+        self.memory = memory                     # this PC ran out of memory with it
+
+
+def close_model(ctx) -> None:
+    """The PC is running out of memory: end the model that works on this job. Only our own engine's programs, and in Ollama only a model that
+    wasn't loaded before this job. Any other may be in use by the owner, so it is left alone."""
+    from shanidar.runner import engine, sandbox
+    from shanidar.runner.ossandbox import engine as os_engine
+    model = getattr(ctx, "ollama_loaded", None)
+    if model:
+        try:                                     # Ollama lets a request that is still running finish first, so nobody's answer is cut off
+            httpx.post(f"{OLLAMA_URL}/api/generate", json={"model": model, "keep_alive": 0}, timeout=httpx.Timeout(10, connect=2))
+        except httpx.HTTPError:
+            pass
+        return
+    for e in (engine._ENGINE, os_engine._ENGINE, sandbox._SANDBOX):
+        if e is not None:
+            e.end_now()
+
+
+def note_ollama(ctx, model: str) -> None:
+    """Remember whether this job makes Ollama load the model. If that can't be found out, it counts as the owner's."""
+    if hasattr(ctx, "ollama_loaded"):
+        return
+    try:
+        loaded = {m["name"] for m in httpx.get(f"{OLLAMA_URL}/api/ps", timeout=5).json()["models"]}
+        ctx.ollama_loaded = None if loaded & {model, f"{model}:latest"} else model
+    except Exception:
+        ctx.ollama_loaded = None
+
 
 def warm_up(model: str) -> None:
     """Load a model into VRAM ahead of the first job, on the engine that will answer for it (loading it on the
@@ -106,6 +138,7 @@ def run_chat_ollama(spec: dict, ctx) -> dict:
     With `tools`, the model may answer with tool calls instead of (or as well as) text."""
     ctx.log(f"ollama chat model={spec['model']}" + (f" tools={len(spec['tools'])}" if spec.get("tools") else ""))
     text, pending, last_flush, final, tool_calls = [], [], time.monotonic(), {}, []
+    note_ollama(ctx, spec["model"])
     messages = spec["messages"]
     if any(m.get("tool_calls") and m.get("content") for m in messages) and hides_calls(spec["model"]):
         messages = calls_as_text(messages)
@@ -174,6 +207,7 @@ def ollama_context(model: str) -> int | None:
 def run_embed_ollama(spec: dict, ctx) -> dict:
     """Embeddings for a list of texts via Ollama /api/embed (one call, all inputs)."""
     ctx.log(f"ollama embed model={spec['model']} inputs={len(spec['input'])}")
+    note_ollama(ctx, spec["model"])
     r = httpx.post(f"{OLLAMA_URL}/api/embed", json={"model": spec["model"], "input": spec["input"],
                                                   "keep_alive": KEEP_ALIVE}, timeout=httpx.Timeout(600, connect=5))
     if r.status_code >= 400:
@@ -297,6 +331,8 @@ def run_chat(spec: dict, ctx) -> dict:
         raise Released("chat stopped")
     except chat.ChatError as e:
         raise JobError(str(e))
+    except engine.OutOfMemory as e:
+        raise Released(str(e), memory=True)
     except engine.EngineError as e:
         raise RuntimeError(str(e))
     if pending:
@@ -317,6 +353,8 @@ def run_embed(spec: dict, ctx) -> dict:
             d = chat.embed(url, spec["model"], spec["input"])
     except chat.ChatError as e:
         raise JobError(str(e))
+    except engine.OutOfMemory as e:
+        raise Released(str(e), memory=True)
     except engine.EngineError as e:
         raise RuntimeError(str(e))
     vecs = d["embeddings"]

@@ -102,6 +102,37 @@ def test_a_chat_client_never_gets_two_answers_glued_together(env):
     assert text == "Old half " and chunks[-1]["error"]["message"].startswith("worker changed mid-answer")
 
 
+@pytest.mark.parametrize("page", [True, False])
+@pytest.mark.parametrize("same_pc", [True, False])
+@pytest.mark.parametrize("new", ["Yes.", "The old half", "The old half of it, and more"])
+def test_a_quick_new_answer_is_not_lost(env, new, same_pc, page):
+    """It is there before the server looks again, and may be shorter than the half that was already sent, or begin with the same words."""
+    c, first = env.c, env.pc(env.admin)
+    second = first if same_pc else env.pc(env.admin)
+
+    def work():
+        j = lease(c, first)
+        say(c, first, j, "The old half ")
+        time.sleep(0.4)
+        hand_back(c, first, j)
+        finish(c, second, lease(c, second), new)
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    r = c.post("/v1/chat/completions", json={"model": "community/gemma3:4b", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+               headers={**env.admin, **({"X-Shanidar-Status": "1"} if page else {})})
+    t.join(10)
+    text, error = "", None
+    for x in (json.loads(x[6:]) for x in r.text.split("\n\n") if x.startswith("data: {")):
+        if (x.get("shanidar_status") or {}).get("restarted"):
+            text = ""                                                         # what the page does
+        text += "".join(ch["delta"].get("content") or "" for ch in x.get("choices", []))
+        error = x.get("error") or error
+    if page:
+        assert text == new and error is None
+    else:                                                                     # it can't take the old half back, so it is told
+        assert text == "The old half " and error["message"].startswith("worker changed mid-answer")
+
+
 def events(c, job, h):
     d = c.get(f"/jobs/{job['id']}", headers=h).json()
     return d, {e["kind"]: e for e in d["events"]}

@@ -59,6 +59,9 @@ Your PC always comes first:
   the graphics card, **nothing from other people starts**. Your own requests still run, so you can chat with your
   own PC's model on the web page. To help others even while you're at the PC, set `share_while_in_use` to `true`.
 - If your PC is **short of memory**, it stops accepting other people's AI jobs until memory frees up.
+- If **almost no memory is left while an AI model works** (under 700 MB for about 6 seconds, less on PCs with under 7 GB), Shanidar closes
+  the model and hands the job back. Then it takes no AI jobs from others until clearly more memory is free for a minute. This doesn't
+  lower your PC's reliability. It ends only its own programs. In Ollama it unloads a model only if this job made Ollama load it.
 - Jobs already running are allowed to finish or are handed back. Long jobs save their progress first, so
   nothing is lost and another PC continues them.
 

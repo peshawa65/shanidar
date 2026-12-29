@@ -22,8 +22,27 @@ MAX_CTX = 32768
 MIN_CTX = 2048
 
 
+LOW_RAM_MB = 1000             # under this a failed start says nothing about the graphics card
+_NO_RAM = ("bad allocation", "bad_alloc", "mem_buffer != null", "std::bad_alloc")      # how llama.cpp says that normal memory ran out
+
+
 class EngineError(Exception):
     pass
+
+
+class OutOfMemory(EngineError):
+    """The PC has too little free memory for this model now. Nothing is wrong with the model, nor with the graphics card."""
+
+
+def low_ram_mb() -> int:
+    """A PC with little memory in all is always near the edge: there, a broken graphics card must still be recognised."""
+    import psutil
+    return min(LOW_RAM_MB, int(psutil.virtual_memory().total / 2**20) // 8)
+
+
+def free_ram_mb() -> int:
+    import psutil
+    return int(psutil.virtual_memory().available / 2**20)
 
 
 # ---------- GGUF header (only the few numbers we need) ----------
@@ -174,6 +193,7 @@ class Engine:
             if self.model == name and self.proc and self.proc.poll() is None:
                 self.last_used = time.monotonic()
                 return self.url
+            self.ended = False
             self.stop()
             self._start(name)
             return self.url
@@ -213,6 +233,8 @@ class Engine:
             return
         try:
             self._launch(name, meta, model_file, mmproj, backend, on_gpu=True)
+        except OutOfMemory:
+            raise                                          # on the CPU it would need even more
         except EngineError as e:
             # One honest retry on the CPU: slower, but it answers. The failure is remembered for this model.
             remember_gpu_failure(name, backend, str(e), self.FAILURES)
@@ -225,6 +247,7 @@ class Engine:
     # conversation took 680 MB more until the PC had none left (2026-12-28). Good for one person switching between chats, so a little here.
     # In a sandbox it is other people's text on someone's PC, so none: switching costs reading the conversation again.
     CACHE_RAM_MB = 1024
+    ended = False                # by end_now
     WHERE = "on this PC"
     FAILURES = OWN_FAILURES
     RETRY = "shanidar run {name} --retry-gpu"
@@ -279,11 +302,14 @@ class Engine:
         self.proc, url = self._spawn(args, exe, port, [model_file.parent] + ([mmproj.parent] if mmproj else []))
         self.model, self.url, self.ctx = name, url, ctx
         self.running_backend = backend if on_gpu else "cpu"
-        deadline = time.monotonic() + START_TIMEOUT_S
+        deadline, least = time.monotonic() + START_TIMEOUT_S, free_ram_mb()
         while time.monotonic() < deadline:
+            least = min(least, free_ram_mb())
             if self.proc.poll() is not None:
                 err = "\n".join(list(self.errors)[-8:])
                 self.proc, self.model = None, None
+                if self.ended or least < low_ram_mb() or any(w in err.lower() for w in _NO_RAM):
+                    raise OutOfMemory(f"this PC ran out of memory while loading {name} ({least} MB were free)")
                 raise EngineError(f"llama-server stopped while loading {name}:\n{err}")
             try:
                 if httpx.get(f"{self.url}/health", timeout=2).status_code == 200:
@@ -321,6 +347,13 @@ class Engine:
                     self.proc.kill()
                     self.proc.wait(5)
             self.proc, self.model, self.url, self.ctx = None, None, None, None
+
+    def end_now(self) -> None:
+        """End the model from another thread, also while it is loading (then the lock is taken): the PC is running out of memory."""
+        self.ended = True
+        proc = self.proc
+        if proc is not None:
+            getattr(proc, "end", proc.terminate)()
 
     def _idle_loop(self) -> None:
         while True:

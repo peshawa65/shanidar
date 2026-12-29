@@ -245,3 +245,116 @@ def test_every_way_out_ends_the_model_engine(tmp_path, how, model):
         for x in [p, *engines]:
             if x.is_running() if isinstance(x, psutil.Process) else x.poll() is None:
                 x.kill()
+
+
+# ---- memory ran out: the note for the PC's owner ----
+@pytest.mark.parametrize("broken", [None, "", "{ broken", "7", "[1, 2]", '{"ab": 1}', '[["x", "m"]]', "[[NaN, 1], [1e999, 2]]", "[" * 100000, b"\xff\xfe\x00"])
+def test_a_broken_or_missing_note_file_changes_nothing(tmp_path, broken):
+    f = tmp_path / "memory-stops.json"
+    if broken is not None:
+        f.write_bytes(broken if isinstance(broken, bytes) else broken.encode())
+    none = {"memory_stops_24h": 0, "last_memory_stop_at": None, "last_memory_stop_model": None}
+    assert helper.PC(tmp_path).view().items() >= none.items()
+    m = helper.MemoryStops(f)
+    m.add("gemma3:4b")
+    assert m.view()["memory_stops_24h"] == 1 and helper.MemoryStops(f).view() == m.view()       # and the next one is kept
+
+
+def test_the_note_is_a_day_old_at_most_and_goes_with_the_group(tmp_path):
+    f, t = tmp_path / "worker/group/memory-stops.json", time.time()
+    f.parent.mkdir(parents=True)
+    f.write_text(json.dumps([[t - 90000, "old"], [t - 80000, "a"], [t - 5, "b"], [t + 9999, "clock was wrong"]]))
+    v = helper.PC(f.parent).view()
+    assert (v["memory_stops_24h"], v["last_memory_stop_model"]) == (2, "b")
+    assert [m for _, m in json.loads(f.read_text())] == ["a", "b"]                              # the file forgets too
+    h = helper.Helper(tmp_path)
+    h._end()                                                                                    # quitting the app
+    assert f.exists()
+    h.stop()                                                                                    # "Change how I use Shanidar"
+    assert not f.exists()
+    f.write_text(json.dumps([[t, "a"]]))
+    pc = helper.PC(f.parent)
+    pc.leave("http://127.0.0.1:9")                                                              # joins again with a code
+    assert not f.exists() and pc.view()["memory_stops_24h"] == 0
+
+
+@pytest.fixture
+def working_pc(tmp_path, monkeypatch):
+    """The app's own worker class on top of the real one, without a group: (pc, its worker, what it sent)."""
+    from shanidar.worker import agent
+    from shanidar.worker.limits import Limits
+    sent = []
+
+    class Http:
+        def post(self, url, json=None, **kw):
+            sent.append((url, json))
+
+    class Base(agent.Worker):
+        def __init__(self, url, home, *a, **kw):
+            self.id, self.home, self.http, self.bench, self.trusted = 1, home, Http(), None, False
+            self.stop, self.lost_jobs, self.memory_stops, self.current_job, self.running = threading.Event(), set(), set(), None, None
+            self.guard, self.low_memory_reason, self.auto_reason = agent.memguard.Guard(16000), None, None
+            self.approved, self.said_no, self.latest_caps = True, False, {}
+
+        def limits(self):
+            return Limits()
+
+        def caps(self):
+            return {}
+
+        def heartbeat_once(self):
+            return True
+
+        def run(self):
+            self.stop.wait(20)
+    monkeypatch.setattr(agent, "Worker", Base)
+    monkeypatch.setattr(agent, "close_model", lambda ctx: None)
+
+    class Full(Exception):
+        memory = True
+
+    def runner(spec, ctx):
+        raise Full("no memory")
+    monkeypatch.setitem(agent.RUNNERS, "chat", runner)
+    pc = helper.PC(tmp_path)
+    pc.start("http://127.0.0.1:9", "pc", "key", use="share")
+    for _ in range(200):
+        if pc.worker:
+            break
+        time.sleep(0.02)
+    yield pc, pc.worker, sent
+    pc.worker and pc.worker.stop.set()
+    pc.thread.join(5)
+
+
+JOB = {"id": 5, "type": "chat", "attempts": 1, "spec": {"model": "gemma3:4b", "messages": [{"role": "user", "content": "a private question"}]}}
+
+
+def test_a_closed_model_is_noted_with_its_time_and_name_only(working_pc):
+    """Goes through the real worker's run_job: if it stops calling rest(), this fails."""
+    pc, w, sent = working_pc
+    w.run_job(JOB)
+    v = pc.view()
+    assert (v["memory_stops_24h"], v["last_memory_stop_model"], v["low_memory"]) == (1, "gemma3:4b", True) and time.time() - v["last_memory_stop_at"] < 10
+    assert len(sent) == 1 and sent[0][0] == "/worker/jobs/5/release" and sent[0][1]["memory_stop"] is True
+    (at, model), = json.loads((pc.home / "memory-stops.json").read_text())
+    assert at == v["last_memory_stop_at"] and model == "gemma3:4b"
+
+
+@pytest.mark.parametrize("trouble", ["add", "disk"])
+def test_trouble_with_the_note_never_stops_the_worker(working_pc, monkeypatch, trouble):
+    pc, w, sent = working_pc
+    if trouble == "add":
+        monkeypatch.setattr(pc.memory_stops, "add", lambda model: 1 / 0)
+    else:
+        pc.memory_stops.file.mkdir()                                                            # can't be written
+    w.run_job(JOB)
+    assert sent[0][1]["memory_stop"] is True and w.guard.enough_mb and w.current_job is None
+    assert pc.view()["low_memory"] is True
+
+
+def test_a_worker_that_was_stopped_leaves_no_note_behind(working_pc):
+    pc, w, sent = working_pc
+    pc.worker = None                                                                            # what PC.stop() does first
+    w.run_job(JOB)
+    assert pc.view()["memory_stops_24h"] == 0 and sent[0][1]["memory_stop"] is True

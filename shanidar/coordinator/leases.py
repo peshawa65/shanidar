@@ -4,7 +4,7 @@ All functions take `t` (current time) so tests can control the clock."""
 import json
 
 from shanidar import config
-from shanidar.coordinator import access, ledger, scheduler, shown, verify
+from shanidar.coordinator import access, ledger, scheduler, shown, verify, waiting
 from shanidar.coordinator.db import log_event, row, tx
 
 IDLE_POLL_WINDOW_S = 3.0  # a worker that polled this recently and holds no lease counts as idle
@@ -42,7 +42,7 @@ def try_grant(conn, me: dict, t: float) -> dict | None:
                 if scheduler.defer_to_others(job, me, online_others):
                     continue
             conn.execute(
-                "UPDATE jobs SET state = 'leased', attempts = attempts + 1, worker_id = ? WHERE id = ?",
+                "UPDATE jobs SET state = 'leased', attempts = attempts + 1, worker_id = ?, waiting_reason = NULL WHERE id = ?",
                 (me["id"], job["id"]),
             )
             cur = conn.execute(
@@ -104,7 +104,7 @@ def _requeue_or_fail(conn, job_id: int, t: float, reason: str) -> str:
         log_event(conn, "failed", job_id, None, reason)
         return "failed"
     # keep the original queued_at so a retried job stays at the front of the queue
-    conn.execute("UPDATE jobs SET state = 'queued', worker_id = NULL WHERE id = ?", (job_id,))
+    conn.execute("UPDATE jobs SET state = 'queued', worker_id = NULL, waiting_reason = NULL WHERE id = ?", (job_id,))
     log_event(conn, "requeued", job_id, None, reason)
     return "queued"
 
@@ -173,18 +173,33 @@ def complete(conn, worker: dict, job_id: int, result: dict, t: float, storage=No
         return out
 
 
-def release(conn, worker: dict, job_id: int, reason: str, t: float, code: str | None = None) -> bool:
+def _steps_aside(conn, job_id: int, worker_id: int) -> None:
+    """The next try goes to another PC if one can do it (scheduler.defer_to_others), else back to this one."""
+    req = json.loads(conn.execute("SELECT requirements FROM jobs WHERE id = ?", (job_id,)).fetchone()[0] or "{}")
+    req["avoid_workers"] = sorted(set(req.get("avoid_workers", [])) | {worker_id})
+    conn.execute("UPDATE jobs SET requirements = ? WHERE id = ?", (json.dumps(req), job_id))
+
+
+def release(conn, worker: dict, job_id: int, reason: str, t: float, code: str | None = None, memory_stop: bool = False) -> bool:
     """Worker hands a job back voluntarily (owner needs the PC) after checkpointing.
-    Not the job's fault and not the worker's: the attempt is not counted and reliability is unchanged."""
+    Not the job's fault and not the worker's: the attempt is not counted and reliability is unchanged.
+    `memory_stop`: it had started, and the PC ran out of memory with it. That is counted on its own, or a job that needs more than any PC has
+    would go round for ever."""
     with tx(conn):
         lease = _active_lease(conn, job_id, worker["id"])
         if lease is None:
             return False
         conn.execute("UPDATE leases SET status = 'released' WHERE id = ?", (lease["id"],))
-        conn.execute(
-            "UPDATE jobs SET state = 'queued', worker_id = NULL, attempts = MAX(0, attempts - 1) WHERE id = ?",
-            (job_id,))
-        log_event(conn, "released", job_id, worker["id"], reason[:200], shown.reason(reason, code))
+        code = shown.OUT_OF_MEMORY if memory_stop else shown.reason(reason, code)
+        conn.execute("UPDATE jobs SET state = 'queued', worker_id = NULL, attempts = MAX(0, attempts - 1), waiting_reason = ?, memory_stops = memory_stops + ?"
+                     " WHERE id = ?", (code if code != shown.LEFT else None, int(memory_stop), job_id))
+        log_event(conn, code if memory_stop else "released", job_id, worker["id"], reason[:200], code)
+        if memory_stop:
+            _steps_aside(conn, job_id, worker["id"])
+            if conn.execute("SELECT memory_stops FROM jobs WHERE id = ?", (job_id,)).fetchone()[0] >= waiting.MAX_MEMORY_STOPS:
+                conn.execute("UPDATE jobs SET state = 'failed', error = ?, error_code = ?, finished_at = ? WHERE id = ?",
+                             (waiting.TOO_MUCH_MEMORY, code, t, job_id))
+                log_event(conn, "failed", job_id, None, waiting.TOO_MUCH_MEMORY)
         return True
 
 
@@ -199,9 +214,7 @@ def fail(conn, worker: dict, job_id: int, error: str, t: float, retryable: bool 
         error = for_asker(conn, worker, job_id, error)
         # Don't hand the retry back to the PC that just failed it: one broken machine must not burn
         # every attempt. The retry goes to a different PC (or waits for one).
-        req = json.loads(conn.execute("SELECT requirements FROM jobs WHERE id = ?", (job_id,)).fetchone()[0] or "{}")
-        req["avoid_workers"] = sorted(set(req.get("avoid_workers", [])) | {worker["id"]})
-        conn.execute("UPDATE jobs SET requirements = ? WHERE id = ?", (json.dumps(req), job_id))
+        _steps_aside(conn, job_id, worker["id"])
         if not retryable:  # the job itself is wrong (e.g. model can't use tools): retrying elsewhere won't help
             conn.execute("UPDATE jobs SET state = 'failed', error = ?, finished_at = ? WHERE id = ?",
                          (error[:500], t, job_id))

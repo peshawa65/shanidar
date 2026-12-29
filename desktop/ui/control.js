@@ -10,6 +10,14 @@ let joining = false, last = '', S = null;
 
 const FROM = { huggingface: 'from Hugging Face', url: 'from a link', file: 'from a file' };
 const CHECKED = { publisher: 'matches the publisher’s checksum', yours: 'matches the checksum you gave', no: 'nobody vouches for this file' };
+/* Memory ran out on this PC. p: from the helper. now: next to the state, while it lasts. past: a line below, for a day. */
+function memory(p, sharing) {
+  const at = p.last_memory_stop_at, n = p.memory_stops_24h, age = Date.now() / 1000 - at;
+  const often = n >= 3 ? ` This happened ${n} times in the last 24 hours. A smaller model may suit this PC better.` : '';
+  const recent = !!at && age < 3600, now = !p.low_memory ? '' : recent ? 'Shanidar closed the AI model to free memory for your programs. ' + (sharing ? 'Questions from other people wait until there is enough again.' : 'Closing other programs can help.') + often : sharing ? 'Waiting: this PC is low on memory.' : '';
+  const d = new Date(at * 1000), past = at && age < 86400 ? `${d.toDateString() === new Date().toDateString() ? 'At' : 'Yesterday at'} ${d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false })} Shanidar closed ${p.last_memory_stop_model || 'an AI model'} because memory was low. The question was handed back.${sharing ? ' This doesn’t lower your PC’s reliability.' : ''}${often}` : '';
+  return { now, past, recent };
+}
 function el(tag, cls, t) { const e = document.createElement(tag); if (cls) e.className = cls; if (t) e.textContent = t; return e; }
 function models(s) {
   const busy = s.download?.state === 'downloading', key = JSON.stringify([s.models, busy, s.engine_size, s.mode]);
@@ -97,10 +105,14 @@ function draw(s) {
   show('#sharing', !local);
   if (!local) {
     const p = s.pc || {}, live = p.on || p.starting, use = live ? p.use : 'off', sharing = use === 'share';
-    $('#sdot').className = 'dot' + (p.on && !p.paused && !(sharing && p.approved === false) ? ' on' : live ? ' wait' : '');
     text('#sstate', p.starting ? 'Starting…' : !p.on ? 'Not used' : p.paused ? 'Paused' : sharing && p.approved === false ? (p.said_no ? 'The host said no' : 'Waiting for approval') : sharing ? 'Shared' : 'Only for you');
-    const sandbox = p.sandbox && p.sandbox !== 'none';
-    text('#swhy', !p.on || p.paused ? '' : !have ? 'It has no model yet, so it can’t answer. Download one below.' : !sharing ? '' : p.approved === false ? p.said_no ? 'It works only for you. Only the person who runs the group can change that.' : 'It works only for you until the person who runs the group approves it.' : p.busy ? 'Answering a question now.' : p.in_use ? 'Waiting: you’re using this PC.' : p.sandbox && !sandbox ? 'The sandbox check didn’t pass on this PC, so it takes no questions from others.' : 'Ready for questions.');
+    const sandbox = p.sandbox && p.sandbox !== 'none', mem = p.on && !p.paused ? memory(p, sharing) : {};
+    const low = mem.now && have && !p.busy && !(sharing && (p.approved === false || p.sandbox && !sandbox)) ? mem.now : '';
+    $('#sdot').className = 'dot' + (p.on && !p.paused && !low && !(sharing && p.approved === false) ? ' on' : live ? ' wait' : '');
+    text('#swhy', !p.on || p.paused ? '' : !have ? 'It has no model yet, so it can’t answer. Download one below.' : !sharing ? low : p.approved === false ? p.said_no ? 'It works only for you. Only the person who runs the group can change that.' : 'It works only for you until the person who runs the group approves it.' : p.busy ? 'Answering a question now.' : p.sandbox && !sandbox ? 'The sandbox check didn’t pass on this PC, so it takes no questions from others.' : low ? low : p.in_use ? 'Waiting: you’re using this PC.' : 'Ready for questions.');
+    const past = low && mem.recent ? '' : mem.past;      // the same news once
+    say('#smem', past);
+    text('#ssay', [low, past].filter(Boolean).join(' '));      // read out when it changes, not every second
     if (!choosing) for (const r of document.querySelectorAll('[name=use]')) r.checked = r.value === use;
     show('#soff', choosing); show('#scode', !s.joined); show('#son', p.on && sharing); text('#pause', p.paused ? 'Resume' : 'Pause');
     say('#serr', p.error || shareErr);

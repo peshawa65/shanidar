@@ -1356,7 +1356,8 @@ function toast(msg, bad) {
   const t = document.createElement('div'); t.className = 'toast' + (bad ? ' bad' : ''); t.textContent = msg;
   $('#toasts').appendChild(t); setTimeout(() => t.remove(), 3800);
 }
-const sentence = s => { s = String(s || '').trim(); return s ? s[0].toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? '' : '.') : s; };
+const plain = s => String(s || '').replace(/^worker lease expired/i, 'the computer stopped responding');      // the server's own words for it
+const sentence = s => { s = plain(s).trim(); return s ? s[0].toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? '' : '.') : s; };
 
 /* formatting */
 const fmtC = n => (n ?? 0).toLocaleString('en', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
@@ -1667,7 +1668,7 @@ async function send() {
   const onStatus = st => {
     if (st.restarted === true && acc) { acc = ''; if (raf) { cancelAnimationFrame(raf); raf = 0; } ans.innerHTML = ''; }
     const t = waits(st) ? waitText(st, 'model', { own: st.on_your_pc === true || model.startsWith('local/') }) : '';
-    if (!t) { if (note) { note.remove(); note = null; ans.hidden = false; where.textContent = 'Working…'; } return; }
+    if (!t) { if (note || st.restarted === true) { note?.remove(); note = null; ans.hidden = false; where.textContent = st.restarted === true ? 'Another try: the answer starts again from the beginning…' : 'Working…'; } return; }
     if (note?.textContent === t) return;
     const p = document.createElement('p'); p.className = 'note-warn'; p.innerHTML = `${ICON('info')}<span>${esc(t)}</span>`;
     if (note) note.replaceWith(p); else ans.after(p);
@@ -2417,7 +2418,7 @@ async function lookUpModel(model) {
       if (!mine()) { api(`/jobs/${job_id}/cancel`, { method: 'POST' }).catch(() => {}); return; }
       const l = await api('/models/lookup/' + job_id);
       if (l.state === 'succeeded') { if (mine()) { wait(''); $('#pull-submit').disabled = false; showFound(l.result, pc); } return; }
-      if (!RUNNING.includes(l.state)) throw new Error(l.error || 'the lookup did not finish');
+      if (!RUNNING.includes(l.state)) throw new Error(plain(l.error) || 'the lookup did not finish');
       wait(l.state === 'queued' || l.state === 'released' ? `Waiting for ${pc.worker}. It answers when it has finished what it’s doing.` : `${pc.worker} is looking it up…`);
     }
   } catch (e) {
@@ -2484,7 +2485,7 @@ async function renderMine() {
         await new Promise(r => setTimeout(r, 1000));
         const j = await api('/jobs/' + job_id);
         if (j.state === 'succeeded') break;
-        if (!RUNNING.includes(j.state)) throw new Error(String(j.error || 'it did not finish').replace(/^\w*Error: /, ''));
+        if (!RUNNING.includes(j.state)) throw new Error(plain(j.error || 'it did not finish').replace(/^\w*Error: /, ''));
         if (n === 2) { mmBusy[k] = `Waiting for ${pc}…`; renderMine(); }
       }
       for (let n = 0; n < 12; n++) { if ((await api('/models/mine')).some(p => p.worker_id === worker_id && done(p.models.find(m => m.name === model)))) break; await new Promise(r => setTimeout(r, 1000)); }
@@ -2530,7 +2531,7 @@ function stepHTML(s) {
       <div class="ag-head"><b>${esc(toolLabel(s.tool))}</b>${running ? status('running') : failed ? status('failed') : ''}<span class="faint">${esc(t)}${where}${secs}</span></div>
       <details data-step="${s.id}" ${agOpen.has(s.id) || running ? 'open' : ''}><summary>${running ? (WS_TOOL[s.tool] ? 'Working…' : 'Running in the sandbox…') : 'Input and output'}</summary><div class="ag-io">
         <span class="lbl">Input</span><pre class="codebox">${esc(input)}</pre>
-        ${running ? '' : `<span class="lbl">Output</span><pre class="codebox">${esc(s.tool === 'read_workspace_file' || s.tool === 'read_result' ? s.content : prettyJSON(s.content))}</pre>`}</div></details>${resultLine(s.data)}</div></li>`;
+        ${running ? '' : `<span class="lbl">Output</span><pre class="codebox">${esc(s.tool === 'read_workspace_file' || s.tool === 'read_result' ? s.content : prettyJSON(s.content).replace('"error": "worker lease expired"', '"error": "the computer stopped responding"'))}</pre>`}</div></details>${resultLine(s.data)}</div></li>`;
   }
   if (s.kind === 'answer') return `<li class="ag-step answer"><span class="ag-ic">${ICON('up')}</span><div class="ag-body"><div class="ag-head"><b>Final answer</b><span class="faint">${esc(t)}</span></div></div></li>`;
   if (s.kind === 'error') return `<li class="ag-step error"><span class="ag-ic">${ICON('x')}</span><div class="ag-body"><div class="ag-head"><b>Stopped</b><span class="faint">${esc(t)}</span></div><p class="err" style="margin:0">${esc(sentence(s.content))}</p></div></li>`;
