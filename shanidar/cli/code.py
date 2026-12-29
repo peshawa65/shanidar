@@ -233,6 +233,7 @@ class Workspace:
         self.room = None                    # how much one result may weigh now, so that the model sees it whole
         self.outputs: dict[int, str] = {}   # long outputs of commands, for read_output; never saved
         self.seen: set[str] = set()         # files the model has read: it may overwrite only those
+        self.read_lines: dict[str, set[int]] = {}               # of files read in pieces
         self.secret_values: set[str] = set()                # never saved: what was in files that look like secrets
         self.secret_calls: set[str] = set()                 # tool calls whose whole result is left out of the saved session
         self.secret_result = False          # the last tool result came from such a file
@@ -309,18 +310,28 @@ class Workspace:
         if b"\0" in data[:8192]:
             raise ToolRefused(f"'{path}' looks like a binary file")
         self._read_ok(self.rel(p))
-        self.seen.add(self.rel(p))
         self.last_file = self.rel(p)
         self._mind_secret(self.rel(p), data)
         lines = data.decode("utf-8", errors="replace").splitlines()
         start = max(int(offset or 1), 1)
         if start > len(lines) > 0:
             return f"(the file has only {len(lines)} lines)"
+        if not lines:
+            self.seen.add(self.rel(p))
         chosen = lines[start - 1:start - 1 + max(1, int(limit))] if limit else lines[start - 1:]
         text, after = whole_lines(chosen, min(MAX_READ, self.room or MAX_READ), start)
+        if lines and text.partition("\n")[0] == f"{start:>5}  {lines[start - 1]}":                      # an endless line is shown cut: that isn't read
+            self._have_read(self.rel(p), start, after, len(lines))
         if after < start + len(chosen):
             text += f"\n[This is not the end: lines {start}-{after - 1} of {len(lines)}. If what you need isn't above, read on with offset {after}, or use search]"
         return text or "(empty file)"
+
+    def _have_read(self, rel: str, start: int, after: int, total: int) -> None:
+        """A file counts as read when every line of it was: only then may it be replaced as a whole."""
+        had = self.read_lines.setdefault(rel, set())
+        had.update(range(start, after))
+        if len(had) >= total:
+            self.seen.add(rel)
 
     def read_output(self, id: int, line: int = 1) -> str:
         text = self.outputs.get(int(id))
@@ -402,7 +413,7 @@ class Workspace:
             self.changes.write(p, rel, before, after)
         except CantUndo as e:
             raise ToolRefused(str(e))
-        self.seen.add(rel)
+        self.read_lines.pop(rel, None)                                 # the line numbers aren't the same any more
         self.allowed.note_change(rel, after)
         return f". But the file has an error now: {error}. Fix it{self._as_it_is(p)}" if error else ""
 
@@ -421,11 +432,13 @@ class Workspace:
         before, _, crlf = self._text_of(p)
         content = unnumbered(content) or content
         if before and self.rel(p) not in self.seen:
-            raise ToolRefused(f"'{self.rel(p)}' exists already and you hadn't read it, so you would have lost what is in it. Use edit_file to change a part "
+            part = "read only a part of it" if self.read_lines.get(self.rel(p)) else "hadn't read it"
+            raise ToolRefused(f"'{self.rel(p)}' exists already and you {part}, so you would have lost what is in it. Use edit_file to change a part "
                               f"of it, or write_file with everything that must stay in it{self._as_it_is(p)}")
         if before and before.startswith(b"\xef\xbb\xbf") and not content.startswith("\ufeff"):
             content = "\ufeff" + content                      # the mark some Windows programs put at the start
         problem = self._change(p, before, content, crlf)
+        self.seen.add(self.rel(p))
         return f"wrote {self.rel(p)} ({len(content)} characters){problem}"
 
     def edit_file(self, path: str, old_string: str, new_string: str) -> str:
@@ -565,6 +578,52 @@ TOOL_NAMES = {t["function"]["name"] for t in [*TOOLS, READ_OUTPUT]}
 READ_TOOLS = {"list_files", "read_file", "search", "read_output"}
 
 
+_CHANGE = re.compile(r'\{\s*"name"\s*:\s*"(edit_file|write_file)"\s*,\s*"(?:arguments|parameters)"\s*:\s*\{\s*"path"\s*:\s*"([^"\\\n]+)"\s*,(.*)"\s*\}\s*\}\s*', re.S)
+_LOST = re.compile(r'\{\s*"name"\s*:\s*"(?:edit_file|write_file)"\s*,\s*"(?:arguments|parameters)"\s*:\s*\{\s*"')
+
+
+def loose_change(s: str) -> list[dict]:
+    """A change whose code has quotes the model didn't escape, such as a docstring. It isn't JSON, but it can be read without doubt if every
+    name stands there exactly once, in the known order, and there is only one place where it can end. In any doubt: nothing."""
+    m = _CHANGE.fullmatch(s)
+    if not m:
+        return []
+    keys = ("old_string", "new_string") if m[1] == "edit_file" else ("content",)
+    parts = re.split(rf'(?<!\\)"({"|".join(keys)})"\s*:\s*', m[3])                 # the code may contain such a name as well: then it's more than once
+    if parts[0].strip() or tuple(parts[1::2]) != keys or re.search(r'(?<!\\)"\s*\}\s*\}', m[3]):
+        return []
+    args = {"path": m[2]}
+    for key, raw in zip(keys, parts[2::2]):
+        if key != keys[-1]:                                  # what stands between two values: the closing quote and a comma
+            raw, closed = re.subn(r'"\s*,\s*$', "", raw)
+            if not closed:
+                return []
+        if not raw.startswith('"'):
+            return []
+        try:
+            args[key] = json.loads('"' + re.sub(r'(?<!\\)((?:\\\\)*)"', r'\1\\"', raw[1:]) + '"', strict=False)
+        except ValueError:
+            return []
+    return [{"name": m[1], "arguments": json.dumps(args), "loose": True}]
+
+
+def lost_change(text: str) -> bool:
+    """The model wrote a change as text that looks like a call, and it can't be read."""
+    own = own_words(text)
+    return bool(_LOST.search(own)) and not _split(own)[1]
+
+
+def own_words(text: str) -> str:
+    """Without the tool results a model repeats. One that isn't closed goes on to the end."""
+    return re.sub(r"<tool_response>.*?(?:</tool_response>|\Z)", "", text or "", flags=re.S)
+
+
+def _bare(text: str) -> str:
+    """Only the letters: a text that is repeated comes back with other spaces, quotes or line numbers."""
+    text = re.sub(r"(?m)^(?:\s*\d+  |[^\s:]+:\d+: )", "", text)
+    return re.sub(r"\\[nrt]|[\s\\\"'`]", "", text)
+
+
 def text_tool_calls(text: str) -> list[dict]:
     """Some local models (e.g. qwen2.5-coder in Ollama) write the tool call as JSON text instead of a real
     tool call. Accept that only when the whole reply is such JSON (optionally in ``` fences or <tool_call>
@@ -584,7 +643,7 @@ def text_tool_calls(text: str) -> list[dict]:
             if s[i:].strip(" \t\r\n}]") == "":   # small models sometimes add a stray closing bracket
                 break
     except ValueError:
-        return []
+        return loose_change(s)
     out = []
     for o in objs:
         if not isinstance(o, dict) or o.get("name") not in TOOL_NAMES:
@@ -618,7 +677,30 @@ def unreadable_call(text: str) -> bool:
     return any(not block_calls(m[1] or m[2]) and any(re.search(rf"\b{n}\b", m[1] or m[2] or "") for n in TOOL_NAMES) for m in BLOCKS.finditer(text or ""))
 
 
-def split_text_tool_calls(text: str) -> tuple[str, list[dict]]:
+def split_text_tool_calls(text: str, others: str = "", cut_off: bool = False) -> tuple[str, list[dict]]:
+    """Reads calls written as text (_split). `others`: everything the model was given to read. A call that stands in there, in a file for
+    example, isn't the model's own when it repeats it: then none of the reply is taken. Nor is anything it repeats as a tool result."""
+    prose, calls = _split(own_words(text))
+    if any(cut_off and c.get("loose") or repeated(c, others) for c in calls):
+        return text, []
+    return (prose, [{k: v for k, v in c.items() if k != "loose"} for c in calls]) if calls else (text, [])
+
+
+def repeated(call: dict, others: str) -> bool:
+    """Does this change or command stand in the text of others, written as a call? Reading does no harm, so that isn't checked."""
+    key = {"edit_file": "new_string", "write_file": "content", "run_command": "command"}.get(call["name"])
+    try:
+        args = json.loads(call["arguments"])
+    except ValueError:
+        return False                                        # it can't be run either
+    if not key or not isinstance(args, dict) or not isinstance(args.get(key), str):
+        return False
+    bare, value, path = _bare(others), f"{key}:{_bare(args[key])}", f"path:{_bare(str(args.get('path')))}"
+    before = 400 + 2 * len(_bare(call["arguments"]))        # so far before the value the tool's name or the path can stand
+    return any(call["name"] in (part := bare[max(0, m.start() - before):m.start()]) or path in part for m in re.finditer(re.escape(value), bare))
+
+
+def _split(text: str) -> tuple[str, list[dict]]:
     """Like text_tool_calls, but also accepts an explanation followed by the JSON call(s) at the very end
     (qwen2.5-coder: "I'll fix this with edit_file.\\n\\n{"name": "edit_file", ...}"). Returns (prose, calls)."""
     whole = text_tool_calls(text)
@@ -640,9 +722,10 @@ def split_text_tool_calls(text: str) -> tuple[str, list[dict]]:
     return text, []
 
 
-def complete(http: httpx.Client, model: str, messages: list, ui: UI, tools: list | None = None, meter: Meter | None = None, quiet: bool = False) -> dict:
+def complete(http: httpx.Client, model: str, messages: list, ui: UI, tools: list | None = None, meter: Meter | None = None, quiet: bool = False,
+             others: str = "") -> dict:
     """One streamed model turn. Prints text as it arrives; returns the assistant message (with tool_calls)."""
-    text, calls, usage, ctx, tools = [], {}, None, None, tools or TOOLS
+    text, calls, usage, ctx, tools, cut_off = [], {}, None, None, tools or TOOLS, False
     with http.stream("POST", "/v1/chat/completions", json={
             "model": model, "messages": messages, "tools": tools, "stream": True,
             **({"temperature": TEMPERATURE} if model.startswith(("local/", "community/")) else {})}) as r:      # some providers refuse it
@@ -659,6 +742,7 @@ def complete(http: httpx.Client, model: str, messages: list, ui: UI, tools: list
             usage, ctx = chunk.get("usage") or usage, (chunk.get("shanidar") or {}).get("context") or ctx
             for choice in chunk.get("choices", []):
                 delta = choice.get("delta") or {}
+                cut_off = cut_off or choice.get("finish_reason") == "length"
                 if delta.get("content"):
                     text.append(delta["content"])
                     if not quiet:
@@ -674,7 +758,7 @@ def complete(http: httpx.Client, model: str, messages: list, ui: UI, tools: list
     if text and not quiet:
         ui.write("\n")
     if not calls:
-        prose, found = split_text_tool_calls("".join(text))
+        prose, found = split_text_tool_calls("".join(text), others, cut_off)
         if found:
             text, calls = [prose] if prose else [], {i: {"id": None, **c} for i, c in enumerate(found)}
     msg = {"role": "assistant", "content": "".join(text) or None}
@@ -695,6 +779,8 @@ GO_ON = ("Go on: do that now by calling the tool. If you write the call as text,
          '{"name": "read_file", "arguments": {"path": "..."}}. If you are finished, say what you changed.')
 USE_THE_TOOL = ("The file is still as it was: showing code changes nothing. Reply with only this tool call and no other words, with the complete new "
                 'content of the file: {"name": "write_file", "arguments": {"path": "%s", "content": "..."}}')
+SEND_AGAIN = ("Your last change can't be read, so nothing was changed. It isn't valid JSON: inside a string write every double quote as \\\" and every new line as "
+              "\\n. Send only that call again, complete, and nothing else.")
 MAX_GO_ON = 2
 
 
@@ -738,7 +824,7 @@ def only_announced(text: str) -> bool:
 
 def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI, request: str | None = None, meter: Meter | None = None) -> None:
     """Let the model work on the latest user message: call tools until it answers without tool calls."""
-    pushed, before, failed_change, ws.said_no = 0, len(ws.changes.done), "", False
+    pushed, before, failed_change, ws.said_no, resent = 0, len(ws.changes.done), "", False, False
     change_wanted = wants_a_change(ws.named.rsplit("\n", 1)[-1] if request is None else request)
     meter = meter or Meter(model)
     for _ in range(MAX_STEPS):
@@ -751,7 +837,8 @@ def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI, request: s
                 meter.told = True
                 ui.write("(this conversation is longer than the model can take in, so older steps are sent to it in short. Here nothing is lost)\n")
             try:
-                msg = complete(http, model, sent, ui, tools, meter, quiet=ws.plan_only)
+                msg = complete(http, model, sent, ui, tools, meter, quiet=ws.plan_only,
+                               others="\n".join(m["content"] for m in messages if m["role"] in ("user", "tool") and isinstance(m.get("content"), str)))
                 break
             except RuntimeError as e:
                 full, ctx = fitting.too_long(str(e))
@@ -763,6 +850,17 @@ def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI, request: s
             said = msg.get("content") or ""
             if ws.plan_only:
                 return
+            if _split(own_words(said))[1]:
+                ui.write("(it repeated a change or command that stands in a text it read, or its reply was cut off: nothing was done)\n")
+                return
+            if lost_change(said):
+                again = pushed < MAX_GO_ON and not resent and not ws.said_no
+                ui.write("(a change it proposed can't be read, so nothing was changed" + (": asked it to send it again)\n" if again else ")\n"))
+                if not again:
+                    return
+                pushed, resent = pushed + 1, True
+                messages.append({"role": "user", "content": SEND_AGAIN})
+                continue
             if pushed < MAX_GO_ON and change_wanted and not ws.said_no and len(ws.changes.done) == before and (only_shown(said) or failed_change):
                 pushed += 1
                 ui.write("(it changed no file yet: asked it to use the tool)\n")
@@ -1003,6 +1101,7 @@ class Session:
         for c in back:
             self.ui.write(f"  {plain.exact(c.path)}: {'removed again (it was new)' if c.before is None else 'as before'}\n")
             self.ws.seen.discard(c.path)
+            self.ws.read_lines.pop(c.path, None)
             names += [c.path] if c.path not in names else []
         left = sum(c.turn == back[-1].turn for c in changes.done)
         if left:

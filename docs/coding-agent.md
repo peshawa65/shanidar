@@ -131,7 +131,7 @@ Shortening is done by fixed rules, not by a model, so nothing is made up. The sa
 
 ## Safety rules
 
-- A file that exists is only overwritten as a whole if the assistant has read it. Line ends stay as they are, and files that aren't UTF-8 text
+- A file that exists is only overwritten as a whole if the assistant has read all of it, not just a part. Line ends stay as they are, and files that aren't UTF-8 text
   are not changed.
 
 - Paths outside the folder are refused (`..`, absolute paths, and symlinks that point out — paths are resolved
@@ -157,6 +157,10 @@ Small models make predictable mistakes; the CLI guards against them:
 - **Tool calls written as text.** Some models (qwen2.5-coder in Ollama) write the call as JSON in the reply
   instead of a real tool call. A reply that is, or ends with, JSON naming one of the six tools is treated
   as that call, and so is every such ``` block in a longer reply, in order. They still go through the same approvals.
+- **Quotes that weren't escaped.** A change to code with a docstring often arrives as text that isn't valid JSON. It is read if there is no doubt where each
+  part begins and ends; you see the diff and are asked as always. In any doubt nothing is guessed: you see a line saying so, and the model is asked once to
+  send it again.
+- **Repeating a file.** A change or command that stands in a file the assistant read isn't taken as its own proposal when it only repeats it.
 - **Showing instead of changing.** Models often write the finished code into their answer and ask you to approve it, without calling a
   tool. If no file was changed, the assistant is asked to use the tool; you then see the diff and are asked as always.
 - **A change that doesn't fit.** If the text to replace isn't in the file, the model gets the file as it is now, to try again. Line numbers it
