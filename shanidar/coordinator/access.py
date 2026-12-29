@@ -45,7 +45,7 @@ def set_approved(conn, worker: dict, yes: bool, by: str) -> None:
             "SELECT j.* FROM jobs j JOIN leases l ON l.job_id = j.id WHERE l.worker_id = ? AND l.status = 'active'", (worker["id"],))]
     for j in held:
         if not scheduler.owners_job(j, worker):
-            leases.release(conn, worker, j["id"], "the host no longer approves this PC", now())
+            leases.release(conn, worker, j["id"], "the host no longer approves this PC", now(), "pc_left")
 
 
 def refuse_if_only_volunteers(conn, user: dict, job: dict) -> None:

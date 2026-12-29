@@ -232,7 +232,7 @@ def register(app: FastAPI) -> None:
         held = [r["job_id"] for r in conn.execute(
             "SELECT job_id FROM leases WHERE worker_id = ? AND status = 'active'", (w["id"],))]
         for jid in held:
-            leases.release(conn, w, jid, "the PC left Shanidar", t)
+            leases.release(conn, w, jid, "the PC left Shanidar", t, "pc_left")
         with tx(conn):
             conn.execute("UPDATE workers SET state = 'left', token_hash = ? WHERE id = ?",
                          (f"left:{w['id']}:{secrets.token_hex(16)}", w["id"]))  # old token no longer matches

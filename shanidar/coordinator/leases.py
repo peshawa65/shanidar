@@ -4,7 +4,7 @@ All functions take `t` (current time) so tests can control the clock."""
 import json
 
 from shanidar import config
-from shanidar.coordinator import access, ledger, scheduler, verify
+from shanidar.coordinator import access, ledger, scheduler, shown, verify
 from shanidar.coordinator.db import log_event, row, tx
 
 IDLE_POLL_WINDOW_S = 3.0  # a worker that polled this recently and holds no lease counts as idle
@@ -137,6 +137,17 @@ def _active_lease(conn, job_id: int, worker_id: int):
     ).fetchone()
 
 
+def held(conn, job_id: int, worker_id: int) -> int | None:
+    lease = _active_lease(conn, job_id, worker_id)
+    return lease["id"] if lease else None
+
+
+def for_asker(conn, worker: dict, job_id: int, error: str) -> str:
+    """The error as the person who asked may read it: in full on their own PC, else without what is about the PC (shown.py)."""
+    own = conn.execute("SELECT 1 FROM jobs WHERE id = ? AND user_id = ?", (job_id, worker["owner_user_id"])).fetchone()
+    return error if own else shown.error(error)
+
+
 def complete(conn, worker: dict, job_id: int, result: dict, t: float, storage=None) -> dict | None:
     """Accept a result only from the worker that currently holds the lease. A worker whose lease
     already expired (job handed to someone else) is rejected, so nobody is paid twice.
@@ -162,7 +173,7 @@ def complete(conn, worker: dict, job_id: int, result: dict, t: float, storage=No
         return out
 
 
-def release(conn, worker: dict, job_id: int, reason: str, t: float) -> bool:
+def release(conn, worker: dict, job_id: int, reason: str, t: float, code: str | None = None) -> bool:
     """Worker hands a job back voluntarily (owner needs the PC) after checkpointing.
     Not the job's fault and not the worker's: the attempt is not counted and reliability is unchanged."""
     with tx(conn):
@@ -173,7 +184,7 @@ def release(conn, worker: dict, job_id: int, reason: str, t: float) -> bool:
         conn.execute(
             "UPDATE jobs SET state = 'queued', worker_id = NULL, attempts = MAX(0, attempts - 1) WHERE id = ?",
             (job_id,))
-        log_event(conn, "released", job_id, worker["id"], reason[:200])
+        log_event(conn, "released", job_id, worker["id"], reason[:200], shown.reason(reason, code))
         return True
 
 
@@ -184,7 +195,8 @@ def fail(conn, worker: dict, job_id: int, error: str, t: float, retryable: bool 
         if lease is None:
             return None
         conn.execute("UPDATE leases SET status = 'released' WHERE id = ?", (lease["id"],))
-        log_event(conn, "worker_error", job_id, worker["id"], error[:500])
+        log_event(conn, "worker_error", job_id, worker["id"], error[:500])       # in full: the host and the PC's owner may read it
+        error = for_asker(conn, worker, job_id, error)
         # Don't hand the retry back to the PC that just failed it: one broken machine must not burn
         # every attempt. The retry goes to a different PC (or waits for one).
         req = json.loads(conn.execute("SELECT requirements FROM jobs WHERE id = ?", (job_id,)).fetchone()[0] or "{}")

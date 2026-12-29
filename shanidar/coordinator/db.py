@@ -60,7 +60,8 @@ CREATE TABLE IF NOT EXISTS events (
     worker_id INTEGER,
     kind TEXT NOT NULL,
     detail TEXT,
-    at REAL NOT NULL
+    at REAL NOT NULL,
+    code TEXT                               -- why a PC handed a job back (shown.CODES)
 );
 -- Append-only. Spendable = SUM(delta) over kind IN ('earn','release','spend','adjust'); 'held' = unverified.
 CREATE TABLE IF NOT EXISTS ledger (
@@ -133,6 +134,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ledger_one_unhold_per_job
 
 # Columns added after the first release; added in place so existing data survives.
 ADDED_COLUMNS = {
+    "events": {"code": "TEXT"},
     "users": {"password_hash": "TEXT",
               "mark": "TEXT"},                     # student | researcher | NULL: set by the host only (access.py)
     "workers": {"verified_ok": "INTEGER NOT NULL DEFAULT 0", "verified_bad": "INTEGER NOT NULL DEFAULT 0",
@@ -266,8 +268,8 @@ def row(r: sqlite3.Row | None) -> dict | None:
     return d
 
 
-def log_event(conn, kind: str, job_id=None, worker_id=None, detail: str | None = None) -> None:
+def log_event(conn, kind: str, job_id=None, worker_id=None, detail: str | None = None, code: str | None = None) -> None:
     conn.execute(
-        "INSERT INTO events(job_id, worker_id, kind, detail, at) VALUES (?,?,?,?,?)",
-        (job_id, worker_id, kind, detail, now()),
+        "INSERT INTO events(job_id, worker_id, kind, detail, at, code) VALUES (?,?,?,?,?,?)",
+        (job_id, worker_id, kind, detail, now(), code),
     )

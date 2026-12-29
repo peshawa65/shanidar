@@ -529,6 +529,12 @@ details.adv .dlg-sub { display: grid; grid-template-columns: repeat(2, minmax(0,
 .cmd { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s2); align-items: start; margin-top: var(--s2); }
 .cmd pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .note-warn { display: flex; gap: var(--s2); align-items: flex-start; font-size: var(--t-xs); color: var(--wait); background: var(--wait-bg); border-radius: var(--r-sm); padding: var(--s2) var(--s3); margin-top: var(--s2); }
+.note-warn.in-panel { margin: 0 var(--s5) var(--s4); font-size: var(--t-sm); }
+.msg-ai .note-warn { margin-top: 0; font-size: var(--t-sm); }
+.pc-note td { padding-top: 0; border-top: 0; white-space: normal; }
+.pc-note .note-warn { margin-top: 0; max-width: 74ch; }
+.pc-note .note-warn.past { color: var(--fg-2); background: var(--sunk); }
+tr.has-note td { border-bottom: 0; }
 .note-warn .ico { flex: none; width: 14px; height: 14px; margin-top: 1px; }
 .jc-body { padding: var(--s4) var(--s5); display: grid; gap: var(--s3); }
 .inv-codes { margin: 0; padding: 0; list-style: none; max-height: 260px; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--r-sm); }
@@ -1284,6 +1290,7 @@ td.what { min-width: 10rem; }
 </dialog>
 
 <div role="status" id="offline"></div>
+<div class="sr" role="status" id="say"></div>
 <div class="toasts" id="toasts" aria-live="polite"></div>
 
 <script>
@@ -1357,9 +1364,43 @@ const pct = a => a == null ? '–' : (a * 100).toFixed(1) + '%';
 const ago = t => { if (!t) return '–'; const s = Math.max(0, Math.round(Date.now() / 1000 - t)); return s < 45 ? 'just now' : s < 3600 ? Math.round(s / 60) + ' min ago' : s < 86400 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' d ago'; };
 const clock = t => t ? new Date(t * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : '';
 const dur = s => s == null || isNaN(s) ? '–' : s < 60 ? s.toFixed(1) + ' s' : Math.floor(s / 60) + ' m ' + Math.round(s % 60) + ' s';
-const STATE = { succeeded: ['ok', 'Done'], failed: ['bad', 'Failed'], cancelled: ['', 'Cancelled'], leased: ['run', 'Running'], running: ['run', 'Running'], queued: ['wait', 'Queued'], released: ['wait', 'Requeued'], online: ['ok', 'Online'], busy: ['run', 'Working'], offline: ['', 'Offline'], paused: ['wait', 'Paused'], connected: ['ok', 'Connected'], low_memory: ['wait', 'Low memory'], in_use: ['wait', 'In use'], left: ['', 'Left'] };
+const STATE = { succeeded: ['ok', 'Done'], failed: ['bad', 'Failed'], cancelled: ['', 'Cancelled'], leased: ['run', 'Running'], running: ['run', 'Running'], queued: ['wait', 'Queued'], released: ['wait', 'Requeued'], waiting: ['wait', 'Waiting'], online: ['ok', 'Online'], busy: ['run', 'Working'], offline: ['', 'Offline'], paused: ['wait', 'Paused'], connected: ['ok', 'Connected'], low_memory: ['wait', 'Low memory'], in_use: ['wait', 'In use'], left: ['', 'Left'] };
 const status = st => { const [c, w] = STATE[st] || ['', st]; return `<span class="status ${c}">${esc(w)}</span>`; };
 const RUNNING = ['leased', 'running', 'queued', 'released'];
+/* Work that a computer handed back. An older server sends none of these fields, and then nothing here shows.
+   x: waiting_reason, can_run_now, on_your_pc, has_checkpoint, restarted, error_code, memory_stops.
+   kind: 'model' (chat, agents), 'exp' or ''. stop: what the button that ends it is called. */
+const isLocal = j => j.requirements?.owner_only != null && j.requirements.owner_only === ME?.id;
+const waits = j => (!j.state || j.state === 'queued') && ['out_of_memory', 'owner_needs_pc'].includes(j.waiting_reason);
+const jobStatus = j => status(waits(j) ? 'waiting' : j.state);
+const jobKind = j => j.type === 'chat' || j.type === 'embed' ? 'model' : isExp(j) ? 'exp' : '';
+function waitText(x, kind, { own = x.on_your_pc === true, stop = 'stop', brief } = {}) {
+  const memory = x.waiting_reason === 'out_of_memory';
+  const why = !memory ? 'The owner of that computer needs it now, so the work stopped there.'
+    : own ? `Your PC ran low on memory, so ${kind === 'model' ? 'the model was closed' : 'it stopped'}.` : 'The computer ran low on memory, so it stopped.';
+  const out = [why];
+  if (x.can_run_now === true) out.push('Waiting for another computer.');
+  else if (x.can_run_now === false) {
+    out.push(own && memory ? 'Closing other programs can help.' : 'No other computer online can run this right now.');
+    if (!brief) out.push(kind === 'model' ? `You can keep waiting, or ${stop}${memory ? ' and choose a smaller model' : ''}.` : kind === 'exp' && memory ? 'You can keep waiting, or start a smaller experiment.' : '');
+  } else out.push('Waiting for a computer.');
+  if (x.restarted === true) out.push('The answer starts again from the beginning.');
+  if (x.has_checkpoint === true) out.push('It continues from the last checkpoint.');
+  return out.filter(Boolean).join(' ');
+}
+const memFailed = x => x?.error_code === 'out_of_memory';
+const memFailText = (x, kind, own = x.on_your_pc === true) => 'This didn’t finish. ' + (x.memory_stops > 1 ? `It was tried ${x.memory_stops} times, and each time the computer ran low on memory.` : 'The computer ran low on memory.')
+  + (kind === 'model' ? own ? ' A smaller model may work. Closing other programs on your PC can help too.' : ' A smaller model may work.' : kind === 'exp' ? ' A smaller experiment may work.' : '');
+const errorText = j => memFailed(j) ? memFailText(j, jobKind(j), j.on_your_pc === true || isLocal(j)) : sentence(j.error);
+const waitNote = (text, cls = '') => `<p class="note-warn ${cls}">${ICON('info')}<span>${esc(text)}</span></p>`;
+/* These views are drawn again every few seconds, so a live region inside them would repeat itself. This says a text once,
+   when it changes. quiet: remember it without saying it (a list that has just opened). */
+const said = new Map();
+function sayOnce(key, text, quiet) {
+  if ((said.get(key) || '') === (text || '')) return;
+  said.set(key, text || '');
+  if (text && !quiet) { const p = document.createElement('p'); p.textContent = text; $('#say').append(p); setTimeout(() => p.remove(), 10000); }
+}
 
 /* routing */
 const VIEWS = ['chat', 'labs', 'agents', 'files', 'knowledge', 'plugins', 'jobs', 'network', 'credits', 'connections'];
@@ -1622,20 +1663,30 @@ async function send() {
   if (model.startsWith('knowledge:')) { await sendKnowledge(+model.slice(10), text, m, ans, where, t0); return; }
   let acc = '', raf = 0, stopped = false;
   const paint = () => { raf = 0; ans.innerHTML = md(acc); scrollDown(); };
+  let note = null;                                  // the log around it is a live region: written only when its text changes, so read out once
+  const onStatus = st => {
+    if (st.restarted === true && acc) { acc = ''; if (raf) { cancelAnimationFrame(raf); raf = 0; } ans.innerHTML = ''; }
+    const t = waits(st) ? waitText(st, 'model', { own: st.on_your_pc === true || model.startsWith('local/') }) : '';
+    if (!t) { if (note) { note.remove(); note = null; ans.hidden = false; where.textContent = 'Working…'; } return; }
+    if (note?.textContent === t) return;
+    const p = document.createElement('p'); p.className = 'note-warn'; p.innerHTML = `${ICON('info')}<span>${esc(t)}</span>`;
+    if (note) note.replaceWith(p); else ans.after(p);
+    note = p; ans.hidden = !acc; where.textContent = ''; scrollDown();
+  };
   controller = new AbortController(); setSending(true);
   try {
     if (!CHAT) { const c = await api('/chats', { method: 'POST', body: JSON.stringify({ share: !keepOut }) }).catch(() => null); if (c) CHAT = { id: c.id, may: c.may_be_shared, shared: 0 }; }
     const chat = CHAT;
-    const out = await gatewayChat(model, history, piece => { acc += piece; where.textContent = 'Writing…'; if (!raf) raf = requestAnimationFrame(paint); }, controller.signal, chat?.id);
+    const out = await gatewayChat(model, history, piece => { if (note) onStatus({}); acc += piece; if (where.textContent !== 'Writing…') where.textContent = 'Writing…'; if (!raf) raf = requestAnimationFrame(paint); }, controller.signal, chat?.id, onStatus);
     if (chat) { if (out?.shanidar?.shared_for_training) chat.shared++; else chat.may = false; }       // the rest repeats this answer, so it isn't shared either
     finish(out);
   } catch (e) {
-    if (e.name === 'AbortError') { stopped = true; if (acc && CHAT) CHAT.may = false; finish(null); }
-    else { if (raf) cancelAnimationFrame(raf); ans.classList.remove('typing'); ans.innerHTML = `<p class="err">${esc(sentence(e.message))}</p>`; where.textContent = model.split('/').slice(1).join('/') || model; history.pop(); }
+    if (e.name === 'AbortError') { stopped = true; if (acc && CHAT) CHAT.may = false; finish(null); if (!acc) offerBack(m, text); }
+    else { if (raf) cancelAnimationFrame(raf); ans.classList.remove('typing'); note?.remove(); ans.hidden = false; ans.innerHTML = `<p class="err">${esc(memFailed(e) ? memFailText(e, 'model', e.on_your_pc === true || model.startsWith('local/')) : /^worker changed mid-answer/i.test(e.message) ? 'The computer stopped in the middle of the answer. Please ask again.' : sentence(e.message))}</p>`; where.textContent = model.split('/').slice(1).join('/') || model; history.pop(); offerBack(m, text); }
   } finally { controller = null; setSending(false); refreshMe().then(loadTraining).catch(() => {}); }
   function finish(out) {
     if (raf) cancelAnimationFrame(raf);
-    ans.classList.remove('typing'); ans.innerHTML = acc ? md(acc) : '<p class="faint">No answer.</p>';
+    note?.remove(); ans.hidden = false; ans.classList.remove('typing'); ans.innerHTML = acc ? md(acc) : '<p class="faint">No answer.</p>';
     if (acc) history.push({ role: 'assistant', content: acc }); else history.pop();
     const s = out?.shanidar, usage = out?.usage;
     const loc = s ? (s.route === 'local' ? 'your PC' : s.worker_id ? `community computer ${s.worker_id}` : s.route) : (out?.route || '');
@@ -1648,6 +1699,16 @@ async function send() {
     m.querySelector('[data-copy-msg]')?.addEventListener('click', e => copyText(acc, e.currentTarget));
     scrollDown();
   }
+}
+/* No answer came: the question can go back into the box, but never over something typed since. */
+function offerBack(m, text) {
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'btn ghost'; b.textContent = 'Put my question back';
+  b.onclick = () => {
+    const t = $('#prompt');
+    if (t.value.trim() && t.value.trim() !== text) { toast('There is already text in the message box, so it was left as it is.'); return; }
+    t.value = text; autosize(); t.focus();
+  };
+  m.querySelector('.msg-meta').append(b); scrollDown();
 }
 /* Chat with a Knowledge collection: one question per call (no memory of earlier questions yet) */
 let knChatN = 0;
@@ -1669,13 +1730,13 @@ async function sendKnowledge(id, text, m, ans, where, t0) {
   } catch (e) {
     ans.classList.remove('typing');
     ans.innerHTML = e.name === 'AbortError' ? '<p class="faint">Stopped.</p>' : `<p class="err">${esc(/nothing indexed/i.test(e.message) ? 'Shanidar hasn’t read any of these files yet. Open Knowledge and read the files first.' : sentence(e.message))}</p>`;
-    history.pop(); where.textContent = 'Knowledge: ' + name;
+    history.pop(); where.textContent = 'Knowledge: ' + name; offerBack(m, text);
   } finally { controller = null; setSending(false); scrollDown(); refreshMe().catch(() => {}); }
 }
 inner.addEventListener('click', e => { const b = e.target.closest('[data-copy-code]'); if (b) copyText(b.closest('pre').querySelector('code').textContent, b); });
-async function gatewayChat(model, messages, onText, signal, chat) {
+async function gatewayChat(model, messages, onText, signal, chat, onStatus) {
   const r = await fetch('/v1/chat/completions', { method: 'POST', signal,
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY, ...(chat ? { 'X-Shanidar-Chat': chat } : {}) },
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY, 'X-Shanidar-Status': '1', ...(chat ? { 'X-Shanidar-Chat': chat } : {}) },
     body: JSON.stringify({ model, messages, stream: true }) }).catch(noAnswer);
   if (r.status === 401) { showAuth(); throw new Error('Please sign in'); }
   if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error?.message || (typeof d.detail === 'string' ? d.detail : '') || 'Request failed (' + r.status + ')'); }
@@ -1693,7 +1754,8 @@ async function gatewayChat(model, messages, onText, signal, chat) {
       const data = line.slice(5).trim();
       if (data === '[DONE]') return out;
       const c = JSON.parse(data);
-      if (c.error) throw new Error(c.error.message || 'The computer running this model reported an error.');
+      if (c.error) throw Object.assign(new Error(c.error.message || 'The computer running this model reported an error.'), { error_code: c.error.code, memory_stops: c.error.memory_stops, on_your_pc: c.error.on_your_pc });
+      if (c.shanidar_status) onStatus?.(c.shanidar_status);
       const piece = c.choices?.[0]?.delta?.content;
       if (piece) onText(piece);
       if (c.usage) out.usage = c.usage;
@@ -2016,7 +2078,8 @@ function attachHover(wrap, c, main) {
   });
   svg.addEventListener('pointerleave', () => { tip.hidden = true; line.setAttribute('visibility', 'hidden'); });
 }
-const EVT = { submitted: 'Submitted', leased: 'Started', checkpoint: 'Checkpoint saved', released: 'Handed back by its owner', resumed: 'Resumed from checkpoint', completed: 'Finished', succeeded: 'Finished', failed: 'Failed', cancelled: 'Cancelled', verified: 'Checked by another computer', expired: 'Computer stopped responding', requeued: 'Back in the queue' };
+const EVT = { submitted: 'Submitted', leased: 'Started', checkpoint: 'Checkpoint saved', released: 'Handed back by its owner', resumed: 'Resumed from checkpoint', completed: 'Finished', succeeded: 'Finished', failed: 'Failed', cancelled: 'Cancelled', out_of_memory: 'Stopped: the computer ran low on memory', verified: 'Checked by another computer', expired: 'Computer stopped responding', requeued: 'Back in the queue' };
+const BACK = { out_of_memory: 'Handed back: the computer was low on memory', pc_left: 'Handed back: the computer no longer takes part' };   // why, if the server says it
 function renderExp(j, all) {
   const box = $('#exp');
   if (!j) {
@@ -2028,23 +2091,26 @@ function renderExp(j, all) {
   const running = RUNNING.includes(j.state);
   const last = main.length ? main[main.length - 1][1] : null, best = main.length ? Math.max(...main.map(p => p[1])) : null;
   const ev = j.events || [];
-  const handovers = ev.filter(e => e.kind === 'released' || e.kind === 'expired').length;
+  const handovers = ev.filter(e => ['released', 'expired', 'out_of_memory'].includes(e.kind)).length;
   const cps = ev.filter(e => e.kind === 'checkpoint').length;
   const others = compare ? all.filter(o => o.id !== j.id && o.state === 'succeeded').slice(0, 8).map(o => curve(cache[o.id] || o)) : [];
   const c = chart(main, others, epochs);
   const runTime = j.result?.wall_seconds ?? (j.finished_at && j.queued_at ? j.finished_at - j.queued_at : running && j.queued_at ? Date.now() / 1000 - j.queued_at : null);
   const prog = Array.from({ length: Math.min(epochs, 80) }, (_, i) => `<span class="${i < main.length ? 'done' : i === main.length && running ? 'now' : ''}"></span>`).join('');
-  const events = ev.filter(e => e.kind !== 'checkpoint').map(e => `<li class="${['released', 'expired', 'resumed'].includes(e.kind) ? 'hi' : ['completed', 'succeeded', 'failed', 'cancelled'].includes(e.kind) ? 'end' : ''}"><time>${clock(e.at)}</time><span class="rd"></span><span class="what">${esc(EVT[e.kind] || sentence(e.kind).slice(0, -1))}${e.worker_id ? ` <span class="faint">on computer ${e.worker_id}</span>` : ''}</span></li>`).join('');
+  const events = ev.filter(e => e.kind !== 'checkpoint').map(e => `<li class="${['released', 'expired', 'resumed', 'out_of_memory'].includes(e.kind) ? 'hi' : ['completed', 'succeeded', 'failed', 'cancelled'].includes(e.kind) ? 'end' : ''}"><time>${clock(e.at)}</time><span class="rd"></span><span class="what">${esc((e.kind === 'released' && BACK[e.reason]) || EVT[e.kind] || sentence(e.kind).slice(0, -1))}${e.worker_id ? ` <span class="faint">on computer ${e.worker_id}</span>` : ''}</span></li>`).join('');
+  const wait = waits(j) ? waitText(j, 'exp', { own: j.on_your_pc === true || isLocal(j) }) : '';
+  sayOnce('job' + j.id, wait || (memFailed(j) ? errorText(j) : ''));
   box.innerHTML = `
       <div class="exp-top">
         <div class="exp-head">
           <div style="min-width:0"><h2>${esc(expName(j))}</h2>
-            <div class="chips"><span class="chip">lr ${esc(a.lr ?? '–')}</span><span class="chip">${esc(a.hidden ?? 64)} hidden</span><span class="chip">${epochs} epochs</span><span class="chip">seed ${esc(a.seed ?? 42)}</span><span class="chip">${j.classification === 'private' ? 'trusted only' : 'any computer'}</span></div></div>
-          <div style="display:flex;gap:var(--s2);align-items:center;margin-inline-start:auto">${j.state === 'succeeded' ? `<button class="btn ghost sm" type="button" id="exp-save" aria-label="Save results to files" title="Save results to files">${ICON('save')}<span class="hide-sm">Save results</span></button>` : ''}${status(j.state)}</div>
+            <div class="chips"><span class="chip">lr ${esc(num4(a.lr) ?? '–')}</span><span class="chip">${esc(a.hidden ?? 64)} hidden</span><span class="chip">${epochs} epochs</span><span class="chip">seed ${esc(a.seed ?? 42)}</span><span class="chip">${j.classification === 'private' ? 'trusted only' : 'any computer'}</span></div></div>
+          <div style="display:flex;gap:var(--s2);align-items:center;margin-inline-start:auto">${j.state === 'succeeded' ? `<button class="btn ghost sm" type="button" id="exp-save" aria-label="Save results to files" title="Save results to files">${ICON('save')}<span class="hide-sm">Save results</span></button>` : ''}${jobStatus(j)}</div>
         </div>
         <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="${epochs}" aria-valuenow="${main.length}" aria-label="Epochs completed">${prog}</div>
         <div class="progress-label"><span>${main.length} of ${epochs} epochs</span><span>${cps ? cps + (cps === 1 ? ' checkpoint' : ' checkpoints') : ''}</span></div>
       </div>
+      ${wait ? waitNote(wait, 'in-panel') : memFailed(j) ? waitNote(errorText(j), 'in-panel bad') : ''}
       <div class="stats" style="--n:4">
         <div class="stat"><span class="k">Test accuracy</span><span class="v key">${pct(last)}</span></div>
         <div class="stat"><span class="k">Best epoch</span><span class="v">${pct(best)}</span></div>
@@ -2058,7 +2124,7 @@ function renderExp(j, all) {
         <div class="tabs" role="tablist" aria-label="Experiment details"><button type="button" role="tab" data-tab="timeline" aria-selected="${expTab === 'timeline'}">Timeline</button><button type="button" role="tab" data-tab="log" aria-selected="${expTab === 'log'}">Log</button></div>
         <div role="tabpanel" ${expTab === 'timeline' ? '' : 'hidden'}>${events ? `<ol class="timeline">${events}</ol>` : '<p class="faint" style="padding:var(--s4)">Nothing yet.</p>'}</div>
         <div role="tabpanel" ${expTab === 'log' ? '' : 'hidden'}><pre class="logbox">${esc(j.log || 'No output yet.')}</pre></div>
-        ${j.error ? `<p class="err" style="padding:0 var(--s4) var(--s4)">${esc(sentence(j.error))}</p>` : ''}
+        ${j.error && !memFailed(j) ? `<p class="err" style="padding:0 var(--s4) var(--s4)">${esc(sentence(j.error))}</p>` : ''}
       </div>`;
   attachHover(box.querySelector('.chart-wrap'), c, main);
   box.querySelector('#exp-save')?.addEventListener('click', () => saveToFiles(`${safeName(expName(j))}.json`, JSON.stringify({ experiment: expName(j), job_id: j.id, settings: a, result: j.result, finished_at: j.finished_at ? new Date(j.finished_at * 1000).toISOString() : null }, null, 2)));
@@ -2068,6 +2134,8 @@ function renderExp(j, all) {
 }
 /* sweeps: one group job split into pieces (one per setting), spread across computers */
 const sweepCache = {};
+// 0.30000000000000004 -> 0.3: only what is shown, never what is stored
+const num4 = v => { const n = Number(v); return v == null || v === '' || !isFinite(n) || Number.isInteger(n) ? v : +n.toPrecision(4); };
 const pv = (params, k) => params ? params['--' + k] : undefined;
 function sweepState(g) {
   const pr = g.progress || {};
@@ -2102,24 +2170,28 @@ async function renderSweep(gid, singlesDone) {
   const others = kids.filter(c => c !== bestKid).map(curveOf).filter(c => c.length > 1);
   const c = chart(bestKid ? curveOf(bestKid) : [], others, epochs);
   const accOf = c2 => c2.result?.final_test_acc ?? (curveOf(c2).slice(-1)[0]?.[1]);
+  const waitN = kids.filter(k => waits(k) && k.waiting_reason === 'out_of_memory').length, memN = originals.filter(memFailed).length, runs = n => n === 1 ? '1 run' : n + ' runs';
+  const sweepWait = waitN ? `${runs(waitN)} stopped because the computer ran low on memory. Waiting for a computer.` : '', sweepFail = memN ? `${runs(memN)} didn’t finish because the computer ran low on memory. A smaller experiment may work.` : '';
+  sayOnce('sweep' + gid, [sweepWait, sweepFail].filter(Boolean).join(' '));
   const rowsHTML = kids.slice().sort((x, y) => (x.speculative_of || x.id) - (y.speculative_of || y.id) || x.id - y.id).map((k, i) => {
     const isBest = best && k.id === best.job_id, acc = accOf(k);
     const piece = k.speculative_of ? `<span class="faint">Backup of #${k.speculative_of}</span>` : `<span class="num">#${k.id}</span>`;
-    return `<tr class="${isBest ? 'best-row' : ''} ${k.speculative_of ? 'sub-row' : ''}"><td>${piece}${isBest ? '<span class="best-tag">Best</span>' : ''}</td><td class="r num">${esc(pv(k.params, 'lr') ?? '–')}</td><td class="r num">${esc(pv(k.params, 'hidden') ?? '–')}</td><td>${status(k.state)}</td><td class="hide-sm">${k.worker_id ? 'Computer ' + k.worker_id : '<span class="faint">–</span>'}</td><td class="r num">${acc != null ? pct(acc) : '<span class="faint">–</span>'}</td><td class="r hide-sm faint">${dur(k.result?.wall_seconds)}</td></tr>`;
+    return `<tr class="${isBest ? 'best-row' : ''} ${k.speculative_of ? 'sub-row' : ''}"><td>${piece}${isBest ? '<span class="best-tag">Best</span>' : ''}</td><td class="r num">${esc(num4(pv(k.params, 'lr')) ?? '–')}</td><td class="r num">${esc(num4(pv(k.params, 'hidden')) ?? '–')}</td><td>${jobStatus(k)}</td><td class="hide-sm">${k.worker_id ? 'Computer ' + k.worker_id : '<span class="faint">–</span>'}</td><td class="r num">${acc != null ? pct(acc) : '<span class="faint">–</span>'}</td><td class="r hide-sm faint">${dur(k.result?.wall_seconds)}</td></tr>`;
   }).join('');
   box.innerHTML = `
       <div class="exp-top">
         <div class="exp-head">
           <div style="min-width:0"><h2>${esc(g.name || 'Sweep')}</h2>
-            <div class="chips"><span class="chip">sweep · ${total} runs</span><span class="chip">lr ${esc(lrs.join(', ') || '–')}</span><span class="chip">hidden ${esc(hs.join(', ') || '–')}</span><span class="chip">${epochs} epochs</span><span class="chip">${g.classification === 'private' ? 'trusted only' : 'any computer'}</span></div></div>
+            <div class="chips"><span class="chip">sweep · ${total} runs</span><span class="chip">lr ${esc(lrs.map(num4).join(', ') || '–')}</span><span class="chip">hidden ${esc(hs.join(', ') || '–')}</span><span class="chip">${epochs} epochs</span><span class="chip">${g.classification === 'private' ? 'trusted only' : 'any computer'}</span></div></div>
           <div style="display:flex;gap:var(--s2);align-items:center;margin-inline-start:auto">${g.result ? `<button class="btn ghost sm" type="button" id="sweep-save" aria-label="Save results to files" title="Save results to files">${ICON('save')}<span class="hide-sm">Save results</span></button>` : ''}${status(st)}${running ? `<button class="btn sm" type="button" id="sweep-cancel">Cancel</button>` : ''}</div>
         </div>
         <div class="pieces" role="progressbar" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${doneN}" aria-label="Runs finished">${originals.map(k => `<span class="${pieceCls(k)}"></span>`).join('')}</div>
         <div class="progress-label"><span>${doneN} of ${total} runs done${pr.failed ? ` · ${pr.failed} failed` : ''}</span><span>${workers.length ? `on ${workers.length} ${workers.length === 1 ? 'computer' : 'computers'}` : ''}${pr.backups ? ` · ${pr.backups} ${pr.backups === 1 ? 'backup copy' : 'backup copies'}` : ''}</span></div>
       </div>
+      ${sweepWait ? waitNote(sweepWait, 'in-panel') : ''}${sweepFail ? waitNote(sweepFail, 'in-panel bad') : ''}
       <div class="stats" style="--n:4">
         <div class="stat"><span class="k">Best accuracy</span><span class="v key">${best ? pct(best.value) : '–'}</span></div>
-        <div class="stat"><span class="k">Best settings</span>${best ? `<span class="v" style="font-size:15px;line-height:1.3">lr ${esc(pv(best.params, 'lr'))}<br>${esc(pv(best.params, 'hidden'))} hidden</span>` : '<span class="faint" style="font-size:var(--t-sm)">Shown when the runs finish</span>'}</div>
+        <div class="stat"><span class="k">Best settings</span>${best ? `<span class="v" style="font-size:15px;line-height:1.3">lr ${esc(num4(pv(best.params, 'lr')))}<br>${esc(pv(best.params, 'hidden'))} hidden</span>` : '<span class="faint" style="font-size:var(--t-sm)">Shown when the runs finish</span>'}</div>
         <div class="stat"><span class="k">Computers</span><span class="v">${workers.length || '–'}</span></div>
         <div class="stat"><span class="k">${running ? 'Running for' : 'Took'}</span><span class="v">${dur(runTime)}</span></div>
       </div>
@@ -2155,13 +2227,13 @@ async function renderLabs(first) {
   const accOfItem = i => i.j ? finalAcc(cache[i.j.id] || i.j) : (i.g.result?.best?.value ?? null);
   const accs = items.map(accOfItem).filter(v => v != null);
   const bestAcc = accs.length > 1 ? Math.max(...accs) : null;
-  const listSig = JSON.stringify([selectedExp, items.map(i => [i.key, i.j ? i.j.state : JSON.stringify(i.g.progress), i.j ? expName(i.j) : i.g.name]), bestAcc, Math.floor(Date.now() / 60000)]);
+  const listSig = JSON.stringify([selectedExp, items.map(i => [i.key, i.j ? i.j.state + (waits(i.j) ? '+' : '') : JSON.stringify(i.g.progress), i.j ? expName(i.j) : i.g.name]), bestAcc, Math.floor(Date.now() / 60000)]);
   if (listSig !== lastListSig) {
     lastListSig = listSig;
     $('#run-list').innerHTML = items.length ? items.map(i => {
       const acc = accOfItem(i), isBest = acc != null && acc === bestAcc;
       let name, meta, dc;
-      if (i.j) { const [c2, w] = STATE[i.j.state] || ['', i.j.state]; dc = c2; name = expName(i.j); meta = `${esc(w)} · ${ago(i.j.created_at)}`; }
+      if (i.j) { const [c2, w] = STATE[waits(i.j) ? 'waiting' : i.j.state] || ['', i.j.state]; dc = c2; name = expName(i.j); meta = `${esc(w)} · ${ago(i.j.created_at)}`; }
       else { const s2 = sweepState(i.g), pr = i.g.progress || {}; dc = (STATE[s2] || [''])[0]; name = i.g.name || 'Sweep'; meta = `Sweep · ${pr.succeeded || 0}/${pr.total || 0} runs · ${ago(i.g.created_at)}`; }
       return `<li><button type="button" data-exp="${i.key}" aria-current="${i.key === selectedExp}"><span class="n">${esc(name)}</span><span class="a ${isBest ? 'best' : ''}" ${isBest ? 'title="Best result"' : ''}>${pct(acc)}</span><span class="m"><span class="dot ${dc}"></span>${meta}</span></button></li>`;
     }).join('') : `<li class="faint" style="padding:var(--s4);font-size:var(--t-sm)">Your experiments will appear here.</li>`;
@@ -2184,15 +2256,18 @@ async function renderLabs(first) {
 }
 
 /* jobs */
-let jobFilter = 'all';
+let jobFilter = 'all', jobsSeen = false;
 $$('#job-filter button').forEach(b => b.onclick = () => { jobFilter = b.dataset.f; $$('#job-filter button').forEach(x => x.setAttribute('aria-pressed', x === b)); renderJobs(); });
 async function renderJobs() {
   let jobs = await api('/jobs?limit=150');
   jobs = jobs.filter({ all: () => true, chat: j => j.type === 'chat', exp: j => isExp(j) || j.type === 'group', failed: j => j.state === 'failed' }[jobFilter]);
   $('#job-count').textContent = jobs.length + (jobs.length === 1 ? ' job' : ' jobs');
   const what = j => j.type === 'group' ? `<span class="strong">${esc(j.name || 'Sweep')}</span> <span class="faint">sweep</span>` : j.name?.startsWith('plugin:') ? `<span class="strong">${esc(j.name.slice(7).split('@')[0])}</span> <span class="faint">plugin ${esc(j.name.split('@')[1] || '')}</span>` : j.type === 'chat' ? `<span class="strong">Chat</span> <span class="faint">${esc(j.spec?.model || j.requirements?.model || '')}</span>` : isExp(j) ? `<span class="strong">${esc(expName(j))}</span> <span class="faint">experiment</span>` : `<span class="strong">${esc(j.name || sentence(j.type).slice(0, -1))}</span>`;
+  const waitOf = j => waits(j) ? waitText(j, jobKind(j), { own: j.on_your_pc === true || isLocal(j), brief: true }) : '';
+  for (const j of jobs) sayOnce('job' + j.id, waitOf(j) || (memFailed(j) ? errorText(j) : ''), !jobsSeen);
+  jobsSeen = true;
   $('#job-table').innerHTML = jobs.length ? `<thead><tr><th class="r hide-xs">#</th><th>What</th><th>Status</th><th class="hide-sm">Computer</th><th class="r hide-sm hide-md">Tries</th><th class="hide-sm hide-md">Runs on</th><th class="hide-sm hide-md">Check</th><th class="r">Started</th></tr></thead><tbody>` +
-    jobs.map(j => `<tr><td class="r faint num hide-xs">${j.id}</td><td class="what">${what(j)}${j.error && j.state !== 'cancelled' ? `<div class="err" style="font-size:var(--t-xs);margin-top:2px">${esc(sentence(j.error))}</div>` : ''}</td><td>${status(j.state)}</td><td class="hide-sm">${j.worker_id ? 'Computer ' + j.worker_id : '<span class="faint">–</span>'}</td><td class="r num hide-sm hide-md">${j.type === 'group' ? '<span class="faint">–</span>' : `${j.attempts}/${j.max_attempts}`}</td><td class="hide-sm hide-md">${j.classification === 'private' ? 'Trusted only' : 'Any computer'}</td><td class="hide-sm hide-md faint">${j.verifies_job_id ? 'Checks #' + j.verifies_job_id : esc(j.verification ?? '')}</td><td class="r faint" style="white-space:nowrap">${ago(j.created_at)}</td></tr>`).join('') + '</tbody>'
+    jobs.map(j => `<tr><td class="r faint num hide-xs">${j.id}</td><td class="what">${what(j)}${(j.error || memFailed(j)) && j.state !== 'cancelled' ? `<div class="err" style="font-size:var(--t-xs);margin-top:2px">${esc(errorText(j))}</div>` : ''}${waits(j) ? `<div class="muted" style="font-size:var(--t-xs);margin-top:2px">${esc(waitOf(j))}</div>` : ''}</td><td>${jobStatus(j)}</td><td class="hide-sm">${j.worker_id ? 'Computer ' + j.worker_id : '<span class="faint">–</span>'}</td><td class="r num hide-sm hide-md">${j.type === 'group' ? '<span class="faint">–</span>' : `${j.attempts}/${j.max_attempts}`}</td><td class="hide-sm hide-md">${j.classification === 'private' ? 'Trusted only' : 'Any computer'}</td><td class="hide-sm hide-md faint">${j.verifies_job_id ? 'Checks #' + j.verifies_job_id : esc(j.verification ?? '')}</td><td class="r faint" style="white-space:nowrap">${ago(j.created_at)}</td></tr>`).join('') + '</tbody>'
     : `<tbody><tr class="blank"><td><div class="empty">${STONE(jobFilter === 'all' ? 'jobs' : 'search')}<h3>${jobFilter === 'all' ? 'No jobs yet' : 'Nothing found'}</h3><p>${jobFilter === 'all' ? 'Start a chat or an experiment and it will show up here.' : 'No jobs match this filter.'}</p></div></td></tr></tbody>`;
 }
 
@@ -2201,6 +2276,17 @@ async function renderJobs() {
 // said_no comes only with your own PCs, and with all if you run the group. Other people just read that it works only for its owner.
 const awaits = w => w.approved === false && w.said_no === false && !w.caps?.only_my_jobs && w.state !== 'left';
 const refused = w => w.approved === false && !!w.said_no && !w.caps?.only_my_jobs && w.state !== 'left';
+/* only on your own PCs: what Shanidar did there when memory ran out. Kept for a day. */
+function memoryNote(w) {
+  const at = w.last_memory_stop_at, age = Date.now() / 1000 - at;
+  if (w.owner_user_id !== ME?.id || w.state === 'left' || !at || age > 86400) return null;
+  const now = w.state === 'low_memory' && age < 3600, d = new Date(at * 1000), n = w.memory_stops_24h;
+  const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false }), day = d.toDateString() === new Date().toDateString() ? 'At' : 'Yesterday at';
+  return { now, text: (now ? 'Shanidar closed the AI model to free memory for your programs. No AI jobs from other people start until there is enough again.'
+    : `${day} ${time} Shanidar closed ${w.last_memory_stop_model || 'an AI model'} because memory was low. The job was handed back. This doesn’t lower your PC’s reliability.`)
+    + (n >= 3 ? ` This happened ${n} times in the last 24 hours. A smaller model may suit this PC better.` : '') };
+}
+let netSeen = false;
 async function renderNetwork() {
   const ws = (await api('/workers')).filter(w => w.state !== 'left' || ME?.is_admin || w.owner_user_id === ME?.id)
     .sort((a, b) => (a.state === 'left') - (b.state === 'left'));
@@ -2241,11 +2327,15 @@ async function renderNetwork() {
     const lim = limitsText(c.owner_limits);
     return bits.join(' · ') + (lim ? `<span class="lim">${esc(lim)}</span>` : ''); };
   netWorkers = ws;
+  const notes = new Map(ws.map(w => [w.id, memoryNote(w)]));
+  for (const w of ws) { const o = notes.get(w.id); sayOnce('pc' + w.id, o ? `${w.name}: ${o.text}` : '', !netSeen); }
+  netSeen = true;
   const pullable = ws.filter(canPull);
   $('#pull-open').hidden = !pullable.length;
   $('#worker-table').innerHTML = ws.length ? `<thead><tr><th>Computer</th><th>Status</th><th class="hide-sm">Hardware</th><th class="hide-sm hide-md">Runs</th><th class="r">Reliability</th><th class="r hide-sm">Last seen</th>${pullable.length ? '<th class="r"><span class="sr">Actions</span></th>' : ''}</tr></thead><tbody>` +
     ws.map(w => { const rel = Math.round((w.reliability ?? 0) * 100), gpu = w.caps?.gpu_name;
-      return `<tr class="${w.state === 'left' ? 'left-pc' : ''}"><td><div class="mach"><span class="ib">${ICON(gpu ? 'gpu' : 'cpu')}</span><span><b>${esc(w.name)}</b><span>Computer ${w.id} · ${awaits(w) ? 'Waiting for approval' : w.shares === false ? 'Not shared' : w.trusted ? 'Trusted' : 'Volunteer'}</span>${limitsText(w.caps?.owner_limits) ? `<span class="lim lim-sm">${esc(limitsText(w.caps.owner_limits))}</span>` : ''}</span></div></td><td>${status(w.state === 'online' && w.busy ? 'busy' : w.state)}${w.state === 'low_memory' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Not sharing AI jobs</div>' : w.state === 'in_use' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Owner’s jobs only</div>' : ''}</td><td class="hide-sm">${hw(w)}</td><td class="hide-sm hide-md faint">${esc((w.caps?.job_types || []).join(', ') || '–')}</td><td class="r"><span class="rel"><span class="num">${rel}%</span><span class="bar"><span style="width:${rel}%"></span></span></span></td><td class="r hide-sm faint" style="white-space:nowrap">${ago(w.last_seen)}</td>${pullable.length ? `<td class="r">${canPull(w) ? `<button class="btn ghost sm" type="button" data-pull="${w.id}" title="Download a model to ${esc(w.name)}">${ICON('down')}<span class="hide-sm">Model</span></button>` : ''}</td>` : ''}</tr>`; }).join('') + '</tbody>'
+      const o = notes.get(w.id);
+      return `<tr class="${w.state === 'left' ? 'left-pc' : ''}${o ? 'has-note' : ''}"><td><div class="mach"><span class="ib">${ICON(gpu ? 'gpu' : 'cpu')}</span><span><b>${esc(w.name)}</b><span>Computer ${w.id} · ${awaits(w) ? 'Waiting for approval' : w.shares === false ? 'Not shared' : w.trusted ? 'Trusted' : 'Volunteer'}</span>${limitsText(w.caps?.owner_limits) ? `<span class="lim lim-sm">${esc(limitsText(w.caps.owner_limits))}</span>` : ''}</span></div></td><td>${status(w.state === 'online' && w.busy ? 'busy' : w.state)}${w.state === 'low_memory' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Not sharing AI jobs</div>' : w.state === 'in_use' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Owner’s jobs only</div>' : ''}</td><td class="hide-sm">${hw(w)}</td><td class="hide-sm hide-md faint">${esc((w.caps?.job_types || []).join(', ') || '–')}</td><td class="r"><span class="rel"><span class="num">${rel}%</span><span class="bar"><span style="width:${rel}%"></span></span></span></td><td class="r hide-sm faint" style="white-space:nowrap">${ago(w.last_seen)}</td>${pullable.length ? `<td class="r">${canPull(w) ? `<button class="btn ghost sm" type="button" data-pull="${w.id}" title="Download a model to ${esc(w.name)}">${ICON('down')}<span class="hide-sm">Model</span></button>` : ''}</td>` : ''}</tr>${o ? `<tr class="pc-note"><td colspan="${pullable.length ? 7 : 6}">${waitNote(o.text, o.now ? '' : 'past')}</td></tr>` : ''}`; }).join('') + '</tbody>'
     : `<tbody><tr class="blank"><td><div class="empty">${STONE('computers')}<h3>No computers yet</h3><p>Share a PC to start: it takes a join code and one command.</p><button class="btn primary" type="button" data-share-empty>${ICON('pc')}Share your PC</button></div></td></tr></tbody>`;
   $$('#worker-table [data-pull]').forEach(b => b.onclick = () => openPull(+b.dataset.pull));
   $('#worker-table [data-share-empty]')?.addEventListener('click', openShare);
@@ -2410,7 +2500,9 @@ async function renderMine() {
 let agSel = Number(store.get('shanidar_agent_sel', 0)) || null, agListSig = '', agSig = '', agTimer = null;
 const agOpen = new Set();  // step ids whose details the user opened (kept across live re-renders)
 const AG_STATE = { running: ['run', 'Working'], paused: ['wait', 'Paused'], succeeded: ['ok', 'Done'], failed: ['bad', 'Stopped'], cancelled: ['', 'Cancelled'] };
-const agStatus = st => { const [c, w] = AG_STATE[st] || ['', st]; return `<span class="status ${c}">${esc(w)}</span>`; };
+const agWaits = r => r.state === 'running' && waits({ ...r, state: 'queued' });
+const agState = r => agWaits(r) ? ['wait', 'Waiting'] : AG_STATE[r.state] || ['', r.state];
+const agStatus = r => { const [c, w] = agState(r); return `<span class="status ${c}">${esc(w)}</span>`; };
 const WS_TOOL = { read_result: 'Read saved result', list_workspace_files: 'List files', read_workspace_file: 'Read file', write_workspace_file: 'Save file' };
 const toolLabel = n => n === 'run_python' ? 'Run Python' : n === 'finish' ? 'Finish' : WS_TOOL[n] || (n?.startsWith('plugin_') ? 'Plugin ' + n.slice(7).replace(/_/g, '-') : n);
 function prettyJSON(t) { try { const v = JSON.parse(t); return JSON.stringify(v, null, 2); } catch { return t || ''; } }
@@ -2459,6 +2551,7 @@ function savedLine(r) {
   if (claims) return `<p class="ag-saved warn">${ICON('info')}<span>This answer says a file was saved, but the task didn't save any. Check the steps below before relying on it.</span></p>`;
   return canWrite ? `<p class="ag-saved">${ICON('save')}<span>No files were saved.</span></p>` : '';
 }
+const agOwn = r => r.on_your_pc === true || String(r.model).startsWith('local/');
 async function renderAgentDetail(force) {
   const box = $('#ag-detail');
   if (!agSel) {
@@ -2468,26 +2561,31 @@ async function renderAgentDetail(force) {
   }
   let r;
   try { r = await api('/agents/' + agSel); } catch { agSel = null; return renderAgentDetail(); }
-  const sig = JSON.stringify([r.id, r.state, r.steps.length, r.steps.map(s => s.state + (s.finished_at || '') + (s.kind === 'note' ? s.content : '')).join(), r.steps_used]);
+  const sig = JSON.stringify([r.id, r.state, r.steps.length, r.steps.map(s => s.state + (s.finished_at || '') + (s.kind === 'note' ? s.content : '')).join(), r.steps_used, r.waiting_reason, r.can_run_now, r.on_your_pc, r.error_code, r.memory_stops]);
   if (!force && sig === agSig) { const el = box.querySelector('#ag-active'); if (el) el.textContent = dur(r.active_seconds); return r; }
   agSig = sig;
   box.querySelectorAll('details[data-step]').forEach(d => d.open ? agOpen.add(+d.dataset.step) : agOpen.delete(+d.dataset.step));
   const wsNames = Object.fromEntries((fsList || []).map(w => ['workspace:' + w.id, 'Files: ' + w.name]));
   const tools = (r.tools || []).map(t => t === 'run_python' ? 'Python' : t.startsWith('workspace:') ? wsNames[t] || 'Files' : t.replace('plugin:', ''));
   const live = r.state === 'running' || r.state === 'paused';
+  const wait = agWaits(r) ? waitText(r, 'model', { own: agOwn(r), stop: 'cancel this task' }) : '';
+  const full = r.state === 'paused' && memFailed(r) ? memFailText(r, 'model', agOwn(r)).replace('This didn’t finish.', 'This task is paused.') + ' Resume tries the same model again. To use a smaller one, start a new task.' : '';
+  sayOnce('agent' + r.id, wait || full);
   const prog = Array.from({ length: Math.min(r.max_steps, 50) }, (_, i) => `<span class="${i < r.steps_used ? 'done' : i === r.steps_used && r.state === 'running' ? 'now' : ''}"></span>`).join('');
   box.innerHTML = `
     <div class="ag-top">
       <div class="row1"><h2>${esc(r.goal)}</h2>
-        <div class="ag-actions">${agStatus(r.state)}${r.state === 'running' ? '<button class="btn sm" type="button" data-ag="pause">Pause</button>' : ''}${r.state === 'paused' ? '<button class="btn sm primary" type="button" data-ag="resume">Resume</button>' : ''}${live ? '<button class="btn sm ghost danger" type="button" data-ag="cancel">Cancel</button>' : ''}${!live && r.user_id === ME?.id ? `<button class="btn sm ghost danger" type="button" id="ag-del" aria-label="Delete task">${ICON('trash')}<span class="hide-sm">Delete</span></button>` : ''}</div></div>
+        <div class="ag-actions">${agStatus(r)}${r.state === 'running' ? '<button class="btn sm" type="button" data-ag="pause">Pause</button>' : ''}${r.state === 'paused' ? '<button class="btn sm primary" type="button" data-ag="resume">Resume</button>' : ''}${live ? '<button class="btn sm ghost danger" type="button" data-ag="cancel">Cancel</button>' : ''}${!live && r.user_id === ME?.id ? `<button class="btn sm ghost danger" type="button" id="ag-del" aria-label="Delete task">${ICON('trash')}<span class="hide-sm">Delete</span></button>` : ''}</div></div>
       <div class="chips" style="display:flex;flex-wrap:wrap;gap:6px"><span class="chip">${esc(r.model)}</span>${tools.map(t => `<span class="chip">${esc(t)}</span>`).join('')}<span class="chip">max ${r.max_steps} steps</span><span class="chip">${+r.max_minutes.toFixed(1)} min limit</span></div>
       <div><div class="progress" style="margin-top:var(--s2)" role="progressbar" aria-valuemin="0" aria-valuemax="${r.max_steps}" aria-valuenow="${r.steps_used}" aria-label="Steps used">${prog}</div>
       <div class="progress-label"><span>${r.steps_used} of ${r.max_steps} steps</span><span>active <span id="ag-active">${dur(r.active_seconds)}</span></span></div></div>
     </div>
     ${r.state === 'succeeded' && r.answer ? `<div class="ag-answer"><span class="k">Answer</span><div class="answer">${md(r.answer)}</div>${savedLine(r)}<div style="display:flex;flex-wrap:wrap;gap:var(--s2)"><button class="btn ghost sm" type="button" id="ag-copy">${ICON('copy')}Copy answer</button><button class="btn ghost sm" type="button" id="ag-save">${ICON('save')}Save to files</button></div></div>` : ''}
-    ${r.state === 'failed' && r.error ? `<div class="ag-fail">${esc(sentence(r.error))}</div>` : ''}
+    ${r.state === 'failed' && r.error ? `<div class="ag-fail">${esc(memFailed(r) ? memFailText(r, 'model', agOwn(r)) : sentence(r.error))}</div>` : ''}
+    ${full ? waitNote(full, 'in-panel') : ''}
     <div style="border-top:1px solid var(--line)">
       ${r.steps.length ? `<ol class="ag-steps">${r.steps.map(stepHTML).join('')}</ol>` : `<p class="faint" style="padding:var(--s5)">${r.state === 'running' ? 'Starting…' : 'No steps yet.'}</p>`}
+      ${wait ? waitNote(wait, 'in-panel') : ''}
     </div>`;
   box.querySelector('#ag-copy')?.addEventListener('click', e => copyText(r.answer, e.currentTarget));
   box.querySelector('#ag-save')?.addEventListener('click', () => saveToFiles(`Task ${r.id} answer.md`, `# ${r.goal}\n\n${r.answer}\n\n---\nAgent task #${r.id} · ${r.model} · ${r.steps_used} steps\n`));
@@ -2507,10 +2605,10 @@ async function renderAgents(first) {
   if (!fsList.length) fsList = await api('/files/workspaces').catch(() => []);
   $('#ag-count').textContent = runs.length || '';
   if ((!agSel || !runs.some(r => r.id === agSel)) && runs.length) agSel = runs[0].id;
-  const sig = JSON.stringify([agSel, runs.map(r => [r.id, r.state, r.steps_used]), Math.floor(Date.now() / 60000)]);
+  const sig = JSON.stringify([agSel, runs.map(r => [r.id, agState(r)[1], r.steps_used]), Math.floor(Date.now() / 60000)]);
   if (sig !== agListSig) {
     agListSig = sig;
-    $('#ag-list').innerHTML = runs.length ? runs.map(r => { const [c, w] = AG_STATE[r.state] || ['', r.state];
+    $('#ag-list').innerHTML = runs.length ? runs.map(r => { const [c, w] = agState(r);
       return `<li><button type="button" data-ag-run="${r.id}" aria-current="${r.id === agSel}"><span class="n">${esc(r.goal)}</span><span class="a faint">${r.steps_used}/${r.max_steps}</span><span class="m"><span class="dot ${c}"></span>${esc(w)} · ${ago(r.created_at)}</span></button></li>`; }).join('')
       : '<li class="faint" style="padding:var(--s4);font-size:var(--t-sm)">Your tasks will appear here.</li>';
     $$('#ag-list [data-ag-run]').forEach(b => b.onclick = () => { agSel = +b.dataset.agRun; store.set('shanidar_agent_sel', String(agSel)); agListSig = ''; agSig = ''; renderAgents(); });
@@ -3375,7 +3473,10 @@ async function followJob(id, token) {
     if (token !== runToken) return;
     let j; try { j = await api('/jobs/' + id); } catch { return; }
     if (token !== runToken) return;
-    $('#run-state').innerHTML = status(j.state) + (j.worker_id ? ` <span class="faint" style="font-size:var(--t-xs)">computer ${j.worker_id}</span>` : '');
+    const wait = waits(j) ? waitText(j, jobKind(j), { own: j.on_your_pc === true || isLocal(j) }) : '';
+    sayOnce('job' + id, wait || (memFailed(j) ? errorText(j) : ''));
+    if (RUNNING.includes(j.state)) $('#run-body').textContent = wait || (j.state === 'queued' ? 'Waiting for a computer…' : 'Running…');
+    $('#run-state').innerHTML = jobStatus(j) + (j.worker_id ? ` <span class="faint" style="font-size:var(--t-xs)">computer ${j.worker_id}</span>` : '');
     if (j.state === 'succeeded') {
       const text = j.result?.message?.content;
       $('#run-body').className = text ? 'answer' : '';
@@ -3387,7 +3488,7 @@ async function followJob(id, token) {
     }
     if (j.state === 'failed' || j.state === 'cancelled') {
       $('#run-body').className = '';
-      $('#run-body').innerHTML = `<p class="err">${esc(sentence(j.error || 'The run didn’t finish.'))}</p>${j.log ? `<pre class="codebox" style="margin-top:8px">${esc(j.log.slice(-2000))}</pre>` : ''}`;
+      $('#run-body').innerHTML = `<p class="err">${esc(memFailed(j) ? errorText(j) : sentence(j.error || 'The run didn’t finish.'))}</p>${j.log ? `<pre class="codebox" style="margin-top:8px">${esc(j.log.slice(-2000))}</pre>` : ''}`;
       return;
     }
     await new Promise(r => setTimeout(r, 1000));

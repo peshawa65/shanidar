@@ -105,10 +105,11 @@ class Result(BaseModel):
 class Failure(BaseModel):
     error: str
     retryable: bool = True  # False: the job can't succeed on any worker (don't burn the other attempts)
+    code: str | None = None  # with a hand-back: one of shown.CODES. The person who asked sees only this, never `error`
 
 
 class StreamChunk(BaseModel):
-    attempt: int
+    attempt: int            # not used any more: after a hand-back it is the same number again. The lease tells two runs apart
     delta: str
 
 
@@ -125,7 +126,7 @@ def create_app(data_dir: Path | None = None, sweep: bool = True) -> FastAPI:
         app.state.db = Database(data_dir / "shanidar.db")
         training.init(app.state.db.conn)
         app.state.storage = Storage(data_dir)
-        app.state.streams = {}  # job_id -> {"attempt", "text"}: live partial output, memory only
+        app.state.streams = {}  # job_id -> {"run", "text"}: live partial output, memory only
         app.state.progress = {}  # job_id -> {"status", "completed", "total", "at"}: e.g. model download progress
         app.state.keybox = providers.KeyBox(data_dir)
         if not hasattr(app.state, "http"):  # tests may inject a mock transport before startup
@@ -362,7 +363,7 @@ def _routes(app: FastAPI) -> None:
             raise HTTPException(404, "job not found")
 
         async def events():
-            async for kind, data in jobs.follow(request.app.state, job_id, request.is_disconnected):
+            async for kind, data in jobs.follow(request.app.state, job_id, request.is_disconnected, user):
                 yield _sse(kind, {"text": data} if kind == "delta" else data)
 
         return StreamingResponse(events(), media_type="text/event-stream",
@@ -371,7 +372,7 @@ def _routes(app: FastAPI) -> None:
     @app.get("/jobs/{job_id}")
     def get_job(job_id: int, request: Request, user=Depends(auth.current_user), conn=Depends(db),
                 st=Depends(storage)):
-        job = _job_view(conn, st, job_id, with_detail=True)
+        job = _job_view(conn, st, job_id, with_detail=True, reader=user)
         if job["user_id"] != user["id"] and not user["is_admin"]:
             raise HTTPException(404, "job not found")
         job["progress"] = pulls.progress_view(request.app.state, job)
@@ -504,14 +505,15 @@ def _routes(app: FastAPI) -> None:
         _require_lease(conn, job_id, w["id"])
         streams = request.app.state.streams
         buf = streams.get(job_id)
-        if buf is None or buf["attempt"] != body.attempt:
-            buf = streams[job_id] = {"attempt": body.attempt, "text": ""}
+        run = leases.held(conn, job_id, w["id"])                  # goes up each time the job is handed out, whatever version the worker is
+        if buf is None or buf["run"] != run:
+            buf = streams[job_id] = {"run": run, "text": ""}
         buf["text"] += body.delta
         return {"ok": True}
 
     @app.post("/worker/jobs/{job_id}/release")
     def job_release(job_id: int, body: Failure, w=Depends(auth.current_worker), conn=Depends(db)):
-        if not leases.release(conn, w, job_id, body.error, now()):
+        if not leases.release(conn, w, job_id, body.error, now(), body.code):
             raise HTTPException(409, "lease no longer held")
         return {"ok": True}
 
@@ -520,7 +522,7 @@ def _routes(app: FastAPI) -> None:
         state = leases.fail(conn, w, job_id, body.error, now(), body.retryable)
         if state is None:
             raise HTTPException(409, "lease no longer held")
-        st.append_log(job_id, f"[worker {w['id']}] ERROR {body.error}")
+        st.append_log(job_id, f"[worker {w['id']}] ERROR {leases.for_asker(conn, w, job_id, body.error)}")
         return {"ok": True, "job_state": state}
 
 

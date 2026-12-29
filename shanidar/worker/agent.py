@@ -328,7 +328,7 @@ class Worker:
             result = RUNNERS[job["type"]](job["spec"], ctx)
         except Released as e:
             if jid not in self.lost_jobs:
-                self.http.post(f"/worker/jobs/{jid}/release", json={"error": str(e)})
+                self.http.post(f"/worker/jobs/{jid}/release", json={"error": str(e), "code": "owner_needs_pc"})
                 print(f"   job {jid} released back to the queue ({e})")
             return
         except Exception as e:
@@ -392,14 +392,14 @@ class Worker:
         job = r.json()
         why = None if job.get("owner_job") else self.not_for_others(job)
         if why:
-            self.http.post(f"/worker/jobs/{job['id']}/release", json={"error": why})
+            self.http.post(f"/worker/jobs/{job['id']}/release", json={"error": why, "code": "owner_needs_pc"})
             print(f"   job {job['id']} handed back: {why}")
             return
         # Memory can drop during the long poll: re-check before starting a STRANGER's model job and hand it
         # straight back (not counted as an attempt). The owner's own jobs always run; work that is already
         # running is never stopped for this.
         if job["type"] in MODEL_JOB_TYPES and not job.get("owner_job") and self.check_memory():
-            self.http.post(f"/worker/jobs/{job['id']}/release", json={"error": f"worker {self.low_memory_reason}"})
+            self.http.post(f"/worker/jobs/{job['id']}/release", json={"error": f"worker {self.low_memory_reason}", "code": "out_of_memory"})
             print(f"   job {job['id']} handed back: {self.low_memory_reason}")
             return  # the next lease request carries low_memory=True, so no model job is offered again
         self.run_job(job)

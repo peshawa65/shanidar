@@ -7,7 +7,7 @@ from contextvars import ContextVar
 from fastapi import HTTPException
 
 from shanidar import config
-from shanidar.coordinator import access
+from shanidar.coordinator import access, shown
 from shanidar.coordinator.db import log_event, now, row, tx
 
 
@@ -52,23 +52,26 @@ def clear_content(conn, storage, job_id: int) -> None:
         storage.clear_job(job_id)
 
 
-def job_view(conn, storage, job_id: int, with_detail: bool = False) -> dict:
+def job_view(conn, storage, job_id: int, with_detail: bool = False, reader: dict | None = None) -> dict:
+    """`reader` is who gets to see it. Without one, texts about someone's PC are left out (shown.py)."""
     job = row(conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone())
     if job is None:
         raise HTTPException(404, "job not found")
     if with_detail:
         job["result"] = storage.load_result(job_id)
         job["log"] = storage.read_log(job_id)
-        job["events"] = [dict(r) for r in conn.execute(
-            "SELECT kind, worker_id, detail, at FROM events WHERE job_id = ? ORDER BY id", (job_id,))]
+        host, me = bool(reader and reader["is_admin"]), reader["id"] if reader else None
+        job["events"] = [shown.event(dict(r), host or (me is not None and r["owner_user_id"] == me)) for r in conn.execute(
+            "SELECT e.kind, e.worker_id, e.detail, e.code, e.at, w.owner_user_id FROM events e LEFT JOIN workers w ON w.id = e.worker_id"
+            " WHERE e.job_id = ? ORDER BY e.id", (job_id,))]
     return job
 
 
-async def follow(state, job_id: int, is_disconnected):
+async def follow(state, job_id: int, is_disconnected, reader: dict | None = None):
     """Yield ("status", {...}) | ("reset", {}) | ("delta", text) | ("done", job) until the job finishes.
-    'reset' means the job moved to another worker and its text restarts."""
+    'reset' means the answer starts again from the beginning: on another PC, or on the same one after it had handed the job back."""
     conn, st = state.db.conn, state.storage
-    sent, attempt, last_status, streamed = 0, None, None, ""
+    sent, run, last_status, streamed = 0, None, None, ""
     while not await is_disconnected():
         j = job_view(conn, st, job_id)
         status = (j["state"], j["worker_id"], j["attempts"])
@@ -77,16 +80,16 @@ async def follow(state, job_id: int, is_disconnected):
             yield "status", {"state": j["state"], "worker_id": j["worker_id"], "attempts": j["attempts"]}
         buf = state.streams.get(job_id)
         if buf:
-            if buf["attempt"] != attempt:
-                if attempt is not None:
+            if buf["run"] != run:
+                if run is not None:
                     yield "reset", {}
-                attempt, sent, streamed = buf["attempt"], 0, ""
+                run, sent, streamed = buf["run"], 0, ""
             if len(buf["text"]) > sent:
                 yield "delta", buf["text"][sent:]
                 streamed += buf["text"][sent:]
                 sent = len(buf["text"])
         if j["state"] in ("succeeded", "failed", "cancelled"):
-            final = job_view(conn, st, job_id, with_detail=True)
+            final = job_view(conn, st, job_id, with_detail=True, reader=reader)
             # the live buffer is dropped on completion; deliver whatever text wasn't streamed yet
             full = ((final.get("result") or {}).get("message") or {}).get("content")
             if isinstance(full, str) and len(full) > len(streamed):
