@@ -92,6 +92,7 @@ def test_container_is_locked_down(docker):
         assert flag in a
     assert a[a.index("--cap-drop") + 1] == "ALL" and a[a.index("--security-opt") + 1] == "no-new-privileges"
     assert a[a.index("--log-driver") + 1] == "none"                           # Docker keeps no logs of it
+    assert a[a.index("--cache-ram") + 1] == "0"                               # nor llama-server the conversations before this one
     assert a[a.index("--user") + 1] != "0" and "--memory" in a and "--pids-limit" in a
     assert any(x.startswith("ghcr.io/ggml-org/llama.cpp:server-v1.1.0@sha256:") for x in a)   # pinned by digest
     assert "--mmproj" in a and "--gpus" not in a                              # CPU image without Docker GPU

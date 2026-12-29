@@ -151,7 +151,7 @@ def run_args(name: str, image: str, model_dir: Path, model_file: str, mmproj: st
     if gpu:
         args += ["--gpus", "all"]
     args += [image, "-m", f"/models/{model_file}", "--host", "0.0.0.0", "--port", "8080", "-c", str(ctx),
-             "-np", "1", "--jinja", "--no-webui"]
+             "-np", "1", "--jinja", "--no-webui", "--cache-ram", "0"]      # keeps no earlier conversations (engine.py)
     if gpu:
         args += ["-ngl", "999"]
     if mmproj:

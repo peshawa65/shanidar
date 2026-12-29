@@ -71,6 +71,8 @@ pulled, and it's the model's own licence, not Shanidar's.
 - One `llama-server` at a time, started when a model is first needed and stopped after 5 minutes unused
   (`SHANIDAR_RUNNER_IDLE_S`). Asking for another model stops the first. That matters on 8 GB GPUs.
 - It listens on `127.0.0.1` only, on a random free port, with every layer on the GPU.
+- **Earlier conversations**: when you switch between chats, the last ones are kept in normal memory (at most 1 GB), so going back to one is
+  faster. In the sandbox only the current one is kept.
 - **Context length**: by default the largest that fits in free GPU memory next to the model. It's read from the
   model's own shape in the GGUF header, between 2,048 and 32,768 tokens, and never more than the model was trained
   for. `SHANIDAR_CTX=8192` fixes it.

@@ -694,6 +694,20 @@ def test_engine_refuses_without_a_passed_selftest():
         e._start("gemma3:4b")
 
 
+@pytest.mark.parametrize("make,mb", [(os_engine.OsSandboxEngine, "0"), (eng.Engine, "1024")])
+def test_the_sandbox_keeps_no_earlier_conversations_in_memory(monkeypatch, tmp_path, make, mb):
+    """llama-server's own default is 8 GB of other people's conversations on the volunteer's PC."""
+    seen, e = [], make(idle_s=0)
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"x")
+    monkeypatch.setenv("SHANIDAR_LLAMA_SERVER", str(tmp_path / "llama-server"))
+    monkeypatch.setattr(eng, "gguf_metadata", lambda f: {})
+    monkeypatch.setattr(e, "_spawn", lambda args, *a: seen.extend(args) or (types.SimpleNamespace(poll=lambda: 1), "http://x"))
+    with pytest.raises(eng.EngineError):
+        e._launch("m", {"caps": []}, model, None, "cpu", on_gpu=False)
+    assert seen[seen.index("--cache-ram") + 1] == mb and seen.count("--cache-ram") == 1
+
+
 def test_engine_spawns_the_broker_in_the_sandbox(monkeypatch, tmp_path):
     seen = {}
 

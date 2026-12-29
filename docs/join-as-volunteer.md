@@ -139,7 +139,8 @@ whose checksum is checked, runs inside your operating system's sandbox: an AppCo
 on Linux, `sandbox-exec` on macOS. Inside it:
 - **no network at all**, not even a way back to your own PC;
 - **none of your files**: only the model folder and the llama-server folder, read-only;
-- no logs, and **nothing is kept** afterwards.
+- no logs, and **nothing is saved to disk** by us. The last conversation stays in memory until the next one or until the model is unloaded,
+  normally after 5 minutes without a question.
 
 Before it's used for anyone's question, and again every week, your PC runs a **self-test** inside it: it must
 fail to reach the internet, fail to reach your PC, fail to read a test file next to your settings, and succeed

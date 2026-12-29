@@ -221,6 +221,10 @@ class Engine:
             self._launch(name, meta, model_file, mmproj, "cpu", on_gpu=False)
 
     ISOLATED = False             # True only for the engines that run llama-server inside a sandbox
+    # llama-server keeps the state of earlier conversations in normal memory, 8 GB of it if it isn't told otherwise: measured, each long
+    # conversation took 680 MB more until the PC had none left (2026-12-28). Good for one person switching between chats, so a little here.
+    # In a sandbox it is other people's text on someone's PC, so none: switching costs reading the conversation again.
+    CACHE_RAM_MB = 1024
     WHERE = "on this PC"
     FAILURES = OWN_FAILURES
     RETRY = "shanidar run {name} --retry-gpu"
@@ -262,7 +266,8 @@ class Engine:
         args = [*cmd, "-m", str(model_file), "--host", "127.0.0.1", "--port", str(port), "-c", str(ctx),
                 "-np", "1",          # one request at a time: the whole context is for it
                 "--jinja",           # the model's own chat template: tool calls work as the model expects
-                "--no-webui"]
+                "--no-webui",
+                "--cache-ram", str(self.CACHE_RAM_MB)]
         args += ["-ngl", "999"] if on_gpu else ["-ngl", "0"]   # every layer on the GPU, or none
         if self.threads:
             args += ["-t", str(self.threads)]

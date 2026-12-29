@@ -351,6 +351,7 @@ def test_engine_flags(fake_server):
     argv = requests()[-1]["argv"]
     assert "--embeddings" in argv and "--jinja" in argv and argv[argv.index("-np") + 1] == "1"
     assert argv[argv.index("--host") + 1] == "127.0.0.1"                           # never on the network
+    assert argv[argv.index("--cache-ram") + 1] == "1024"                           # not llama-server's own 8 GB
     e.ensure("gemma3:4b")
     chat.stream_chat(e.url, "gemma3:4b", {"messages": [{"role": "user", "content": "hi"}]}, lambda t: None)
     assert "--mmproj" in requests()[-1]["argv"] and "--embeddings" not in requests()[-1]["argv"]

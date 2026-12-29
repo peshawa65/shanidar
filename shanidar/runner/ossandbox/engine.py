@@ -68,6 +68,7 @@ class OsSandboxEngine(eng.Engine):
         self.device_lines: collections.deque[str] = collections.deque(maxlen=20)
 
     ISOLATED = True
+    CACHE_RAM_MB = 0
     WHERE = "inside the sandbox"
     FAILURES = eng.SANDBOX_FAILURES
     RETRY = "shanidar sandbox check --retry-gpu"

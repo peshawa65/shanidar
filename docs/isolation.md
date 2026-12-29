@@ -170,7 +170,7 @@ On top of this table: volunteers' PCs only work for accounts the host marked as 
 | Other public jobs (code: Docker batch and training jobs, Labs, sweeps, script plugins run directly) | yes | yes, in containers. **They can use the volunteer's NVIDIA GPU**, so other people's code reaches the volunteer's graphics driver, which is **not a documented security boundary** ([why](gpu-sandbox-research.md)) |
 | GPU for agent code | yes | **never** (CPU-only) |
 
-## Nothing is kept on the volunteer's PC
+## Nothing is saved on the volunteer's PC
 
 After every job the worker deletes that job's folder: its input, checkpoint and output. Leftovers from a crash
 are deleted the next time the worker starts. Job containers are removed when they stop (`--rm`), and their system
@@ -180,10 +180,14 @@ coordinator, which keeps your chats and agent history; you can also keep your ow
 
 What this does **not** cover:
 - While a job runs, its data is on that PC (in memory, and in the job's folder), and the owner could look.
+- **An AI answer's conversation stays in the PC's memory for a while.** The model keeps the last conversation it worked on until the next one
+  replaces it or the model is unloaded, normally after 5 minutes without a question. We don't write it to disk. Someone else's question can't
+  get text from it; it can only be answered faster if it begins with the same words. In the sandbox no conversations before the last one are
+  kept (until 30 December 2026 llama-server kept up to 8 GB of them).
 - **Ollama** is a separate program with its own logs. In normal use it doesn't write prompts to disk, but with
   debug logging switched on it can. Shanidar doesn't control that, which is why other people's AI jobs never
   go to a volunteer's Ollama: only to Shanidar's own llama-server in a sandbox, whose error lines are kept in
-  memory only.
+  memory only. Ollama also keeps earlier conversations in memory, more than one.
 - Operating-system features outside our control (swap/page file, crash dumps, backup software) could keep
   fragments of memory.
 
