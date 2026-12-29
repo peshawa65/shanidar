@@ -531,6 +531,8 @@ details.adv .dlg-sub { display: grid; grid-template-columns: repeat(2, minmax(0,
 .note-warn { display: flex; gap: var(--s2); align-items: flex-start; font-size: var(--t-xs); color: var(--wait); background: var(--wait-bg); border-radius: var(--r-sm); padding: var(--s2) var(--s3); margin-top: var(--s2); }
 .note-warn.in-panel { margin: 0 var(--s5) var(--s4); font-size: var(--t-sm); }
 .msg-ai .note-warn { margin-top: 0; font-size: var(--t-sm); }
+.msg-ai .note-warn.cut { margin-top: var(--s3); flex-wrap: wrap; }
+.note-warn.cut > span { flex: 1 1 14rem; } .note-warn.cut .btn { flex: none; margin-inline-start: auto; }
 .pc-note td { padding-top: 0; border-top: 0; white-space: normal; }
 .pc-note .note-warn { margin-top: 0; max-width: 74ch; }
 .pc-note .note-warn.past { color: var(--fg-2); background: var(--sunk); }
@@ -1646,14 +1648,16 @@ function setSending(on) {
   syncSend();
 }
 function syncSend() { $('#send').classList.toggle('idle', !controller && (noModels || !$('#prompt').value.trim())); }
-async function send() {
-  if (controller) { controller.abort(); return; }
-  const text = $('#prompt').value.trim(); if (!text) { $('#prompt').focus(); return; }
+/* given: a message from a button (Continue). What is typed in the box then stays there. */
+async function send(given) {
+  if (controller) { if (!given) controller.abort(); return; }
+  const text = given || $('#prompt').value.trim(); if (!text) { $('#prompt').focus(); return; }
   if (!$('#model').value) { toast('No AI model is available yet. Share your PC or add an API key in Connections to start.', true); return; }
   if (TR === undefined) await loadTraining().catch(() => {});
   if (trAsks()) { if (!$('#tr-notice')) showNotice(); $('#tr-notice').scrollIntoView({ block: 'nearest' }); $('#tr-h').focus(); return; }   // what was typed stays
   inner.querySelector('.welcome')?.remove(); $('#newchat').hidden = false;
-  $('#prompt').value = ''; autosize();
+  inner.querySelectorAll('[data-go-on]').forEach(x => x.remove());      // it belongs to the last answer only
+  if (!given) { $('#prompt').value = ''; autosize(); }
   history.push({ role: 'user', content: text });
   const u = document.createElement('div'); u.className = 'msg-user'; u.textContent = text; inner.appendChild(u);
   const m = document.createElement('div'); m.className = 'msg-ai';
@@ -1683,12 +1687,14 @@ async function send() {
     finish(out);
   } catch (e) {
     if (e.name === 'AbortError') { stopped = true; if (acc && CHAT) CHAT.may = false; finish(null); if (!acc) offerBack(m, text); }
-    else { if (raf) cancelAnimationFrame(raf); ans.classList.remove('typing'); note?.remove(); ans.hidden = false; ans.innerHTML = `<p class="err">${esc(memFailed(e) ? memFailText(e, 'model', e.on_your_pc === true || model.startsWith('local/')) : /^worker changed mid-answer/i.test(e.message) ? 'The computer stopped in the middle of the answer. Please ask again.' : sentence(e.message))}</p>`; where.textContent = model.split('/').slice(1).join('/') || model; history.pop(); offerBack(m, text); }
-  } finally { controller = null; setSending(false); refreshMe().then(loadTraining).catch(() => {}); }
+    else { if (raf) cancelAnimationFrame(raf); ans.classList.remove('typing'); note?.remove(); ans.hidden = false; ans.innerHTML = `<p class="err">${esc(memFailed(e) ? memFailText(e, 'model', e.on_your_pc === true || model.startsWith('local/')) : /^worker changed mid-answer/i.test(e.message) ? 'The computer stopped in the middle of the answer. Please ask again.' : /exceeds the available context size/i.test(e.message) ? 'This chat has become too long for this model. Start a new chat, or choose a model that can handle longer ones.' : sentence(e.message))}</p>`; where.textContent = model.split('/').slice(1).join('/') || model; history.pop(); offerBack(m, text); }
+  } finally { controller = null; setSending(false); refreshMe().then(loadTraining).then(() => scrollDown()).catch(() => {}); }      // the line about sharing may have grown and taken room
   function finish(out) {
+    const end = nearBottom();                       // asked before anything is added: someone reading further up isn't moved
     if (raf) cancelAnimationFrame(raf);
     note?.remove(); ans.hidden = false; ans.classList.remove('typing'); ans.innerHTML = acc ? md(acc) : '<p class="faint">No answer.</p>';
     if (acc) history.push({ role: 'assistant', content: acc }); else history.pop();
+    if (out?.cut) ans.after(cutNote(out, model, !!acc));
     const s = out?.shanidar, usage = out?.usage;
     const loc = s ? (s.route === 'local' ? 'your PC' : s.worker_id ? `community computer ${s.worker_id}` : s.route) : (out?.route || '');
     const parts = [model.split('/').slice(1).join('/') || model, loc, usage ? usage.completion_tokens + ' tokens' : '', ((performance.now() - t0) / 1000).toFixed(1) + ' s', stopped ? 'stopped' : ''].filter(Boolean);
@@ -1698,8 +1704,22 @@ async function send() {
     const skipNote = skipped.length ? `<span class="skipped" title="${esc(skipped.map(x => `${x.model}: ${x.reason}`).join('\n'))}">Skipped ${esc(skipped.map(x => `${x.model} (${shortReason(x.reason)})`).join(', '))}</span>` : '';
     m.querySelector('.msg-meta').innerHTML = `<span>${esc(parts.join(' · '))}</span>${skipNote}${acc ? `<button class="btn ghost" type="button" data-copy-msg>${ICON('copy')}Copy</button>` : ''}`;
     m.querySelector('[data-copy-msg]')?.addEventListener('click', e => copyText(acc, e.currentTarget));
-    scrollDown();
+    if (out?.cut && !acc) offerBack(m, text);
+    scrollDown(end);
   }
+}
+/* The answer was cut off (finish_reason "length"): one answer's limit was reached, or the model's whole context is full. Only when the
+   server names the context and the counts reach it is it surely the second; then going on in this chat can't work well. */
+function cutNote(out, model, some) {
+  const ctx = out.shanidar?.context, full = ctx > 0 && (out.usage?.total_tokens || 0) >= ctx - 8;
+  const p = document.createElement('div'); p.className = 'note-warn cut';
+  p.innerHTML = `${ICON('info')}<span>${full ? `${some ? 'The answer was cut off' : 'There was no room for an answer'}: this chat has become too long for this model. Start a new chat, or choose a model that can handle longer ones.`
+    : some ? 'The answer was cut off because it got too long.<span data-go-on> If “Continue” doesn’t help, the whole chat is too long for this model: then start a new one.</span>' : 'The model reached its length limit before it wrote an answer. Another model may do better.'}</span>${some && !full ? '<button class="btn sm" type="button" data-go-on>Continue</button>' : ''}`;
+  p.querySelector('button')?.addEventListener('click', () => {
+    const sel = $('#model'); if (sel.value.startsWith('knowledge:')) { sel.value = model; if (!sel.value) return; }      // Knowledge answers each question on its own
+    send('Continue exactly where you stopped.'); $('#send').focus();
+  });
+  return p;
 }
 /* No answer came: the question can go back into the box, but never over something typed since. */
 function offerBack(m, text) {
@@ -1758,6 +1778,7 @@ async function gatewayChat(model, messages, onText, signal, chat, onStatus) {
       if (c.error) throw Object.assign(new Error(c.error.message || 'The computer running this model reported an error.'), { error_code: c.error.code, memory_stops: c.error.memory_stops, on_your_pc: c.error.on_your_pc });
       if (c.shanidar_status) onStatus?.(c.shanidar_status);
       const piece = c.choices?.[0]?.delta?.content;
+      if (c.choices?.[0]?.finish_reason === 'length') out.cut = true;
       if (piece) onText(piece);
       if (c.usage) out.usage = c.usage;
       if (c.shanidar) out.shanidar = c.shanidar;
@@ -1793,7 +1814,7 @@ function autosize() { const t = $('#prompt'); t.style.height = 'auto'; t.style.h
 addEventListener('resize', () => { if (view === 'chat') autosize(); });
 $('#prompt').addEventListener('input', autosize);
 $('#prompt').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!controller) send(); } });
-$('#send').onclick = send;
+$('#send').onclick = () => send();
 $('#newchat').onclick = () => { newChat(); $('#prompt').focus(); };
 welcome();
 
