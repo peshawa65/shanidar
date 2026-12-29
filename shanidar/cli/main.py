@@ -271,6 +271,7 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     co.add_argument("--sessions", action="store_true", help="list this project's saved sessions, and exit")
     co.add_argument("--forget", metavar="NUMBER", help="delete a saved session of this project (or: all), and exit")
     co.add_argument("--no-agents-md", action="store_true", help="don't give the project's AGENTS.md to the model")
+    co.add_argument("--no-skills", action="store_true", help="leave out skills, yours and the project's")
     co.add_argument("--yes-reads", action="store_true",
                     help="with a non-local model, share file reads without asking each time")
     kn = sub.add_parser("knowledge", help="ask questions about your own documents (with sources)")
@@ -432,7 +433,7 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
             return
         code.run(client or httpx.Client(base_url=a.url, headers={"Authorization": f"Bearer {_key(a)}"},
                                         timeout=httpx.Timeout(600, connect=10)),
-                 a.model, a.prompt, a.yes_reads, notes=not a.no_agents_md, save=not a.no_save, resume=a.resume, plan=a.plan)
+                 a.model, a.prompt, a.yes_reads, notes=not a.no_agents_md, save=not a.no_save, resume=a.resume, plan=a.plan, skills=not a.no_skills)
         return
 
     http = client or httpx.Client(base_url=a.url, headers={"Authorization": f"Bearer {_key(a)}"}, timeout=30)

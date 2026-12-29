@@ -31,7 +31,7 @@ from pathlib import Path
 import httpx
 
 from shanidar import fitting, plain
-from shanidar.cli import allowed, code_sessions
+from shanidar.cli import allowed, code_sessions, skills as skill_files
 from shanidar.cli.changes import CantUndo, Changes, diff, read
 
 DEFAULT_MODEL = os.environ.get("SHANIDAR_CODE_MODEL", "local/qwen2.5-coder:7b")
@@ -112,6 +112,32 @@ class UI:
         self.write(prompt)
         line = self.inp.readline()
         return None if not line else line.rstrip("\r\n")
+
+    def waiting(self) -> bool:
+        """Is more input there already? Then the line before came from a pasted block and not from someone who read the screen."""
+        if hasattr(self.inp, "waiting"):
+            return self.inp.waiting()
+        if os.name == "nt":
+            import msvcrt
+            return msvcrt.kbhit()
+        import select
+        return bool(select.select([self.inp], [], [], 0)[0])
+
+    def typed(self) -> bool:
+        """Did a person at a terminal type the last line? Not a pipe, a file or a pasted block."""
+        return self.inp.isatty() and not self.waiting()
+
+    def drop_waiting(self) -> None:
+        """What was typed or pasted before a question can't be its answer."""
+        if hasattr(self.inp, "drop_waiting"):
+            self.inp.drop_waiting()
+        elif os.name == "nt":
+            import msvcrt
+            while msvcrt.kbhit():
+                msvcrt.getwch()
+        else:
+            import termios
+            termios.tcflush(self.inp, termios.TCIFLUSH)
 
 
 KEEP_OUTPUTS, OUTPUT_CHARS = 10, 2_000_000              # whole outputs of commands kept for read_output, in memory only
@@ -233,6 +259,7 @@ class Workspace:
         self.room = None                    # how much one result may weigh now, so that the model sees it whole
         self.outputs: dict[int, str] = {}   # long outputs of commands, for read_output; never saved
         self.seen: set[str] = set()         # files the model has read: it may overwrite only those
+        self.skill_blocks: dict[str, str] = {}                    # checksum of a skill -> its text for the model, for those that may be used now
         self.read_lines: dict[str, set[int]] = {}               # of files read in pieces
         self.secret_values: set[str] = set()                # never saved: what was in files that look like secrets
         self.secret_calls: set[str] = set()                 # tool calls whose whole result is left out of the saved session
@@ -325,6 +352,15 @@ class Workspace:
         if after < start + len(chosen):
             text += f"\n[This is not the end: lines {start}-{after - 1} of {len(lines)}. If what you need isn't above, read on with offset {after}, or use search]"
         return text or "(empty file)"
+
+    def as_sent(self, messages: list) -> list:
+        """The conversation with the text of the skills it uses. It holds only their name and checksum, so one that is off or changed is simply gone."""
+        out = []
+        for m in messages:
+            if "skill" in m:
+                m = {**{k: v for k, v in m.items() if k != "skill"}, "content": self.skill_blocks.get(m["skill"]["checksum"], "") + m["content"]}
+            out.append(m)
+        return out
 
     def _have_read(self, rel: str, start: int, after: int, total: int) -> None:
         """A file counts as read when every line of it was: only then may it be replaced as a whole."""
@@ -831,14 +867,15 @@ def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI, request: s
         tools = TOOLS + ([READ_OUTPUT] if ws.outputs else [])
         if ws.plan_only:
             tools = [t for t in tools if t["function"]["name"] in READ_TOOLS]
+        whole = ws.as_sent(messages)
         for harder in (False, True):
-            sent, cut = fitted(messages, tools, meter, request or "", harder)
+            sent, cut = fitted(whole, tools, meter, request or "", harder)
             if cut and not meter.told:
                 meter.told = True
                 ui.write("(this conversation is longer than the model can take in, so older steps are sent to it in short. Here nothing is lost)\n")
             try:
                 msg = complete(http, model, sent, ui, tools, meter, quiet=ws.plan_only,
-                               others="\n".join(m["content"] for m in messages if m["role"] in ("user", "tool") and isinstance(m.get("content"), str)))
+                               others="\n".join(m["content"] for m in whole if m["role"] in ("user", "tool") and isinstance(m.get("content"), str)))
                 break
             except RuntimeError as e:
                 full, ctx = fitting.too_long(str(e))
@@ -923,6 +960,7 @@ HELP = """commands:
   /diff           what changed in this session
   /allowed        commands that may run again without a question; /allowed clear takes all back
   /plan           only read and make a plan; nothing changes until you approve it (/plan off leaves it)
+  /skill NAME ..  do something with the instructions of a skill; /skills lists them, /skills on NAME, /skills off NAME
   /sessions       saved sessions of this project; /forget NUMBER deletes one
   /model [name]   show or change the model
   /clear          start again (changes in your files stay)
@@ -950,7 +988,10 @@ def close_open_calls(messages: list) -> None:
 
 
 class Session:
-    def __init__(self, http, model: str, root: Path, ui: UI, yes_reads: bool = False, notes: bool = True, save: bool = False, resume: dict | None = None):
+    def __init__(self, http, model: str, root: Path, ui: UI, yes_reads: bool = False, notes: bool = True, save: bool = False, resume: dict | None = None,
+                 skills: bool = True):
+        self.skills = skill_files.Skills(root) if skills else None
+        self.skill_marks, self.skills_may_leave, self.skills_told = {}, set(), set()
         self.use_notes, self.notes, self.notes_may_leave = notes, None, False
         self.http, self.ui, self.yes_reads = http, ui, yes_reads
         self.ws = Workspace(root, ui)
@@ -967,6 +1008,8 @@ class Session:
             self._resume(resume)
         else:
             self.clear()
+        if self.skills:
+            self.ui.write(self.skills.news())
 
     def _resume(self, s: dict) -> None:
         self.id, self.created, self.title = s["id"], s.get("created", time.time()), s.get("title", "")
@@ -1047,11 +1090,118 @@ class Session:
                     m["content"] = m["content"].replace(old, self.notes or "")
         return True
 
-    def plan(self, text: str) -> None:
+    def _skill_command(self, line: str) -> None:
+        """/skills, /skills on NAME, /skills off NAME. Only the person can say this, at the keyboard: nothing else leads here."""
+        what, _, wanted = line.removeprefix("/skills").strip().partition(" ")
+        if not self.skills:
+            self.ui.write("skills are left out of this session (--no-skills)\n")
+            return
+        if not what:
+            self.ui.write(self.skills.listing())
+            return
+        found = self.skills.find(wanted.strip())
+        if what not in ("on", "off") or not found:
+            self.ui.write("no such skill (/skills lists them)\n" if what in ("on", "off") else "/skills, /skills on NAME, /skills off NAME\n")
+            return
+        source, name = found
+        if what == "off":
+            self.skills.turn_off(source, name)
+            self.ui.write(f"{name} ({skill_files.WHOSE[source]}) is off\n")
+            return
+        if not self.ui.typed():
+            self.ui.write("not turned on: type this yourself at the keyboard, on a line of its own\n")
+            return
+        try:
+            s = self.skills.load(source, name)
+        except skill_files.Unusable as e:
+            self.ui.write(f"{name} can't be used: {e}\n")
+            return
+        if source == skill_files.PROJECT:
+            self.ui.write(self.skills.shown(s, int(fitting.weight(s.text) * self.meter.per_char)))
+            self.ui.drop_waiting()
+            if not self.ui.ask("  Turn it on for this project?"):
+                self.ui.write(f"{name} stays off\n")
+                return
+        self.skills.turn_on(s)                                      # exactly what was shown, also if the files changed meanwhile
+        self.ui.write(f"{name} is on. Use it with /skill {name} what to do\n")
+
+    def _use_skill(self, line: str) -> tuple[dict, str] | None:
+        """/skill NAME what to do -> (what the conversation remembers, what to do). None, with a reason on the screen: it can't be used."""
+        wanted, _, text = line.removeprefix("/skill").strip().partition(" ")
+        if not self.skills:
+            self.ui.write("skills are left out of this session (--no-skills)\n")
+            return None
+        found = self.skills.find(wanted)
+        if not found or not text.strip():
+            self.ui.write("no such skill (/skills lists them)\n" if not found else f"say what to do: /skill {wanted} what to do\n")
+            return None
+        try:
+            s = self.skills.load(*found)
+        except skill_files.Unusable as e:
+            self.ui.write(f"{s_name(found)} can't be used: {e}\n")
+            return None
+        if why := self.skills.why_not(s):
+            self.ui.write(f"{s_name(found)} {'has changed since you turned it on, so it is off' if why == 'changed' else 'is off'}: /skills on {wanted} shows it and asks you\n")
+            return None
+        size = fitting.weight(s.text)
+        most = min(skill_files.MAX_TEXT, max(0, self.meter.room - fitting.size(self.messages[:1], TOOLS)) // 2)
+        if size > most:
+            self.ui.write(f"{s_name(found)} is too long for this model: {len(s.text):,} characters, and about {most:,} fit next to your work. It isn't used, "
+                          "because a part that is cut off could be the important one\n")
+            return None
+        if not self._may_leave(s):
+            self.ui.write(f"{s_name(found)} not used\n")
+            return None
+        self.ui.write(f"Using the skill {s.name} ({skill_files.WHOSE[s.source]})\n")
+        return {"id": s.id, "checksum": s.checksum}, text.strip()
+
+    def _may_leave(self, s) -> bool:
+        if self.ws.confirm_reads and s.checksum not in self.skills_may_leave:
+            if not self.ui.ask(f"  send the skill {s.name} to the model (it is not on this PC)?"):
+                return False
+        if not is_local(self.model):
+            self.skills_may_leave.add(s.checksum)
+        return True
+
+    def _check_skills(self) -> None:
+        """Before each message: the text of a skill this conversation uses goes along only if it is still on, unchanged, and may leave this PC."""
+        self.ws.skill_blocks = {}
+        for used in {json.dumps(m["skill"], sort_keys=True): m["skill"] for m in self.messages if isinstance(m.get("skill"), dict)}.values():
+            why, found = "isn't there any more", self.skills.find(used["id"]) if self.skills else None
+            if found and (found[0] == skill_files.PROJECT) == used["id"].startswith("project:"):
+                try:
+                    s = self.skills.load(*found)
+                    why = {"off": "is off", "changed": "has changed", None: None if s.checksum == used["checksum"] else "has changed"}[self.skills.why_not(s)]
+                    if why is None and not self._may_leave(s):
+                        why = "stays on this PC"
+                    if why is None:
+                        mark = self.skill_marks.setdefault(s.checksum, secrets.token_hex(4))
+                        self.ws.skill_blocks[s.checksum] = skill_files.block(s, mark)
+                except skill_files.Unusable:
+                    why = "can't be used any more"
+            if why and (used["checksum"], why) not in self.skills_told:
+                self.skills_told.add((used["checksum"], why))
+                self.ui.write(f"(the skill {plain.exact(used['id'])[:80]} {why}, so its text is left out of this conversation)\n")
+
+    def prompt(self, text: str) -> None:
+        """One task from the command line. Nobody is there to turn a skill on, so only one that is on already can be used."""
+        skill = None
+        if text.startswith("/skills"):
+            self.ui.write("/skills works only in a session, typed by you\n")
+            return
+        if text.startswith("/skill "):
+            used = self._use_skill(text)
+            if not used:
+                return
+            skill, text = used
+        (self.plan if self.ws.plan_only else self.send)(text, skill=skill)
+
+    def plan(self, text: str, skill: dict | None = None) -> None:
         """Plan mode: the model can only read. Approving the plan allows nothing by itself: every change and every command is still asked."""
         while text:
             self.ws.plan_only = True
-            self.send(text, before=PLAN_FIRST)
+            self.send(text, before=PLAN_FIRST, skill=skill)
+            skill = None
             last = self.messages[-1]
             if last["role"] != "assistant" or not (last.get("content") or "").strip():
                 self.ui.write("(no plan came out of it; still in plan mode)\n")
@@ -1065,7 +1215,7 @@ class Session:
             text = "" if answer.lower() in ("", "n", "no") else answer
         self.ui.write("not approved, and nothing was changed. Still in plan mode: type what you want, or /plan off\n")
 
-    def send(self, text: str, before: str = "", by_user: bool = True) -> None:
+    def send(self, text: str, before: str = "", by_user: bool = True, skill: dict | None = None) -> None:
         if by_user:                                                 # only the person's own words unlock a hidden file or count as being here
             self.ws.named += "\n" + text
         self.ws.allowed.user_is_here()
@@ -1078,6 +1228,9 @@ class Session:
             self.messages[-1]["content"] += "\n\n" + said
         else:
             self.messages.append({"role": "user", "content": (self.notes or "") + said if first else said})
+        if skill:
+            self.messages[-1]["skill"] = skill
+        self._check_skills()
         try:
             run_turn(self.http, self.model, self.messages, self.ws, self.ui, text, self.meter)
         except KeyboardInterrupt:
@@ -1129,7 +1282,7 @@ class Session:
 
     def repl(self) -> None:
         self.ui.write(f"Shanidar Code — model {self.model} — folder {self.ws.root}\n"
-                      f"{'Saved on this PC only (without it: --no-save). ' if self.keep else ''}Commands: /undo, /diff, /plan, /allowed, /sessions, /model, /clear, /help, /exit\n")
+                      f"{'Saved on this PC only (without it: --no-save). ' if self.keep else ''}Commands: /undo, /diff, /plan, /allowed, /skills, /sessions, /model, /clear, /help, /exit\n")
         while True:
             try:
                 line = self.ui.readline("\n› ")
@@ -1158,6 +1311,11 @@ class Session:
             elif line in ("/plan", "/plan off"):
                 self.ws.plan_only = line == "/plan"
                 self.ui.write("plan mode: the assistant can only read now. Type what you want to have done\n" if self.ws.plan_only else "plan mode is off\n")
+            elif line.split(" ")[0] == "/skills":
+                self._skill_command(line)
+            elif line.split(" ")[0] == "/skill":
+                if used := self._use_skill(line):
+                    (self.plan if self.ws.plan_only else self.send)(used[1], skill=used[0])
             elif line == "/sessions":
                 self.sessions()
             elif line.startswith("/forget"):
@@ -1172,6 +1330,10 @@ class Session:
                 self.plan(line)
             else:
                 self.send(line)
+
+
+def s_name(found: tuple[str, str]) -> str:
+    return f"The skill {found[1]} ({skill_files.WHOSE[found[0]]})"
 
 
 def choose(root: Path, ui: UI, which: str) -> dict | None:
@@ -1194,13 +1356,14 @@ def choose(root: Path, ui: UI, which: str) -> dict | None:
 
 
 def run(http, model: str | None, prompt: str | None, yes_reads: bool = False, root: Path | None = None,
-        ui: UI | None = None, notes: bool = True, save: bool = False, resume: str | None = None, plan: bool = False) -> None:
+        ui: UI | None = None, notes: bool = True, save: bool = False, resume: str | None = None, plan: bool = False,
+        skills: bool = True) -> None:
     ui, root = ui or UI(), Path(root or os.getcwd()).resolve()
     old = choose(root, ui, resume) if resume else None
-    s = Session(http, model or (old or {}).get("model") or DEFAULT_MODEL, root, ui, yes_reads, notes, save, old)
+    s = Session(http, model or (old or {}).get("model") or DEFAULT_MODEL, root, ui, yes_reads, notes, save, old, skills)
     s.ws.plan_only = plan
     if prompt:
-        (s.plan if plan else s.send)(prompt)
+        s.prompt(prompt)
     else:
         s.repl()
 

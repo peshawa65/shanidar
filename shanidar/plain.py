@@ -63,6 +63,12 @@ def command(text: str, columns: int | None = None) -> str:
     return out + f"  (one command, {len(lines)} line{'s' if len(lines) > 1 else ''}, {len(text)} characters; ':' goes on with the line above)\n"
 
 
+def quoted(text: str, columns: int | None = None) -> str:
+    """Someone's text of several lines, each with a mark in front, also where it is cut to the window: none can look like a line of ours."""
+    width = max(20, (columns or shutil.get_terminal_size((80, 24)).columns) - 6)
+    return "".join(f"  {'|' if i == 0 else ':'} {p}\n" for ln in visible(text).split("\n") for i, p in enumerate(_pieces(ln.expandtabs(4), width)))
+
+
 def wrong_command(text: str) -> str | None:
     """Why a command isn't even offered to the user, in words for the model. None: it can be shown completely."""
     if m := _VISIBLE.search(text):

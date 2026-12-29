@@ -20,6 +20,8 @@ In the interactive session:
 | `/diff` | shows what the assistant changed in this session |
 | `/plan`, `/plan off` | plan mode: only read and make a plan; nothing changes until you approve it |
 | `/allowed`, `/allowed clear` | shows the commands that may run again without a question, or takes them all back |
+| `/skill NAME what to do` | does a task with the instructions of a skill |
+| `/skills`, `/skills on NAME`, `/skills off NAME` | lists skills, turns one on or off |
 | `/sessions`, `/forget NUMBER` | lists the saved sessions of this project, or deletes one |
 | `/model [name]` | shows or switches the model |
 | `/clear` | starts a new conversation; changes in your files stay |
@@ -115,6 +117,32 @@ Whoever wrote the project wrote that text, not you, and it could be hostile. So 
 
 These rules are in the program, not just in what the model is told. A hostile file can still talk a model into *proposing* something bad,
 so read what you approve.
+
+## Skills: instructions for one kind of task
+
+A skill is a folder with a `SKILL.md`: a name, a description and instructions, for example how release notes are written here
+([the format](https://agentskills.io/specification)). You choose it, the model doesn't:
+
+```
+/skill release-notes write them for version 2
+```
+
+- **Yours** go into `~/.shanidar/skills/NAME/SKILL.md` and are on.
+- **A project's** (`.shanidar/skills/NAME/SKILL.md`) were written by strangers, so they are **off**. `/skills on NAME` shows you the whole text and asks. When anything in
+  the skill's folder changes, for example after `git pull`, it is off again, and you see what changed. If you have one of the same name, yours is used;
+  the project's is `project:NAME`.
+- **A skill is only text.** It can't approve anything: every change and command still asks you. `allowed-tools` is ignored. Other files in its folder are named, but
+  not used and never started by us. If the model proposes to run one, you are asked every time.
+- **Room:** a skill may take half of what is free next to your work: about 2,500 characters with a context of 4,096 tokens, at most 8,000. A longer one isn't used at all,
+  because the part cut off could be the important one.
+- A conversation, also a saved one, holds only the name and checksum. After `/skills off` or a change its text is left out, and you see a line about it.
+- With a model that isn't on this PC you are asked before a skill is sent.
+- Only you can turn a project's skill on, by typing it: not a file, not the model, not `-p`, not a pasted block of several lines. A paste of exactly one line can't be told from
+  typing, but the question still comes. `--no-skills` leaves all of them out.
+- Folders with links, more than 200 files or more than 5 MB are refused.
+
+As with `AGENTS.md`, a hostile skill that you turned on can still talk the model into *proposing* something bad. So read what you turn on and what you approve.
+MCP servers aren't supported. Why, and what would have to be true first: [threat model](skills-mcp-threat-model.md).
 
 ## Long sessions, long files, long output
 

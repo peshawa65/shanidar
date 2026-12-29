@@ -1,6 +1,6 @@
 # Skills and MCP in `shanidar code`: threat model
 
-**Status, 30 December 2026: skills as text only (step 1) are decided and not built yet. MCP servers wait until people ask for them.** Written on 27 December;
+**Status, 30 December 2026: skills as text only (step 1) are built ([how they work](coding-agent.md)). MCP servers wait until people ask for them.** Written on 27 December;
 the decisions are at the end.
 
 Two additions are discussed for the coding assistant:

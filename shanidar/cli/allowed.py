@@ -71,6 +71,8 @@ def _own_module(name: str, root: Path) -> bool:
 def parse(command: str, root: Path, secret=lambda rel: False) -> list[str] | None:
     """The command as a program and its arguments, to be started without a shell; None if it can't be offered."""
     command = command.strip()
+    if ".shanidar" in command.lower():                       # scripts that came with a skill: asked every time
+        return None
     if not _PLAIN.fullmatch(command) or os.environ.get("PYTEST_ADDOPTS") or os.environ.get("PYTEST_PLUGINS"):
         return None
     words = command.split(" ")
