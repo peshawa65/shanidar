@@ -80,7 +80,7 @@ def stream_chat(url: str, model: str, spec: dict, on_text, should_stop=lambda: F
         body["tools"] = spec["tools"]
     if spec.get("think") is False:  # "don't think out loud" (agents): honoured by templates that support it
         body["chat_template_kwargs"] = {"enable_thinking": False}
-    text, calls, usage, timings, started = [], {}, {}, {}, time.monotonic()
+    text, calls, usage, timings, started, finish = [], {}, {}, {}, time.monotonic(), None
     with httpx.stream("POST", f"{url}/v1/chat/completions", json=body,
                       timeout=httpx.Timeout(read_timeout, connect=5)) as r:
         if r.status_code >= 400:
@@ -102,6 +102,7 @@ def stream_chat(url: str, model: str, spec: dict, on_text, should_stop=lambda: F
             timings = chunk.get("timings") or timings
             for ch in chunk.get("choices") or []:
                 d = ch.get("delta") or {}
+                finish = ch.get("finish_reason") or finish
                 if d.get("content"):
                     text.append(d["content"])
                     on_text(d["content"])
@@ -122,6 +123,8 @@ def stream_chat(url: str, model: str, spec: dict, on_text, should_stop=lambda: F
            "eval_count": usage.get("completion_tokens", timings.get("predicted_n", 0)),
            "prompt_eval_count": usage.get("prompt_tokens", timings.get("prompt_n", 0)),
            "total_duration_s": round(time.monotonic() - started, 3), "engine": "shanidar"}
+    if finish == "length":
+        out["done_reason"] = finish                        # the same name as Ollama's
     if timings.get("predicted_per_second"):
         out["tokens_per_s"] = round(timings["predicted_per_second"], 1)
     return out

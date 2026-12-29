@@ -258,6 +258,12 @@ def to_ollama_messages(messages: list[dict]) -> list[dict]:
     return out
 
 
+def finish_reason(result: dict, calls: list | None) -> str:
+    """Why the answer ends. "length": it was cut off, because the limit for one answer or the model's context was reached. Workers before
+    30 December 2026 don't say so."""
+    return "tool_calls" if calls else "length" if result.get("done_reason") == "length" else "stop"
+
+
 def to_openai_tool_calls(job_id: int, calls: list | None) -> list[dict]:
     """Ollama tool calls -> OpenAI format (ids, type, arguments as a JSON string)."""
     out = []
@@ -749,7 +755,7 @@ def register(app: FastAPI) -> None:
                             if not sent_any:
                                 yield _chunk(cid, model_id, {"role": "assistant", "content": None})
                             yield _chunk(cid, model_id, {"tool_calls": [{"index": i, **c} for i, c in enumerate(calls)]})
-                        yield _chunk(cid, model_id, {}, "tool_calls" if calls else "stop", {
+                        yield _chunk(cid, model_id, {}, finish_reason(res, calls), {
                             "usage": {"prompt_tokens": res.get("prompt_eval_count", 0),
                                       "completion_tokens": res.get("eval_count", 0),
                                       "total_tokens": res.get("prompt_eval_count", 0) + res.get("eval_count", 0)},
@@ -778,7 +784,7 @@ def register(app: FastAPI) -> None:
             message["tool_calls"] = calls
         return JSONResponse({
             "id": cid, "object": "chat.completion", "created": int(final["created_at"]), "model": model_id,
-            "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls" if calls else "stop"}],
+            "choices": [{"index": 0, "message": message, "finish_reason": finish_reason(res, calls)}],
             "usage": {"prompt_tokens": res.get("prompt_eval_count", 0), "completion_tokens": res.get("eval_count", 0),
                       "total_tokens": res.get("prompt_eval_count", 0) + res.get("eval_count", 0)},
             "shanidar": {**info, "worker_id": final["worker_id"], "context": res.get("ctx"), **shared(final)},

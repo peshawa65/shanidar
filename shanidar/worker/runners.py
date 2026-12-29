@@ -189,6 +189,7 @@ def run_chat_ollama(spec: dict, ctx) -> dict:
         "eval_count": final.get("eval_count", 0),
         "prompt_eval_count": final.get("prompt_eval_count", 0),
         "total_duration_s": final.get("total_duration", 0) / 1e9,
+        **({"done_reason": "length"} if final.get("done_reason") == "length" else {}),
         "ctx": ollama_context(spec["model"]),
     }
 
