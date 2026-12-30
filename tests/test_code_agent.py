@@ -201,11 +201,13 @@ def test_repl_commands(proj):
 
 def test_cli_wiring(proj, monkeypatch):
     from shanidar.cli import main as cli
+    from shanidar.cli import start
+    monkeypatch.setattr(start, "reachable", lambda url: True)              # as if the group's server answered, whatever runs on this PC
     got = {}
     monkeypatch.setattr(code, "run", lambda http, model, prompt, yes_reads, **kw: got.update(
         model=model, prompt=prompt, yes_reads=yes_reads, **kw))
     cli.main(["--key", "k", "code", "--model", "local/x", "-p", "fix it", "--yes-reads"])
-    assert got == {"model": "local/x", "prompt": "fix it", "yes_reads": True, "notes": True, "save": True, "resume": None, "plan": False, "skills": True}
+    assert got == {"model": "local/x", "prompt": "fix it", "yes_reads": True, "notes": True, "save": True, "resume": None, "plan": False, "skills": True, "files": True, "ui": None}
     cli.main(["--key", "k", "code", "-p", "x", "--no-agents-md"])
     assert got["notes"] is False
     cli.main(["--key", "k", "code", "--no-save", "--continue"])

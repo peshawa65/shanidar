@@ -4,13 +4,17 @@ A small Claude Code-like assistant that works in the folder you start it in, pow
 
 ```
 cd my-project
-shanidar code                                   # interactive; default model local/qwen2.5-coder:7b
+shanidar                                        # the same as `shanidar code`: with a model on this PC, no key and no server needed
 shanidar code -p "fix the failing test"         # one task, then exit
 shanidar code --model local/llama3.1:8b
 shanidar code --model openai/gpt-4o-mini        # code leaves your PC: warning + one confirmation
 ```
 
-Set a different default with `SHANIDAR_CODE_MODEL`.
+Without a sign-in to a group it uses the models on this PC, through Shanidar's own engine: the one you used last, else `qwen2.5-coder:7b`, else another that can use
+tools. With a key and a server that answers it goes through that server. Set your own default with `SHANIDAR_CODE_MODEL`.
+
+The first time in a folder it asks whether it may work there. In a folder you said no to, a system folder, the top of a drive or your home folder it only chats: the model
+gets no tools, and `AGENTS.md` and skills aren't read.
 
 In the interactive session:
 
@@ -239,7 +243,8 @@ A bigger context (8,192 instead of 4,096 tokens) made no difference: these tasks
 7B model still gets most of these small tasks wrong. Check what it does, and use a bigger model for anything that matters.
 
 We improved the assistant while looking at these same ten tasks, so they don't say how it does on others. Measured again on 28 December 2026, with long conversations,
-allowed commands and plan mode added (`e7d3b49`): still 10 of 30.
+allowed commands and plan mode added (`e7d3b49`): still 10 of 30. On 30 December, after changes with quotes that weren't escaped could be read: 12 of 30, against 10 of 30
+just before with the same seeds. That is a small difference and could be chance.
 
 Two tasks with a file or a log bigger than the model's memory, three runs each, 27 December 2026:
 

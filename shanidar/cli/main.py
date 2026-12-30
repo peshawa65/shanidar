@@ -15,16 +15,20 @@ Examples:
   shanidar code   (coding assistant in this folder)   shanidar code -p "fix the failing test"
 """
 import argparse
+import difflib
+import errno
 import json
 import os
+import re
 import sys
 
 import httpx
 
 from shanidar import config, plain
+from shanidar.cli import helptext
 
 
-def _key(a) -> str:
+def _key_or_none(a) -> str | None:
     if a.key:
         return a.key
     if os.environ.get("SHANIDAR_API_KEY"):
@@ -32,7 +36,12 @@ def _key(a) -> str:
     p = config.DATA_DIR / "admin.key"
     if p.exists():
         return p.read_text().strip()
-    sys.exit("No API key: pass --key or set SHANIDAR_API_KEY")
+    return None
+
+
+def _key(a) -> str:
+    from shanidar.cli import start
+    return _key_or_none(a) or sys.exit(start.SIGN_IN)
 
 
 def _print(x) -> None:
@@ -182,15 +191,61 @@ def _plugins(a, http, call) -> None:
         print(_plugin_line(p))
 
 
+class _Parser(argparse.ArgumentParser):
+    """The whole program: a short help, and a wrong command gets a sentence instead of the list of all of them."""
+
+    def format_help(self) -> str:
+        return helptext.EVERYDAY
+
+    def error(self, message: str):
+        wrong = re.search(r"argument cmd: invalid choice: '([^']*)'", message)
+        if wrong:
+            near = difflib.get_close_matches(wrong[1], self.commands(), 1)
+            message = f"There is no command '{plain.exact(wrong[1])[:40]}'." + (f" Did you mean: shanidar {near[0]}?" if near else "")
+        self.exit(2, f"{message}\nshanidar --help shows the commands.\n")
+
+    def commands(self) -> dict[str, str | None]:
+        sub = next(a for a in self._actions if isinstance(a, argparse._SubParsersAction))
+        said = {c.dest: c.help for c in sub._choices_actions}
+        return {name: said.get(name) for name in sub.choices}
+
+
 def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> None:
+    """Ordinary mishaps end with a sentence, not with a page of program lines."""
+    url = config.SHANIDAR_URL
+    try:
+        given = list(sys.argv[1:] if argv is None else argv)
+        url = given[given.index("--url") + 1] if "--url" in given[:-1] else url
+        _main(argv, client)
+    except KeyboardInterrupt:
+        sys.stderr.write("\nStopped.\n")
+        sys.exit(130)
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        sys.exit(f"Can't reach {plain.exact(url)}. Is Shanidar running there?")
+    except httpx.TimeoutException:
+        sys.exit(f"{plain.exact(url)} took too long to answer. Try again.")
+    except (httpx.TransportError, httpx.InvalidURL, httpx.UnsupportedProtocol) as e:
+        sys.exit(f"The connection to {plain.exact(url)} failed: {e}")
+    except BrokenPipeError:                                  # `shanidar jobs | head`
+        sys.stderr.close()
+        sys.exit(1)
+    except OSError as e:
+        if e.errno != errno.ENOSPC:
+            raise
+        sys.exit("There is no space left on the disk.")
+
+
+def _main(argv: list[str] | None = None, client: httpx.Client | None = None) -> None:
     """`client` lets tests drive the CLI against an in-process coordinator."""
     for stream in (sys.stdout, sys.stderr):          # an answer with an emoji must not crash a program on an older encoding
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
-    p = argparse.ArgumentParser(prog="shanidar")
+    p = _Parser(prog="shanidar")
     p.add_argument("--url", default=config.SHANIDAR_URL)
     p.add_argument("--key")
-    sub = p.add_subparsers(dest="cmd", required=True)
+    sub = p.add_subparsers(dest="cmd", parser_class=argparse.ArgumentParser)      # without a command: the assistant, like `shanidar code`
+    hp = sub.add_parser("help", help="the everyday commands; help all: every command")
+    hp.add_argument("what", nargs="?", choices=["all"])
     c = sub.add_parser("chat", help="chat with any model: local/<m> (your PC), community/<m>, <provider>/<m>")
     c.add_argument("prompt"); c.add_argument("--model")
     c.add_argument("--fallback", help="comma-separated models to try if --model can't serve (opt-in)")
@@ -212,7 +267,7 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     pu.add_argument("--worker", type=int, action="append", help="with --on-my-pcs: only this worker id (repeatable)")
     pu.add_argument("--wait", action="store_true", help="with --on-my-pcs: show progress until done")
     rn = sub.add_parser("run", help="chat with a downloaded model in the terminal, on this PC only")
-    rn.add_argument("model")
+    rn.add_argument("model", nargs="?", help="without a name: the one you have, or a list to choose from")
     rn.add_argument("--retry-gpu", action="store_true", help="try the GPU again after an earlier GPU failure")
     sub.add_parser("list", help="models downloaded on this PC (Shanidar runner)")
     shr = sub.add_parser("share", help="let a model from outside Shanidar's list answer other people's questions on this PC")
@@ -317,6 +372,11 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     rs.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     _add_plugin_commands(sub)
     a = p.parse_args(argv)
+    if a.cmd == "help":
+        print(helptext.everything({n: h for n, h in p.commands().items() if n != "help"}) if a.what else helptext.EVERYDAY, end="")
+        return
+    if a.cmd is None:
+        a = p.parse_args([*(sys.argv[1:] if argv is None else argv), "code"])
     plain.protect_terminal()                         # names, answers and logs come from other people
 
     if a.cmd == "sandbox":
@@ -386,7 +446,15 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
             if a.cmd == "pull":
                 print(runner_cli.pull(a.model, a.sha256, a.yes, a.move))
             elif a.cmd == "run":
-                runner_cli.run(a.model, retry_gpu=a.retry_gpu)
+                from shanidar.cli import code, start
+                ui, person = code.UI(), sys.stdin.isatty() and sys.stdout.isatty()
+                name = start.wanted(ui, a.model.removeprefix("local/"), person) if a.model else start.choose_here(ui, person)
+                if not name:
+                    sys.exit(1)
+                if person and (busy := start.crowded(name)):
+                    ui.write(busy)
+                start.remember(model=name)
+                runner_cli.run(name, retry_gpu=a.retry_gpu)
             elif a.cmd == "list":
                 print(runner_cli.list_models())
             elif a.cmd == "share":
@@ -427,13 +495,11 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
         return
 
     if a.cmd == "code":
-        from shanidar.cli import code
+        from shanidar.cli import code, start
         if a.sessions or a.forget:
             code.list_or_forget(a.forget)
             return
-        code.run(client or httpx.Client(base_url=a.url, headers={"Authorization": f"Bearer {_key(a)}"},
-                                        timeout=httpx.Timeout(600, connect=10)),
-                 a.model, a.prompt, a.yes_reads, notes=not a.no_agents_md, save=not a.no_save, resume=a.resume, plan=a.plan, skills=not a.no_skills)
+        start.assistant(a, _key_or_none(a), client)
         return
 
     http = client or httpx.Client(base_url=a.url, headers={"Authorization": f"Bearer {_key(a)}"}, timeout=30)

@@ -35,7 +35,7 @@ async def _forward(request: Request, path: str):
         return _err(503, str(ex))
     client = httpx.AsyncClient(timeout=httpx.Timeout(600, connect=5))
     try:
-        req = client.build_request("POST", f"{url}{path}", json={**body, "model": name})
+        req = client.build_request("POST", f"{url}{path}", json={**body, "model": name}, headers=engine.auth(url))
         resp = await client.send(req, stream=True)
     except BaseException:
         use.__exit__(None, None, None)

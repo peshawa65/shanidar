@@ -5,6 +5,7 @@ to it directly. We pick the context length that fits in free memory unless SHANI
 """
 import collections
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -38,6 +39,14 @@ def low_ram_mb() -> int:
     """A PC with little memory in all is always near the edge: there, a broken graphics card must still be recognised."""
     import psutil
     return min(LOW_RAM_MB, int(psutil.virtual_memory().total / 2**20) // 8)
+
+
+_KEYS: dict[str, str] = {}      # address of a llama-server of ours -> its key
+
+
+def auth(url: str) -> dict:
+    """The header a llama-server of ours wants. Without it a web page open in the browser, or another program, could use the model."""
+    return {"Authorization": f"Bearer {_KEYS[url]}"} if url in _KEYS else {}
 
 
 def free_ram_mb() -> int:
@@ -195,7 +204,11 @@ class Engine:
                 return self.url
             self.ended = False
             self.stop()
-            self._start(name)
+            try:
+                self._start(name)
+            except BaseException:                          # also Ctrl+C while it loads: nothing half started stays behind
+                self.stop()
+                raise
             return self.url
 
     def _start(self, name: str) -> None:
@@ -231,13 +244,16 @@ class Engine:
         if not gpu_backend:
             self._launch(name, meta, model_file, mmproj, "cpu", on_gpu=False)
             return
+        free = free_vram_mb()
         try:
             self._launch(name, meta, model_file, mmproj, backend, on_gpu=True)
         except OutOfMemory:
             raise                                          # on the CPU it would need even more
         except EngineError as e:
-            # One honest retry on the CPU: slower, but it answers. The failure is remembered for this model.
-            remember_gpu_failure(name, backend, str(e), self.FAILURES)
+            # One honest retry on the CPU: slower, but it answers. The failure is remembered for this model, unless something else (a game, another
+            # model) had taken the graphics memory: that passes.
+            if free is None or free > sum(f.get("size") or 0 for f in meta["files"]) / 2**20 * 1.1:
+                remember_gpu_failure(name, backend, str(e), self.FAILURES)
             self.note = f"{name} failed to start on the {backend} GPU {self.WHERE}, so it runs on the CPU (slower). Reason: {str(e)[:160]}"
             print(f"[runner] {self.note}")
             self._launch(name, meta, model_file, mmproj, "cpu", on_gpu=False)
@@ -298,9 +314,13 @@ class Engine:
             args += ["--mmproj", str(mmproj)]
         if "embedding" in meta["caps"]:
             args += ["--embeddings"]
+        key = secrets.token_hex(24)                         # never begins with a minus: that would look like an option
+        args += ["--api-key", key]
         self.errors.clear()
         self.proc, url = self._spawn(args, exe, port, [model_file.parent] + ([mmproj.parent] if mmproj else []))
         self.model, self.url, self.ctx = name, url, ctx
+        _KEYS.clear()                                      # only one model of ours runs at a time
+        _KEYS[url] = key
         self.running_backend = backend if on_gpu else "cpu"
         deadline, least = time.monotonic() + START_TIMEOUT_S, free_ram_mb()
         while time.monotonic() < deadline:
@@ -326,7 +346,8 @@ class Engine:
         # to disk by us. llama-server logs request metadata, not message content, at its default level.
         proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                                 encoding="utf-8", errors="replace", cwd=str(exe.parent),
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                **({} if os.name == "nt" else {"process_group": 0}))        # Ctrl+C is for us, not for the model
         together.end_with_this_process(proc)
         threading.Thread(target=self._drain, args=(proc,), daemon=True).start()
         return proc, f"http://127.0.0.1:{port}"

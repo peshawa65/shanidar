@@ -20,9 +20,26 @@ the folder `.shanidar` in your user folder until you delete it.
 
 ## First steps
 
+Go to a project's folder and type:
+
 ```
+shanidar
+```
+
+That's all. You need no account, no key and no server: it uses a model on this PC, free, and your text stays here.
+
+- **No model yet?** It shows two or three that fit your PC, with their sizes. You choose one, or "Not now".
+- **It asks once for each folder** whether it may work there. If you say no, it only chats.
+- **In a system folder, at the top of a drive or in your home folder** it only chats too: a project is a folder further down.
+- **As administrator** it warns you, because a command you allow then has full rights over the PC.
+
+More about working on files: [coding-agent.md](coding-agent.md). Other commands for this PC:
+
+```
+shanidar run                      # only chat; with several models you choose from a list
 shanidar pull gemma3:4b           # download an AI model (3.3 GB)
-shanidar run gemma3:4b            # chat with it, on this PC only
+shanidar run gemma3:4b            # chat with this one; if it's missing, it asks whether to download it
+shanidar help all                 # every command, in groups
 shanidar pull hf.co/ORG/REPO      # any open GGUF model from Hugging Face (runner.md explains what is checked)
 shanidar serve                    # an OpenAI-compatible API for your own programs, at http://127.0.0.1:11435/v1
 shanidar rm gemma3:4b
@@ -30,6 +47,11 @@ shanidar rm gemma3:4b
 
 Join a group with this PC and work for it: `shanidar --url https://... worker join --code ABCD-EFGH-JKMN`, then
 `shanidar worker start`. Read [join-as-volunteer.md](join-as-volunteer.md) first.
+
+In a script or a pipe nothing ever asks a question: a command that would have to ask ends with one sentence and exit code 1.
+
+**One graphics card, one model.** If this PC also works for a group, or another program uses the card, a second model is slow or doesn't start. Shanidar says so before it
+starts. Its own models are unloaded after 5 minutes without a question.
 
 ## The packaged program
 

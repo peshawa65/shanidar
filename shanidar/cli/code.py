@@ -92,13 +92,31 @@ class UI:
         self.out.write(plain.visible(text))
         self.out.flush()
 
-    def ask(self, question: str) -> bool:
-        self.write(f"{question} [y/N] ")
+    def ask(self, question: str, default: bool = False) -> bool:
+        """`default`: what Enter means. Yes only for what the person has just asked for; no input at all is always a no."""
+        self.write(f"{question} [{'Y/n' if default else 'y/N'}] ")
         line = self.inp.readline()
         if not line:
             self.write("\n")
             return False
-        return line.strip().lower() in ("y", "yes")
+        return line.strip().lower() in (("y", "yes", "") if default else ("y", "yes"))
+
+    def choose(self, question: str, options: list[tuple[str, str]], default: str) -> str:
+        """One of several numbered options: (key, text). Enter, three wrong answers or the end of the input mean `default`."""
+        self.write(f"{question}\n" + "".join(f"  {i}  {text}\n" for i, (_, text) in enumerate(options, 1)))
+        self.drop_waiting()
+        keys = [k for k, _ in options]
+        for _ in range(3):
+            said = self.readline(f"Number (Enter: {keys.index(default) + 1}): ")
+            said = "" if said is None else said.strip().lower()
+            if not said:
+                break
+            if said.isdigit() and 1 <= int(said) <= len(keys):
+                return keys[int(said) - 1]
+            if said in keys:
+                return said
+            self.write(f"Please type a number from 1 to {len(keys)}.\n")
+        return default
 
     def ask_run(self, question: str) -> str:
         """For a command that may be allowed: "once", "always" or "no". Everything that isn't a clear yes is a no."""
@@ -131,6 +149,8 @@ class UI:
         """What was typed or pasted before a question can't be its answer."""
         if hasattr(self.inp, "drop_waiting"):
             self.inp.drop_waiting()
+        elif not self.inp.isatty():
+            return
         elif os.name == "nt":
             import msvcrt
             while msvcrt.kbhit():
@@ -259,6 +279,7 @@ class Workspace:
         self.room = None                    # how much one result may weigh now, so that the model sees it whole
         self.outputs: dict[int, str] = {}   # long outputs of commands, for read_output; never saved
         self.seen: set[str] = set()         # files the model has read: it may overwrite only those
+        self.chat_only = False                                    # no tools at all: a folder that isn't a project, or that the person doesn't trust
         self.skill_blocks: dict[str, str] = {}                    # checksum of a skill -> its text for the model, for those that may be used now
         self.read_lines: dict[str, set[int]] = {}               # of files read in pieces
         self.secret_values: set[str] = set()                # never saved: what was in files that look like secrets
@@ -548,6 +569,8 @@ class Workspace:
               "write_file": self.write_file, "edit_file": self.edit_file, "run_command": self.run_command, "read_output": self.read_output}.get(name)
         if not fn:
             return f"error: unknown tool '{name}'"
+        if self.chat_only:
+            return "refused: there are no files here, only this conversation"
         if self.plan_only and name not in READ_TOOLS:
             return "refused: this is plan mode, so nothing can be changed or run yet. Read what you need, then write the plan"
         try:
@@ -572,6 +595,10 @@ def system_prompt(root: Path) -> str:
         "numbers) and new_string is the corrected text; they must differ. Tool results are the truth: if a "
         "change was refused or a command shows the wrong output, the task is not done, so fix it or say so. "
         "Never claim a change you did not make. Keep answers short and say what you changed.")
+
+
+CHAT_ONLY = ("You are Shanidar, a helpful assistant. This is a conversation only: you can't see or change files and can't run anything. If the person wants work done "
+             "on files, tell them to start shanidar in the project's folder. Answer clearly and briefly.")
 
 
 def project_notes(ws: Workspace) -> tuple[str, bool] | None:
@@ -761,9 +788,9 @@ def _split(text: str) -> tuple[str, list[dict]]:
 def complete(http: httpx.Client, model: str, messages: list, ui: UI, tools: list | None = None, meter: Meter | None = None, quiet: bool = False,
              others: str = "") -> dict:
     """One streamed model turn. Prints text as it arrives; returns the assistant message (with tool_calls)."""
-    text, calls, usage, ctx, tools, cut_off = [], {}, None, None, tools or TOOLS, False
+    text, calls, usage, ctx, tools, cut_off = [], {}, None, None, TOOLS if tools is None else tools, False
     with http.stream("POST", "/v1/chat/completions", json={
-            "model": model, "messages": messages, "tools": tools, "stream": True,
+            "model": model, "messages": messages, **({"tools": tools} if tools else {}), "stream": True,
             **({"temperature": TEMPERATURE} if model.startswith(("local/", "community/")) else {})}) as r:      # some providers refuse it
         if r.status_code >= 400:
             r.read()
@@ -793,7 +820,7 @@ def complete(http: httpx.Client, model: str, messages: list, ui: UI, tools: list
         meter.note(fitting.size(messages, tools), usage, ctx)
     if text and not quiet:
         ui.write("\n")
-    if not calls:
+    if not calls and tools:
         prose, found = split_text_tool_calls("".join(text), others, cut_off)
         if found:
             text, calls = [prose] if prose else [], {i: {"id": None, **c} for i, c in enumerate(found)}
@@ -865,6 +892,8 @@ def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI, request: s
     meter = meter or Meter(model)
     for _ in range(MAX_STEPS):
         tools = TOOLS + ([READ_OUTPUT] if ws.outputs else [])
+        if ws.chat_only:
+            tools = []
         if ws.plan_only:
             tools = [t for t in tools if t["function"]["name"] in READ_TOOLS]
         whole = ws.as_sent(messages)
@@ -885,7 +914,7 @@ def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI, request: s
         messages.append(msg)
         if not msg.get("tool_calls"):
             said = msg.get("content") or ""
-            if ws.plan_only:
+            if ws.plan_only or ws.chat_only:
                 return
             if _split(own_words(said))[1]:
                 ui.write("(it repeated a change or command that stands in a text it read, or its reply was cut off: nothing was done)\n")
@@ -989,12 +1018,15 @@ def close_open_calls(messages: list) -> None:
 
 class Session:
     def __init__(self, http, model: str, root: Path, ui: UI, yes_reads: bool = False, notes: bool = True, save: bool = False, resume: dict | None = None,
-                 skills: bool = True):
-        self.skills = skill_files.Skills(root) if skills else None
+                 skills: bool = True, files: bool = True, here: bool = False):
+        self.skills = skill_files.Skills(root) if skills and files else None
+        self.here = here                                    # the models on this PC, without a gateway
+        notes = notes and files
         self.skill_marks, self.skills_may_leave, self.skills_told = {}, set(), set()
         self.use_notes, self.notes, self.notes_may_leave = notes, None, False
         self.http, self.ui, self.yes_reads = http, ui, yes_reads
         self.ws = Workspace(root, ui)
+        self.ws.chat_only = not files
         self.offpc_ok = False
         self.model, self.meter = None, None
         self.messages: list = []
@@ -1013,7 +1045,7 @@ class Session:
 
     def _resume(self, s: dict) -> None:
         self.id, self.created, self.title = s["id"], s.get("created", time.time()), s.get("title", "")
-        self.messages[:1] = [{"role": "system", "content": system_prompt(self.ws.root)}]
+        self.messages[:1] = [{"role": "system", "content": self._rules()}]
         close_open_calls(self.messages)
         self.notes, self.notes_may_leave = s.get("notes") or None, not is_local(s.get("model") or "") or not is_local(self.model)
         self.ws.changes.load(s.get("changes") or [])
@@ -1044,10 +1076,13 @@ class Session:
         return self.ws.looks_secret(path) or any(v.encode() in (c.after + (c.before or b"")) for c in self.ws.changes.done if c.path == path for v in self.ws.secret_values)
 
     def clear(self) -> None:
-        self.messages = [{"role": "system", "content": system_prompt(self.ws.root)}]
+        self.messages = [{"role": "system", "content": self._rules()}]
         self.ws.named = ""
         self.ws.allowed.clear()
         self.load_notes()
+
+    def _rules(self) -> str:
+        return CHAT_ONLY if self.ws.chat_only else system_prompt(self.ws.root)
 
     def load_notes(self) -> None:
         """They go in front of the user's first message: many models accept no two user messages in a row."""
@@ -1064,6 +1099,18 @@ class Session:
         self.notes = notes_text(*found)
         self.ui.write(f"Loaded {NOTES}: notes from this project ({len(found[0]):,} characters{', the rest was left out' if found[1] else ''}). "
                       "They can't approve anything for you. Without them: --no-agents-md\n")
+
+    def _model_here(self, arg: str) -> str:
+        """Without a gateway only what is on this PC can be used: say what that is."""
+        from shanidar.cli import start
+        names = start.here(tools=not self.ws.chat_only)
+        name = arg.removeprefix("local/")
+        if name in names:
+            start.remember(model=name)
+            return f"local/{name}"
+        self.ui.write((f"{plain.exact(name)[:80]} can't be used here. " if name else "") + f"On this PC: {', '.join(names) or 'none'}. Use one with /model NAME, "
+                      "get another with: shanidar pull NAME\n")
+        return ""
 
     def set_model(self, model: str) -> bool:
         if not is_local(model) and not self.offpc_ok:
@@ -1296,6 +1343,8 @@ class Session:
                 continue
             if line.startswith("/model"):
                 arg = line[len("/model"):].strip()
+                if self.here:
+                    arg = self._model_here(arg)
                 if arg and not self.set_model(arg):
                     self.ui.write("kept the previous model\n")
                 self.ui.write(f"model: {self.model}\n")
@@ -1357,10 +1406,10 @@ def choose(root: Path, ui: UI, which: str) -> dict | None:
 
 def run(http, model: str | None, prompt: str | None, yes_reads: bool = False, root: Path | None = None,
         ui: UI | None = None, notes: bool = True, save: bool = False, resume: str | None = None, plan: bool = False,
-        skills: bool = True) -> None:
+        skills: bool = True, files: bool = True, here: bool = False) -> None:
     ui, root = ui or UI(), Path(root or os.getcwd()).resolve()
     old = choose(root, ui, resume) if resume else None
-    s = Session(http, model or (old or {}).get("model") or DEFAULT_MODEL, root, ui, yes_reads, notes, save, old, skills)
+    s = Session(http, model or (old or {}).get("model") or DEFAULT_MODEL, root, ui, yes_reads, notes, save, old, skills, files, here)
     s.ws.plan_only = plan
     if prompt:
         s.prompt(prompt)

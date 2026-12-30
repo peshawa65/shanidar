@@ -22,12 +22,12 @@ def _bar(prefix: str):
         if time.monotonic() - last[0] > 0.5 or done >= total:
             last[0] = time.monotonic()
             pct = 100 * done / total if total else 100
-            plain.progress(f"{prefix} {done / 2**30:5.2f} / {total / 2**30:.2f} GB  {pct:5.1f}%")
+            plain.progress(f"{prefix} {done / 1e9:5.2f} / {total / 1e9:.2f} GB  {pct:5.1f}%")
     return show
 
 
 def _gb(size: int | None) -> str:
-    return "?" if size is None else f"{size / 2**30:.2f} GB" if size >= 2**28 else f"{size / 2**20:.0f} MB"
+    return "?" if size is None else f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{size / 1e6:.0f} MB"        # counted as shops and download pages do
 
 
 VERIFIED = {"pinned": "checked against Shanidar's own list", "publisher": "matches the publisher's checksum",
@@ -151,7 +151,7 @@ def run(model: str, inp=None, out=None, retry_gpu: bool = False) -> None:
             continue
         messages.append({"role": "user", "content": line})
         reply = []
-        with e.use(name) as url, httpx.stream("POST", f"{url}/v1/chat/completions", timeout=httpx.Timeout(300, connect=5),
+        with e.use(name) as url, httpx.stream("POST", f"{url}/v1/chat/completions", timeout=httpx.Timeout(300, connect=5), headers=engine.auth(url),
                                               json={"model": name, "messages": messages, "stream": True}) as r:
             for raw in r.iter_lines():
                 if not raw.startswith("data:") or raw.strip() == "data: [DONE]":

@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 p = argparse.ArgumentParser()
 p.add_argument("-m"); p.add_argument("--host"); p.add_argument("--port", type=int); p.add_argument("-c")
-p.add_argument("-t"); p.add_argument("--cache-ram", type=int)
+p.add_argument("-t"); p.add_argument("--cache-ram", type=int); p.add_argument("--api-key")
 p.add_argument("-np"); p.add_argument("-ngl"); p.add_argument("--mmproj"); p.add_argument("--jinja", action="store_true")
 p.add_argument("--no-webui", action="store_true"); p.add_argument("--embeddings", action="store_true")
 a = p.parse_args()
@@ -40,6 +40,8 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+        if a.api_key and self.headers.get("Authorization") != f"Bearer {a.api_key}":        # as the real one does
+            return self._json(401, {"error": {"message": "Invalid API Key"}})
         if os.environ.get("FAKE_LLAMA_LOG"):
             with open(os.environ["FAKE_LLAMA_LOG"], "a", encoding="utf-8") as f:
                 f.write(json.dumps({"path": self.path, "argv": sys.argv[1:], "body": body}) + "\n")

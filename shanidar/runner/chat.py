@@ -6,6 +6,8 @@ import time
 
 import httpx
 
+from shanidar.runner.engine import auth
+
 OPTIONS = {"num_predict": "max_tokens", "temperature": "temperature", "top_p": "top_p", "top_k": "top_k",
            "stop": "stop", "seed": "seed", "repeat_penalty": "repeat_penalty", "presence_penalty": "presence_penalty",
            "frequency_penalty": "frequency_penalty", "min_p": "min_p"}
@@ -81,7 +83,7 @@ def stream_chat(url: str, model: str, spec: dict, on_text, should_stop=lambda: F
     if spec.get("think") is False:  # "don't think out loud" (agents): honoured by templates that support it
         body["chat_template_kwargs"] = {"enable_thinking": False}
     text, calls, usage, timings, started, finish = [], {}, {}, {}, time.monotonic(), None
-    with httpx.stream("POST", f"{url}/v1/chat/completions", json=body,
+    with httpx.stream("POST", f"{url}/v1/chat/completions", json=body, headers=auth(url),
                       timeout=httpx.Timeout(read_timeout, connect=5)) as r:
         if r.status_code >= 400:
             r.read()
@@ -131,7 +133,7 @@ def stream_chat(url: str, model: str, spec: dict, on_text, should_stop=lambda: F
 
 
 def embed(url: str, model: str, inputs: list[str], timeout: float = 180) -> dict:
-    r = httpx.post(f"{url}/v1/embeddings", json={"model": model, "input": inputs},
+    r = httpx.post(f"{url}/v1/embeddings", json={"model": model, "input": inputs}, headers=auth(url),
                    timeout=httpx.Timeout(timeout, connect=5))
     if r.status_code >= 400:
         raise (ChatError if r.status_code < 500 else RuntimeError)(f"llama-server {r.status_code}: {_error(r)}")
