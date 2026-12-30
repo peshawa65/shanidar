@@ -48,7 +48,7 @@ def _open_posix(folder: Path, name: str) -> int | None:
             there, opened = os.stat(name, dir_fd=at, follow_symlinks=False), os.fstat(fd)
             if not stat.S_ISREG(opened.st_mode):
                 raise Unsafe(f"{name} isn't an ordinary file")
-            if (there.st_dev, there.st_ino) != (opened.st_dev, opened.st_ino):
+            if (there.st_dev, there.st_ino) != (opened.st_dev, opened.st_ino) or there.st_nlink == 0:      # 0: replaced while we asked
                 raise _Changed
             if there.st_nlink != 1:
                 raise Unsafe(f"{name} isn't an ordinary file")
