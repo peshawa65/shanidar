@@ -50,7 +50,7 @@ shanidar admin join-code --uses 5 --pilot "Club pilot"         # one code for th
 - [ ] `shanidar admin stats --pilot "Club pilot"` shows the numbers.
 
 **After**
-- [ ] Members run `shanidar worker leave`; you revoke the Tailscale shares.
+- [ ] Members run `.\shanidar worker leave` in the install folder; you revoke the Tailscale shares.
 
 ## Member guide (one page, to send)
 
@@ -69,11 +69,13 @@ shanidar admin join-code --uses 5 --pilot "Club pilot"         # one code for th
 > winget install --id astral-sh.uv -e
 > ```
 >
-> Close it, open a new one, and run these with your host's address and your join code:
+> Close it, open a new one, put your host's address and your join code between the quotation marks, and run:
 >
 > ```
-> irm <ADDRESS>/install/worker.ps1 -OutFile install-worker.ps1
-> powershell -ExecutionPolicy Bypass -File install-worker.ps1 -Url <ADDRESS> -Code <JOIN-CODE>
+> $address = "https://shanidar.example.net"
+> $code = "K7QM-4XHT-9PRA"
+> irm "$address/install/worker.ps1" -OutFile install-worker.ps1
+> powershell -ExecutionPolicy Bypass -File install-worker.ps1 -Url $address -Code $code
 > ```
 >
 > When it asks for your account name, type the name from step 2. Say yes to the model if you want your PC to answer
@@ -88,7 +90,7 @@ shanidar admin join-code --uses 5 --pilot "Club pilot"         # one code for th
 > `.\shanidar worker leave`.
 >
 > **Something wrong?** Run `.\shanidar worker status` in that folder and send your host what it says. The full guide
-> is at `<ADDRESS>/install/guide.md`.
+> is at your host's address, followed by `/install/guide.md`.
 
 ## Who may use volunteers' PCs
 

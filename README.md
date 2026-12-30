@@ -32,7 +32,7 @@ Most people can't afford a GPU, and most GPUs sit idle most of the day. Shanidar
 
 - **One API for every model.** An OpenAI-compatible endpoint (`/v1/chat/completions`, `/v1/models`,
   `/v1/embeddings`, plus an Anthropic-style `/v1/messages`). Existing SDKs and tools work unchanged.
-- **Local first.** `local/<model>` runs on *your own* PC through Ollama: free, private, never leaves your machine.
+- **Local first.** `local/<model>` runs on *your own* PC, with Shanidar's own runner or Ollama: free, and not sent to other people's PCs.
 - **Community compute.** `community/<model>` runs on computers that members share. Contributors earn credits
   for verified work.
 - **Your own keys.** `openai/…`, `anthropic/…`, `google/…`, `openrouter/…`, `mistral/…`, `groq/…`, `deepseek/…`,
@@ -150,10 +150,11 @@ Built, tested, and run live on the development laptop:
 
 Planned or in progress, not done yet:
 
-- Joining with your PC from the open internet (join codes and onboarding are being built now; today workers
-  join over a private network such as Tailscale).
+- Groups on the open internet. Joining a group with a join code works ([guide](docs/join-as-volunteer.md)), but so far
+  we have tried it only over a private network such as Tailscale.
 - Real credit economics: final reward rates, redemption, payments and subscriptions are open decisions.
-- Stronger isolation for untrusted machines (VM-level sandboxing, signed job images) and GPU jobs in the sandbox.
+- Signed job images, and a stronger wall between other people's training jobs and your graphics driver. What protects a
+  volunteer's PC today is in [isolation.md](docs/isolation.md).
 - Object storage, multiple coordinators, region-aware scheduling, macOS workers tested on real hardware.
 - Training/fine-tuning at scale; today Labs runs a small demo classifier.
 
@@ -162,6 +163,9 @@ The bigger goals, such as training your own specialised model and voice recognit
 
 ## Documentation
 
+- [Share your PC](docs/join-as-volunteer.md): join a group with a join code, what runs on your PC, how to stop
+- [Run a group](docs/pilot.md): invites, join codes and approvals, for a club, a class or a lab
+- [The command line](docs/cli.md) on Windows, macOS and Linux, and [the desktop app](desktop/README.md) (prototype)
 - [Writing plugins](docs/plugins.md): the script contract, sandbox limits, private vs public and review
 - [Terminal coding assistant](docs/coding-agent.md): `shanidar code`, its tools and safety rules
 - [Connecting machines with Tailscale](docs/tailscale.md): run workers on other PCs today

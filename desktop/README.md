@@ -1,14 +1,16 @@
 # Shanidar for the desktop (prototype)
 
-Shanidar as a normal app: double-click it, with no terminal, Python or uv needed. **Tried on Windows 11 only.** The macOS
-and Linux code has never been built or run.
+Shanidar as a normal app: double-click it, with no terminal, Python or uv needed. **Used by hand on Windows 11
+only.** For macOS and Linux it is built and checked from start to finish on GitHub's computers (all three systems passed on
+26 December 2026), but we haven't used it there ourselves yet.
 
 At first start it asks one question:
 
 - **Use AI on this PC**: the gateway and the model both run here. Chats and files stay here, unless you add an outside AI
   provider yourself.
 - **Join a group**: opens your lab's Shanidar with your account. You choose what this PC does there: nothing (the default),
-  only your own work, or sharing it with the others. Sharing needs a join code and never starts by itself.
+  only your own work, or sharing it with the others. Sharing needs a join code or the host's approval, and
+  never starts by itself.
 
 **Models:** Shanidar's own list, any GGUF model from Hugging Face or an https link, or a .gguf file you already have. You see
 its size, licence and warnings before anything is downloaded. Models from outside the list run only in the system's sandbox.

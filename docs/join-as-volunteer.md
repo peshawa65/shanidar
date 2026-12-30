@@ -15,20 +15,27 @@ and how to stop at any time.
 - Optional: **Docker**. You don't need it for AI questions. If it's running, other people's training jobs can run
   on your PC too (read "What runs on your PC" first).
 
-## Join in one command
+## Join
+
+The address and the code below are examples: **put your group's own between the quotation marks**. The group's web page shows the
+same commands with the address already filled in (**Computers**, then **Share your PC**).
 
 **Windows** (PowerShell):
 
 ```
-irm <ADDRESS>/install/worker.ps1 -OutFile install-worker.ps1
-powershell -ExecutionPolicy Bypass -File install-worker.ps1 -Url <ADDRESS> -Code <YOUR-CODE>
+$address = "https://shanidar.example.net"
+$code = "K7QM-4XHT-9PRA"
+irm "$address/install/worker.ps1" -OutFile install-worker.ps1
+powershell -ExecutionPolicy Bypass -File install-worker.ps1 -Url $address -Code $code
 ```
 
 **Linux or macOS** (Terminal):
 
 ```
-curl -fsSL <ADDRESS>/install/worker.sh -o install-worker.sh
-bash install-worker.sh --url <ADDRESS> --code <YOUR-CODE>
+address="https://shanidar.example.net"
+code="K7QM-4XHT-9PRA"
+curl -fsSL "$address/install/worker.sh" -o install-worker.sh
+bash install-worker.sh --url "$address" --code "$code"
 ```
 
 You can read the installer before running it; it's a plain text file. It never asks for administrator rights. It:
@@ -47,8 +54,8 @@ You can read the installer before running it; it's a plain text file. It never a
 Then open `start-worker` in the folder it shows you. While its window is open, your PC is sharing.
 
 **If something goes wrong** (a mistyped code, no internet), fix it and run the same command again.
-**When your group updates Shanidar**, close the start-worker window and run the installer again with `-Update`
-(Linux/macOS: `--update`) instead of the code.
+**When your group updates Shanidar**, close the start-worker window, download the installer again (the first commands above) and run it
+with `-Update` (Linux/macOS: `--update`) instead of the code.
 
 ## You stay in control
 
@@ -95,35 +102,35 @@ text editor; changes apply within seconds, with no restart needed:
 | `manage_models_from_group` | `true` = you can look up, download, share and remove this PC's models from the group's web page. See below. |
 
 **If you make a mistake in the file**, your PC doesn't start sharing more than you meant: that setting keeps its last good value. If
-there is none yet, your PC works only for you until the file is fixed. `shanidar worker status` tells you what is wrong. Deleting
+there is none yet, your PC works only for you until the file is fixed. `.\shanidar worker status` tells you what is wrong. Deleting
 the file means no extra limits.
 
 ### Commands
 
-Open a terminal in the install folder and type them with `.\` (Windows) or `./` (Linux/macOS) in front. On Windows:
-`cd $env:LOCALAPPDATA\Shanidar`, then for example `.\shanidar worker status`.
+Open a terminal and go to the install folder first. On Windows: `cd $env:LOCALAPPDATA\Shanidar`. On Linux and macOS:
+`cd ~/.local/share/shanidar`, and there you write `./shanidar` wherever this page says `.\shanidar`.
 
 | Command | What it does |
 | --- | --- |
-| `shanidar worker status` | Shows whether you're sharing, why not (paused, outside your hours, low memory), your limits, and whether your PC takes AI jobs from others (and what's missing if not). |
-| `shanidar worker pause` | Stop taking new work right now. A running job saves its progress and goes back to the queue. |
-| `shanidar worker resume` | Start sharing again. |
-| `shanidar worker leave` | Leave for good. Your PC is removed from the group, its jobs go back to the queue, and its local files (settings, job folders, saved key) are deleted. Your account stays, so you can rejoin later with a new code. |
+| `.\shanidar worker status` | Shows whether you're sharing, why not (paused, outside your hours, low memory), your limits, and whether your PC takes AI jobs from others (and what's missing if not). |
+| `.\shanidar worker pause` | Stop taking new work right now. A running job saves its progress and goes back to the queue. |
+| `.\shanidar worker resume` | Start sharing again. |
+| `.\shanidar worker leave` | Leave for good. Your PC is removed from the group, its jobs go back to the queue, and its local files (settings, job folders, saved key) are deleted. Your account stays, so you can rejoin later with a new code. |
 
 **To stop for now:** close the start-worker window (or press Ctrl+C). **To uninstall completely:** run
-`shanidar worker leave`, then delete the install folder and the folder `.shanidar` in your user folder (your AI models
+`.\shanidar worker leave`, then delete the install folder and the folder `.shanidar` in your user folder (your AI models
 are there, several GB; keep it if you still want to use them yourself).
 
 ## Who your PC works for
 
 For now, only members the host of your group has marked as **students or researchers**, and you yourself. The mark is the host's
 word; Shanidar doesn't check it. Your join code is also the host's agreement that this PC may work for others. A PC added without one
-works only for you until the host approves it, and `shanidar worker status` says so. If you don't want to share at all, set `only_my_jobs` to `true`.
+works only for you until the host approves it, and `.\shanidar worker status` says so. If you don't want to share at all, set `only_my_jobs` to `true`.
 
 ## What runs on your PC
 
 - **AI questions** (chat, embeddings, agents' model calls) from other members, but **only inside an AI
-  sandbox** (below), with a model you downloaded yourself (`shanidar pull`). Other people's questions never go
+  sandbox** (below), with a model you downloaded yourself (`.\shanidar pull`). Other people's questions never go
   to your own Ollama, or to Shanidar's runner outside the sandbox. Nobody can install models on your PC except you.
 - **Only if Docker is running: calculations and training jobs** in locked Docker containers, only from images your
   PC allows (by default just the project's own numerical image). A container has **no network access**, can't see
@@ -164,14 +171,14 @@ first:
 | AMD graphics on Windows, any Mac, or no graphics card | about 0.3 GB | processor only (slower) |
 
 ```
-shanidar worker status     # says whether your PC takes AI jobs from others, in which sandbox, or what's missing
-shanidar sandbox check     # runs the OS sandbox self-test again (and checks the Docker sandbox if you have one)
-shanidar sandbox pull      # download the VM sandbox (asks nothing more: running it is your yes)
-shanidar pull gemma3:4b    # a model to answer with (3.3 GB)
+.\shanidar worker status     # says whether your PC takes AI jobs from others, in which sandbox, or what's missing
+.\shanidar sandbox check     # runs the OS sandbox self-test again (and checks the Docker sandbox if you have one)
+.\shanidar sandbox pull      # download the VM sandbox (asks nothing more: running it is your yes)
+.\shanidar pull gemma3:4b    # a model to answer with (3.3 GB)
 ```
 
 **On Ubuntu 24.04 or later**, the system blocks what bubblewrap needs (unprivileged user namespaces, through
-AppArmor). `shanidar worker status` tells you. We won't ask you to switch that protection off: your PC can
+AppArmor). `.\shanidar worker status` tells you. We won't ask you to switch that protection off: your PC can
 still answer through the VM sandbox, or just run your own models.
 
 To never use the OS sandbox, start the worker with `SHANIDAR_AI_SANDBOX=off`.
@@ -195,7 +202,7 @@ This only concerns PCs where **Docker is running**. There are two kinds:
 - keep them off your graphics card: `"use_gpu": false` in the limits file (AI questions then use the processor too);
 - take none of these jobs at all: don't run Docker while you share.
 
-`shanidar worker status` tells you when this applies to your PC.
+`.\shanidar worker status` tells you when this applies to your PC.
 
 ## Who decides which AI models are on your PC
 
