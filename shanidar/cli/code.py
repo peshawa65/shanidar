@@ -15,6 +15,7 @@ project, not by the user, so nothing in it counts as the user's word: it unlocks
 model and the PC it runs on are chosen by the user alone. Those rules are in the code here, not in what the model is told.
 """
 import ast
+import contextlib
 import fnmatch
 import json
 import os
@@ -23,6 +24,7 @@ import re
 import secrets
 import subprocess
 import sys
+import threading
 import time
 import uuid
 import warnings
@@ -100,6 +102,69 @@ class UI:
             self.write("\n")
             return False
         return line.strip().lower() in (("y", "yes", "") if default else ("y", "yes"))
+
+    # What happens, in words. Here it is written as plain text; screen.Live shows it with the look (look.py).
+    def start(self, model: str, folder: Path, tip: str) -> None:
+        self.write(f"Shanidar Code — model {model} — folder {folder}\n{tip}\n")
+
+    def using(self, model: str) -> None:
+        self.write(f"Using {model} on this PC. It's free, and your text stays here. Type /model to change it.\n")
+
+    def said(self, piece: str) -> None:
+        self.write(piece)
+
+    def said_end(self) -> None:
+        self.write("\n")
+
+    def theirs(self, text: str) -> None:
+        """Someone else's text of several lines."""
+        self.write(plain.quoted(text))
+
+    def show_diff(self, text: str) -> None:
+        self.write(text)
+
+    def tool(self, name: str, args: dict) -> None:
+        """The model asks for this now."""
+        self.write(f"  · {plain.exact(name)[:60]}({_short(args)})\n")
+
+    def tool_done(self, name: str, args: dict, result: str) -> None:
+        if result.startswith(("refused:", "error:", "skipped:")):
+            self.write("    " + result.partition(". This is the file now")[0].replace("\n", "\n    ") + "\n")        # indented: it may repeat the model's words
+
+    def ask_change(self, rel: str, before: bytes | None, after: bytes, notes: list[str]) -> bool | str:
+        """True, False, or what the person says should be done instead."""
+        self.write(f"\n--- proposed change to {plain.exact(rel)} ---\n{diff(rel, before, after) or '(no change)'}\n" + "".join(f"  note: {n}\n" for n in notes))
+        return self.ask(f"  apply this change to {plain.exact(rel)}?")
+
+    def ask_command(self, command: str, folder: Path, seconds: int, again: str, always: str) -> str:
+        """"once", "always", "no", or what the person says should be done instead. `always`: the warning, if that may be offered."""
+        self.write(f"\n--- command (in {folder}, timeout {seconds}s) ---\n{plain.command(command)}" + (f"  (asking again: {again})\n" if again else ""))
+        if always:
+            self.write(f"  If you choose always: {always}\n")
+            return self.ask_run("  run it?")
+        return "once" if self.ask("  run it?") else "no"
+
+    def repeated_command(self, command: str) -> None:
+        self.write(f"\n--- command again (you allowed exactly this; /allowed takes it back) ---\n{plain.command(command)}")
+
+    def output(self, text: str, code) -> None:
+        self.write(f"{text.rstrip()}\n(exit {code})\n")
+
+    def ask_plan(self, plan: str) -> str:
+        """"yes", "no", or what should change."""
+        self.write(f"\n--- plan: written by the model. Nothing has been changed yet ---\n{plan}\n--- end of the plan ---\n")
+        said = (self.readline("approve this plan? It then starts, and still asks before every change and command. [y/N], or type what should change: ") or "").strip()
+        return "yes" if said.lower() in ("y", "yes") else "no" if said.lower() in ("", "n", "no") else said
+
+    def ask_line(self, commands, status) -> str | None:
+        return self.readline("\n› ")
+
+    def working(self, label: str, can_stop: bool = False):
+        return contextlib.nullcontext()
+
+    def stopped(self) -> bool:
+        """Was it Esc that ended the answer? Then the program goes on."""
+        return False
 
     def choose(self, question: str, options: list[tuple[str, str]], default: str) -> str:
         """One of several numbered options: (key, text). Enter, three wrong answers or the end of the input mean `default`."""
@@ -456,16 +521,12 @@ class Workspace:
         if self.looks_secret(rel):
             self.secret_values |= code_sessions.secret_values(new)              # also what the model puts into such a file is never saved
         after = (new.replace("\r\n", "\n").replace("\n", "\r\n") if crlf else new).encode("utf-8")
-        self.ui.write(f"\n--- proposed change to {plain.exact(rel)} ---\n{diff(rel, before, after) or '(no change)'}\n")
-        error = broken(rel, new)
-        if error:
-            self.ui.write(f"  note: the file has an error like this: {error}\n")
-        runs = self.allowed.may_run_it(rel)
-        if runs:
-            self.ui.write(f"  note: `{runs}` may then run this without asking\n")
-        if not self.ui.ask(f"  apply this change to {plain.exact(rel)}?"):
+        error, runs = broken(rel, new), self.allowed.may_run_it(rel)
+        said = self.ui.ask_change(rel, before, after, [*([f"the file has an error like this: {error}"] if error else []),
+                                                       *([f"`{runs}` may then run this without asking"] if runs else [])])
+        if said is not True:
             self.said_no = True                                        # then nobody asks the model to try the same again
-            raise ToolRefused("the user rejected this change")
+            raise ToolRefused("the user rejected this change" + self._instead(said))
         try:
             self.changes.write(p, rel, before, after)
         except CantUndo as e:
@@ -473,6 +534,13 @@ class Workspace:
         self.read_lines.pop(rel, None)                                 # the line numbers aren't the same any more
         self.allowed.note_change(rel, after)
         return f". But the file has an error now: {error}. Fix it{self._as_it_is(p)}" if error else ""
+
+    def _instead(self, said) -> str:
+        """The person's own words after a no: they count like any other message of theirs."""
+        if not isinstance(said, str) or not said.strip():
+            return ""
+        self.named += "\n" + said
+        return f" and says: {said.strip()}"
 
     def _as_it_is(self, p: Path) -> str:
         """The file for the model to look at, if it is short: saves a small model a step it often doesn't take."""
@@ -526,20 +594,16 @@ class Workspace:
         again = self.allowed.why_ask(command) if argv else ""
         if again is None:
             t, how = self.allowed.permissions[command.strip()].timeout, "repeat"
-            self.ui.write(f"\n--- command again (you allowed exactly this; /allowed takes it back) ---\n{plain.command(command)}")
+            self.ui.repeated_command(command)
         else:
-            self.ui.write(f"\n--- command (in {self.root}, timeout {t}s) ---\n{plain.command(command)}" + (f"  (asking again: {again})\n" if again else ""))
-            if argv:
-                self.ui.write(f"  If you choose always: {allowed.WARNING}\n")
-                how = self.ui.ask_run("  run it?")
-            else:
-                how = "once" if self.ui.ask("  run it?") else "no"
-            if how == "no":
+            how = self.ui.ask_command(command, self.root, t, again or "", allowed.WARNING if argv else "")
+            if how not in ("once", "always") or (how == "always" and not argv):
                 self.allowed.permissions.pop(command.strip(), None)
-                raise ToolRefused("the user declined to run this command")
+                raise ToolRefused("the user declined to run this command" + self._instead("" if how in ("no", "always") else how))
         try:
-            r = subprocess.run(argv or command, shell=not argv, cwd=self.root, capture_output=True, timeout=t,
-                               stdin=subprocess.DEVNULL)
+            with self.ui.working("Running the command"):
+                r = subprocess.run(argv or command, shell=not argv, cwd=self.root, capture_output=True, timeout=t,
+                                   stdin=subprocess.DEVNULL)
             out, code = (r.stdout or b"") + (r.stderr or b""), r.returncode
         except subprocess.TimeoutExpired as e:
             out, code = (e.stdout or b"") + (e.stderr or b"") + f"\n(timed out after {t}s)".encode(), "timeout"
@@ -551,7 +615,7 @@ class Workspace:
             self.ui.write("(it can't be remembered: the project has too many files to check for changes. You'll be asked each time)\n")
         text = out.decode("utf-8", errors="replace")
         shown = text if len(text) < 2000 else text[:1000] + "\n...\n" + text[-1000:]
-        self.ui.write(f"{shown.rstrip()}\n(exit {code})\n")
+        self.ui.output(shown, code)
         if any(self.looks_secret(w.replace("\\", "/")) for w in re.split(r"[\s\"'=<>|;&()]+", command) if w):
             self.secret_values |= code_sessions.secret_values(text)
             self.secret_result = True
@@ -785,23 +849,58 @@ def _split(text: str) -> tuple[str, list[dict]]:
     return text, []
 
 
+@contextlib.contextmanager
+def _chunks(http: httpx.Client, body: dict):
+    """The parts of one answer. Leaving early (Ctrl+C, Esc) ends the request, also if it is only on its way or the model is still being loaded."""
+    from shanidar.cli.here import waited_for
+    left, answers = threading.Event(), []
+
+    def read():
+        with http.stream("POST", "/v1/chat/completions", json=body) as r:
+            answers.append(r)
+            if left.is_set():
+                return
+            if r.status_code >= 400:
+                r.read()
+                try:
+                    err = r.json()
+                    msg = err.get("error", {}).get("message") if isinstance(err.get("error"), dict) else None
+                    msg = msg or err.get("detail") or r.text
+                except Exception:
+                    msg = r.text
+                raise RuntimeError(f"{r.status_code}: {msg}")
+            for chunk in _sse(r):
+                if left.is_set():
+                    return
+                yield chunk
+    try:
+        yield waited_for(read())
+    except BaseException:
+        left.set()
+        for r in answers:
+            with contextlib.suppress(Exception):               # the other thread may be closing it at this moment
+                r.close()
+        raise
+
+
+@contextlib.contextmanager
+def _keeps(text: list):
+    """If the person stops the answer, what was there of it goes along with the exception."""
+    try:
+        yield
+    except KeyboardInterrupt as e:
+        e.said = "".join(text)
+        raise
+
+
 def complete(http: httpx.Client, model: str, messages: list, ui: UI, tools: list | None = None, meter: Meter | None = None, quiet: bool = False,
              others: str = "") -> dict:
     """One streamed model turn. Prints text as it arrives; returns the assistant message (with tool_calls)."""
     text, calls, usage, ctx, tools, cut_off = [], {}, None, None, TOOLS if tools is None else tools, False
-    with http.stream("POST", "/v1/chat/completions", json={
+    with _keeps(text), _chunks(http, {
             "model": model, "messages": messages, **({"tools": tools} if tools else {}), "stream": True,
-            **({"temperature": TEMPERATURE} if model.startswith(("local/", "community/")) else {})}) as r:      # some providers refuse it
-        if r.status_code >= 400:
-            r.read()
-            try:
-                err = r.json()
-                msg = err.get("error", {}).get("message") if isinstance(err.get("error"), dict) else None
-                msg = msg or err.get("detail") or r.text
-            except Exception:
-                msg = r.text
-            raise RuntimeError(f"{r.status_code}: {msg}")
-        for chunk in _sse(r):
+            **({"temperature": TEMPERATURE} if model.startswith(("local/", "community/")) else {})}) as chunks:      # some providers refuse it
+        for chunk in chunks:
             usage, ctx = chunk.get("usage") or usage, (chunk.get("shanidar") or {}).get("context") or ctx
             for choice in chunk.get("choices", []):
                 delta = choice.get("delta") or {}
@@ -809,7 +908,7 @@ def complete(http: httpx.Client, model: str, messages: list, ui: UI, tools: list
                 if delta.get("content"):
                     text.append(delta["content"])
                     if not quiet:
-                        ui.write(delta["content"])
+                        ui.said(delta["content"])
                 for tc in delta.get("tool_calls") or []:
                     slot = calls.setdefault(tc.get("index", len(calls)), {"id": None, "name": "", "arguments": ""})
                     slot["id"] = tc.get("id") or slot["id"]
@@ -819,7 +918,7 @@ def complete(http: httpx.Client, model: str, messages: list, ui: UI, tools: list
     if meter:
         meter.note(fitting.size(messages, tools), usage, ctx)
     if text and not quiet:
-        ui.write("\n")
+        ui.said_end()
     if not calls and tools:
         prose, found = split_text_tool_calls("".join(text), others, cut_off)
         if found:
@@ -903,8 +1002,9 @@ def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI, request: s
                 meter.told = True
                 ui.write("(this conversation is longer than the model can take in, so older steps are sent to it in short. Here nothing is lost)\n")
             try:
-                msg = complete(http, model, sent, ui, tools, meter, quiet=ws.plan_only,
-                               others="\n".join(m["content"] for m in whole if m["role"] in ("user", "tool") and isinstance(m.get("content"), str)))
+                with ui.working("Thinking", can_stop=True):
+                    msg = complete(http, model, sent, ui, tools, meter, quiet=ws.plan_only,
+                                   others="\n".join(m["content"] for m in whole if m["role"] in ("user", "tool") and isinstance(m.get("content"), str)))
                 break
             except RuntimeError as e:
                 full, ctx = fitting.too_long(str(e))
@@ -965,14 +1065,13 @@ def run_turn(http, model: str, messages: list, ws: Workspace, ui: UI, request: s
             except ValueError as e:
                 result = f"error: arguments are not valid JSON: {e}"
             else:
-                ui.write(f"  · {plain.exact(name)[:60]}({_short(args)})\n")
+                ui.tool(name, args)
                 result = ws.call(name, args)
                 if name in READ_TOOLS and got and got + fitting.weight(result) > ws.room:
                     result = f"skipped: {fitting.NO_ROOM}"
-                    ui.write(f"    {result}\n")
+                ui.tool_done(name, args, result)
                 got += fitting.weight(result)
                 if result.startswith(("refused:", "error:")):
-                    ui.write("    " + result.partition(". This is the file now")[0].replace("\n", "\n    ") + "\n")        # indented: it may repeat the model's words
                     if name in ("edit_file", "write_file"):
                         failed_change = str(args.get("path") or "")
                     if name not in READ_TOOLS:
@@ -995,6 +1094,13 @@ HELP = """commands:
   /clear          start again (changes in your files stay)
   /exit
 """
+
+
+COMMANDS = [("/undo", "take the last change back"), ("/undo answer", "take back everything the last answer changed"), ("/diff", "what changed in this session"),
+            ("/plan", "only read and make a plan first"), ("/plan off", "leave plan mode"), ("/model NAME", "use another model"),
+            ("/skills", "instructions for kinds of tasks"), ("/skill NAME", "do something with a skill"), ("/allowed", "commands that run without asking"),
+            ("/allowed clear", "ask for every command again"), ("/sessions", "saved sessions of this project"), ("/forget NUMBER", "delete a saved session"),
+            ("/clear", "start a new conversation"), ("/help", "what you can type"), ("/exit", "leave")]
 
 
 PLAN_FIRST = ("(Plan mode. You can only read files now: you can't change anything or run anything. Look at what you need, then answer with a short numbered plan: which "
@@ -1164,7 +1270,8 @@ class Session:
             self.ui.write(f"{name} can't be used: {e}\n")
             return
         if source == skill_files.PROJECT:
-            self.ui.write(self.skills.shown(s, int(fitting.weight(s.text) * self.meter.per_char)))
+            for ours, text in self.skills.shown(s, int(fitting.weight(s.text) * self.meter.per_char)):
+                (self.ui.write if ours else self.ui.theirs)(text)
             self.ui.drop_waiting()
             if not self.ui.ask("  Turn it on for this project?"):
                 self.ui.write(f"{name} stays off\n")
@@ -1253,13 +1360,12 @@ class Session:
             if last["role"] != "assistant" or not (last.get("content") or "").strip():
                 self.ui.write("(no plan came out of it; still in plan mode)\n")
                 return
-            self.ui.write(f"\n--- plan: written by the model. Nothing has been changed yet ---\n{last['content'].strip()}\n--- end of the plan ---\n")
-            answer = (self.ui.readline("approve this plan? It then starts, and still asks before every change and command. [y/N], or type what should change: ") or "").strip()
-            if answer.lower() in ("y", "yes"):
+            answer = self.ui.ask_plan(last["content"].strip())
+            if answer == "yes":
                 self.ws.plan_only = False
                 self.send(APPROVED, by_user=False)
                 return
-            text = "" if answer.lower() in ("", "n", "no") else answer
+            text = "" if answer == "no" else answer
         self.ui.write("not approved, and nothing was changed. Still in plan mode: type what you want, or /plan off\n")
 
     def send(self, text: str, before: str = "", by_user: bool = True, skill: dict | None = None) -> None:
@@ -1280,8 +1386,11 @@ class Session:
         self._check_skills()
         try:
             run_turn(self.http, self.model, self.messages, self.ws, self.ui, text, self.meter)
-        except KeyboardInterrupt:
+        except KeyboardInterrupt as e:
+            self.ui.stopped()
             self.ui.write("\n(interrupted)\n")
+            if self.messages[-1]["role"] != "assistant":            # answered, as far as it went: else the next question would be added to this one
+                self.messages.append({"role": "assistant", "content": f"{getattr(e, 'said', '')}\n(The person stopped me here.)".strip()})
         except (RuntimeError, httpx.HTTPError) as e:
             self.ui.write(f"\nerror: {e}\n")
         close_open_calls(self.messages)
@@ -1327,13 +1436,19 @@ class Session:
         else:
             self.ui.write(f"deleted: {s.get('title', '')}\n")
 
+    def _full(self) -> int:
+        """How much of what the model can take in this conversation uses, in percent. Older steps are shortened before it is full."""
+        return min(100, round(100 * fitting.size(self.messages, [] if self.ws.chat_only else TOOLS) / max(1, self.meter.room)))
+
     def repl(self) -> None:
-        self.ui.write(f"Shanidar Code — model {self.model} — folder {self.ws.root}\n"
-                      f"{'Saved on this PC only (without it: --no-save). ' if self.keep else ''}Commands: /undo, /diff, /plan, /allowed, /skills, /sessions, /model, /clear, /help, /exit\n")
+        self.ui.start(self.model, self.ws.root, f"{'Saved on this PC only (without it: --no-save). ' if self.keep else ''}"
+                      "Commands: /undo, /diff, /plan, /allowed, /skills, /sessions, /model, /clear, /help, /exit")
         while True:
             try:
-                line = self.ui.readline("\n› ")
+                line = self.ui.ask_line(COMMANDS, (self.model, "plan" if self.ws.plan_only else "chat only" if self.ws.chat_only else "", self._full()))
             except KeyboardInterrupt:
+                if self.ui.stopped():                       # Esc, pressed just as the answer ended
+                    continue
                 self.ui.write("\n")
                 return
             if line is None or line.strip() in ("/exit", "/quit"):
@@ -1351,7 +1466,8 @@ class Session:
             elif line in ("/undo", "/undo answer"):
                 self.undo(line.endswith("answer"))
             elif line == "/diff":
-                self.ui.write(self.ws.changes.session_diff() or "the assistant changed nothing in this session\n")
+                changed = self.ws.changes.session_diff()
+                self.ui.show_diff(changed) if changed else self.ui.write("the assistant changed nothing in this session\n")
             elif line == "/allowed":
                 self.ui.write(self.ws.allowed.lines())
             elif line == "/allowed clear":

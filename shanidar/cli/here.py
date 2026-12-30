@@ -2,6 +2,7 @@
 
 The assistant speaks to a gateway (/v1/chat/completions). `Here` answers these calls itself, with Shanidar's own engine (runner/). It opens no port:
 llama-server's own one is on 127.0.0.1 and wants a key that is made new at every start (runner/engine.py)."""
+import contextlib
 import json
 import queue
 import threading
@@ -60,7 +61,18 @@ def _error(status: int, text: str) -> httpx.Response:
 
 class Here(httpx.BaseTransport):
     def __init__(self, tell=lambda text: None):
+        self.loading: threading.Thread | None = None
         self.tell = tell                # one line for the person while a model is loaded: that takes some seconds
+
+    def warm_up(self, name: str) -> None:
+        """Load the model while the person is still typing: that takes 10 seconds, and much longer from a cold disk. What goes wrong here is said
+        when it is really asked something."""
+        def load():
+            from shanidar.runner.ossandbox.engine import engine_for
+            with contextlib.suppress(Exception):
+                engine_for(name).ensure(name)
+        self.loading = threading.Thread(target=load, daemon=True, name="preload")
+        self.loading.start()
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         from shanidar.runner import engine, store
@@ -70,7 +82,7 @@ class Here(httpx.BaseTransport):
         if not store.installed(name):
             return _error(404, f"{name} isn't on this PC. Download it with: shanidar pull {name}")
         e = engine_for(name)
-        if e.model != name or not e.proc or e.proc.poll() is not None:
+        if e.model != name or not e.proc or e.proc.poll() is not None or (self.loading and self.loading.is_alive()):
             self.tell(f"(loading {name} ...)\n")
         use = e.use(name)
         try:
@@ -104,5 +116,9 @@ class _Plain(_Answer):
         yield from self.resp.iter_bytes()
 
 
-def client(tell=lambda text: None) -> httpx.Client:
-    return httpx.Client(transport=Here(tell), base_url="http://this-pc", timeout=httpx.Timeout(600, connect=10))
+def client(tell=lambda text: None, soon: str | None = None) -> httpx.Client:
+    """`soon`: a model that will be asked something in a moment."""
+    here = Here(tell)
+    if soon:
+        here.warm_up(soon)
+    return httpx.Client(transport=here, base_url="http://this-pc", timeout=httpx.Timeout(600, connect=10))

@@ -3,6 +3,7 @@ import io
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
 import httpx
@@ -10,7 +11,7 @@ import pytest
 from test_runner import FAKE, install
 
 from shanidar import config
-from shanidar.cli import code, here, main, start
+from shanidar.cli import code, here, main, screen, start
 from shanidar.runner import cli as runner_cli
 from shanidar.runner import engine, sources, store
 
@@ -49,6 +50,7 @@ def pc(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setattr(start, "as_administrator", lambda: False)
     monkeypatch.setattr(start, "crowded", lambda name: None)
+    monkeypatch.setattr(screen, "make", lambda: code.UI())                       # plain text here; the look: test_screen.py, test_look.py
     monkeypatch.setattr(sources, "memory", lambda: {"gpu": 8192, "ram": 16384})
     monkeypatch.setenv("SHANIDAR_LLAMA_SERVER", str(FAKE))
     monkeypatch.setenv("SHANIDAR_LLAMA_BACKEND", "cpu")
@@ -97,6 +99,10 @@ def test_the_very_first_time(pc, monkeypatch, argv):
 def test_wrong_answers(pc, monkeypatch):
     out, ended = go(monkeypatch, "1\nbanana\n7\n2\n/exit\n")
     assert out.count("Please type a number from 1 to") == 2 and start.pulled == [SMALL] and not ended
+    for t in threading.enumerate():                                                                     # it loads the model already
+        if t.name == "preload":
+            t.join(20)
+    engine._ENGINE.stop()
     for f in (store.models_dir()).iterdir():
         for x in f.iterdir():
             x.unlink()
@@ -241,7 +247,6 @@ def test_the_engine_wants_its_own_key(pc):
 def test_ctrl_c_works_while_the_model_says_nothing():
     """Also on Windows, where waiting for the network can't be interrupted."""
     import _thread
-    import threading
     import time
     silent = threading.Event()
 
@@ -377,6 +382,28 @@ def test_mishaps_are_sentences(pc, monkeypatch, error, says):
     monkeypatch.setattr(main, "_main", fail)
     out, ended = go(monkeypatch, "", "--url", "http://g:1", "jobs")
     assert says in out and ended
+
+
+@pytest.mark.parametrize("typed,meant", [("rum", "run"), ("cod", "code"), ("jbos", "jobs")])
+def test_a_suggestion_never_deletes(pc, monkeypatch, capsys, typed, meant):
+    go(monkeypatch, "", typed)
+    assert f"Did you mean: shanidar {meant}?" in capsys.readouterr().err
+    for bad in ("rn", "rmm", "restor", "cancle", "disconect"):
+        go(monkeypatch, "", bad)
+        assert not any(f"shanidar {x}?" in capsys.readouterr().err for x in ("rm", "restore", "cancel", "disconnect"))
+
+
+def test_the_model_loads_while_the_person_still_types(pc, monkeypatch):
+    install(CODER, caps=("completion", "tools"))
+    c = here.client(soon=CODER)
+    c._transport.loading.join(20)
+    assert engine._ENGINE.model == CODER and engine._ENGINE.busy == 0
+    told = []
+    c._transport.tell = told.append
+    assert "Hello " in c.post("/v1/chat/completions", json={"model": f"local/{CODER}", "messages": [{"role": "user", "content": "hi"}], "stream": True}).text and not told
+    c = here.client(soon="not-there")                                                                       # what goes wrong is said when it matters
+    c._transport.loading.join(20)
+    assert c.post("/v1/chat/completions", json={"model": "local/not-there", "messages": []}).status_code == 404
 
 
 def test_a_real_mistake_of_ours_is_not_hidden(monkeypatch):

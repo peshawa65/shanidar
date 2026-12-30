@@ -263,6 +263,7 @@ class Engine:
     # conversation took 680 MB more until the PC had none left (2026-12-28). Good for one person switching between chats, so a little here.
     # In a sandbox it is other people's text on someone's PC, so none: switching costs reading the conversation again.
     CACHE_RAM_MB = 1024
+    key = ""                     # of the llama-server that is running
     ended = False                # by end_now
     WHERE = "on this PC"
     FAILURES = OWN_FAILURES
@@ -315,7 +316,9 @@ class Engine:
         if "embedding" in meta["caps"]:
             args += ["--embeddings"]
         key = secrets.token_hex(24)                         # never begins with a minus: that would look like an option
-        args += ["--api-key", key]
+        if self.ISOLATED:
+            args += ["--api-key", key]                         # a sandbox starts with an environment of its own
+        self.key = key
         self.errors.clear()
         self.proc, url = self._spawn(args, exe, port, [model_file.parent] + ([mmproj.parent] if mmproj else []))
         self.model, self.url, self.ctx = name, url, ctx
@@ -344,7 +347,8 @@ class Engine:
         """Start llama-server; returns (process, base URL). The OS-sandbox engine overrides this."""
         # stdout is discarded and stderr is only kept in memory (errors to report): no prompt is ever written
         # to disk by us. llama-server logs request metadata, not message content, at its default level.
-        proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+        env = {**os.environ, "LLAMA_API_KEY": self.key}        # not in the command line: other users of this PC can read that
+        proc = subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                                 encoding="utf-8", errors="replace", cwd=str(exe.parent),
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                 **({} if os.name == "nt" else {"process_group": 0}))        # Ctrl+C is for us, not for the model

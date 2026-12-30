@@ -20,8 +20,8 @@ main() {
   [ -n "${SHANIDAR_NO_PATH:-}" ] || "$UV" tool update-shell >/dev/null 2>&1 || true
   echo
   echo "Shanidar is installed in $("$UV" tool dir --bin)"
-  echo "Open a NEW terminal, then for example:"
-  echo "  shanidar pull gemma3:4b      download an AI model (3.3 GB)"
-  echo "  shanidar run gemma3:4b       chat with it, on this PC only"
+  echo "Open a NEW terminal, go to a project's folder and type:"
+  echo "  shanidar"
+  echo "It asks before it downloads a model or changes a file. All commands: shanidar help all"
 }
 main

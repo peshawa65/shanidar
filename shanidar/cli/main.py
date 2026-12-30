@@ -200,7 +200,8 @@ class _Parser(argparse.ArgumentParser):
     def error(self, message: str):
         wrong = re.search(r"argument cmd: invalid choice: '([^']*)'", message)
         if wrong:
-            near = difflib.get_close_matches(wrong[1], self.commands(), 1)
+            # never one that deletes or stops something: people copy what is suggested
+            near = difflib.get_close_matches(wrong[1], self.commands().keys() - {"rm", "disconnect", "restore", "cancel"}, 1)
             message = f"There is no command '{plain.exact(wrong[1])[:40]}'." + (f" Did you mean: shanidar {near[0]}?" if near else "")
         self.exit(2, f"{message}\nshanidar --help shows the commands.\n")
 
@@ -446,8 +447,8 @@ def _main(argv: list[str] | None = None, client: httpx.Client | None = None) -> 
             if a.cmd == "pull":
                 print(runner_cli.pull(a.model, a.sha256, a.yes, a.move))
             elif a.cmd == "run":
-                from shanidar.cli import code, start
-                ui, person = code.UI(), sys.stdin.isatty() and sys.stdout.isatty()
+                from shanidar.cli import screen, start
+                ui, person = screen.make(), sys.stdin.isatty() and sys.stdout.isatty()
                 name = start.wanted(ui, a.model.removeprefix("local/"), person) if a.model else start.choose_here(ui, person)
                 if not name:
                     sys.exit(1)

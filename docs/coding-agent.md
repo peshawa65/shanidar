@@ -16,6 +16,11 @@ tools. With a key and a server that answers it goes through that server. Set you
 The first time in a folder it asks whether it may work there. In a folder you said no to, a system folder, the top of a drive or your home folder it only chats: the model
 gets no tools, and `AGENTS.md` and skills aren't read.
 
+**Stopping:** Esc or Ctrl+C stops the answer; the session goes on, and what was said so far stays. Ctrl+C twice at the input leaves.
+
+**Questions:** Enter means yes for a change to a file, because `/undo` takes it back, and no for a command and everything else. "No, and tell it what to do instead" gives
+the assistant your words. Without a terminal, for example in a pipe, everything is plain text, and every question is answered with no.
+
 In the interactive session:
 
 | Command | What it does |
@@ -101,7 +106,7 @@ unless you pass `--yes-reads`. With `local/` models, reads are free.
 | `edit_file` | replace **one exact** occurrence of `old_string` — shows a diff | **every time** |
 | `run_command` | shell command in the project folder (`cmd.exe` on Windows, `sh` elsewhere), timeout 120 s (max 600); of a long output the model gets the start, the end and the lines that look like errors, and can read the rest | **every time** |
 
-Only `y`/`yes` approves; Enter, anything else, or end of input means no.
+For a command only a clear yes counts; Enter, anything else, or end of input means no. For a change at a terminal, Enter means yes.
 
 `edit_file` fails (and tells the model why) if `old_string` is missing, appears more than once, or equals
 `new_string`, so a guessed edit cannot silently change the wrong place.

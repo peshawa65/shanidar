@@ -245,22 +245,23 @@ class Skills:
         return (out or "no skills. Yours go into " + str(home() / "NAME" / FILE) + "\n") + (
             "Use one with /skill NAME what to do. /skills on NAME, /skills off NAME\n" if out else "")
 
-    def shown(self, s: Skill, tokens: int) -> str:
-        """Everything the person says yes to, each line marked, so that none of it looks like a line of ours."""
+    def shown(self, s: Skill, tokens: int) -> list[tuple[bool, str]]:
+        """Everything the person says yes to: (is it ours, text). What isn't ours is shown with a mark on each line."""
         others = ", ".join(plain.exact(f) for f in s.others[:10]) + (" ..." if len(s.others) > 10 else "")
         n = len(s.others)
-        out = (f"\n--- skill from this project: {s.name} ---\n  says it does: {plain.exact(s.about)[:1024]}\n  {len(s.text):,} characters, about {tokens:,} tokens"
+        parts, out = [], (f"\n--- skill from this project: {s.name} ---\n  says it does: {plain.exact(s.about)[:1024]}\n  {len(s.text):,} characters, about {tokens:,} tokens"
                + (f"; {n} other file{'s' if n > 1 else ''}, not used: {others}" if n else "") + "\n")
         if s.wants_tools:
             out += "  It asks for tools without questions (allowed-tools). Ignored: every change and command still asks you.\n"
         pin = self._pin(s.name)
         if pin and pin["files"] != s.files:
             moved = sorted(f for f in {*pin["files"], *s.files} if pin["files"].get(f) != s.files.get(f) and f != FILE)
-            out += "  Changed since you turned it on:\n" + plain.quoted("\n".join(difflib.unified_diff(
-                str(pin.get("text", "")).split("\n"), s.whole.split("\n"), "before", "now", lineterm="")) or f"({FILE} is the same)")
+            parts += [(True, out + "  Changed since you turned it on:\n"), (False, "\n".join(difflib.unified_diff(
+                str(pin.get("text", "")).split("\n"), s.whole.split("\n"), "before", "now", lineterm="")) or f"({FILE} is the same)")]
+            out = ""
             if moved:
                 out += f"  Other files that changed, came or went: {', '.join(plain.exact(f) for f in moved[:20])}\n"
-        return out + "  Its whole text:\n" + plain.quoted(s.text)
+        return [*parts, (True, out + "  Its whole text:\n"), (False, s.text)]
 
 
 def block(s: Skill, mark: str) -> str:

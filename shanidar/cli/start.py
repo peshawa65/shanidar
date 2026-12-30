@@ -250,8 +250,8 @@ def assistant(a, key: str | None, client=None, ui=None) -> None:
     models on this PC. `client`: given by tests."""
     import httpx
 
-    from shanidar.cli import code
-    ui, root = ui or code.UI(), Path.cwd().resolve()
+    from shanidar.cli import code, screen
+    ui, root = ui or screen.make(), Path.cwd().resolve()
     person = ui.inp.isatty() and ui.out.isatty() and not a.prompt
     options = dict(yes_reads=a.yes_reads, notes=not a.no_agents_md, save=not a.no_save, resume=a.resume, plan=a.plan, skills=not a.no_skills)
     named = a.model or os.environ.get("SHANIDAR_CODE_MODEL") or ""
@@ -272,7 +272,7 @@ def assistant(a, key: str | None, client=None, ui=None) -> None:
     model = a.model or (os.environ.get("SHANIDAR_CODE_MODEL") if not a.resume else None)
     if client is None:
         from shanidar.cli import here as this_pc
-        client = this_pc.client(ui.write)
+        name = None
         if model or not a.resume:
             name = wanted(ui, model.removeprefix("local/"), person) if model else pick(ui, person, tools=files)
             if not name:
@@ -282,6 +282,7 @@ def assistant(a, key: str | None, client=None, ui=None) -> None:
             if person and (busy := crowded(name)):
                 ui.write(busy)
             if person:
-                ui.write(f"Using {name} on this PC. It's free, and your text stays here. Type /model to change it.\n")
+                ui.using(name)
+        client = this_pc.client(ui.write, soon=name if person else None)
         options["here"] = True
     code.run(client, model, a.prompt, ui=ui if person else None, files=files, **options)

@@ -22,6 +22,6 @@ if (-not $env:SHANIDAR_NO_PATH) { $ErrorActionPreference = 'Continue'; & $uv too
 $bin = (& $uv tool dir --bin).Trim()
 Write-Host ''
 Write-Host "Shanidar is installed in $bin" -ForegroundColor Green
-Write-Host 'Open a NEW terminal, then for example:'
-Write-Host '  shanidar pull gemma3:4b      download an AI model (3.3 GB)'
-Write-Host '  shanidar run gemma3:4b       chat with it, on this PC only'
+Write-Host 'Open a NEW terminal, go to a project''s folder and type:'
+Write-Host '  shanidar'
+Write-Host 'It asks before it downloads a model or changes a file. All commands: shanidar help all'

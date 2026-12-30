@@ -13,6 +13,8 @@ dependencies = [
     "nvidia-ml-py>=12.0",
     "cryptography>=43",
     "pypdf>=7.4.2",
+    "prompt_toolkit==3.0.53",      # typing in the terminal (cli/look_input.py). Both read and checked, so pinned exactly
+    "wcwidth==0.2.14",             # needed by it; from 0.9 on it contains compiled code
 ]
 
 [project.scripts]

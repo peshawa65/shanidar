@@ -12,6 +12,7 @@ p.add_argument("-t"); p.add_argument("--cache-ram", type=int); p.add_argument("-
 p.add_argument("-np"); p.add_argument("-ngl"); p.add_argument("--mmproj"); p.add_argument("--jinja", action="store_true")
 p.add_argument("--no-webui", action="store_true"); p.add_argument("--embeddings", action="store_true")
 a = p.parse_args()
+a.api_key = a.api_key or os.environ.get("LLAMA_API_KEY")
 MODEL = os.path.basename(a.m)
 if "broken" in MODEL:
     print("error: failed to load model (fake)", file=sys.stderr, flush=True)
