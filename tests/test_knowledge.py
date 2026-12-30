@@ -329,7 +329,7 @@ def test_answers_and_embeddings_stay_on_trusted_or_own_pcs(env, monkeypatch):
     t.start()
     vecs = c.portal.call(knowledge.embed, app, user_of(app), ["clinic notes"], "document")
     t.join(10)
-    assert vecs == [[1.0, 0.0]] and got["job"]["classification"] == "private"
+    assert vecs == [[1.0, 0.0]] and c.get(f"/jobs/{got['job']['id']}", headers=admin).json()["classification"] == "private"
     assert got["job"]["spec"]["input"] == ["search_document: clinic notes"]       # nomic's task prefix
 
 

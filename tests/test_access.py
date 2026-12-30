@@ -168,7 +168,7 @@ def test_backup_copies_and_split_jobs_follow_the_rule(env):
     trusted, _ = env.pc(env.admin, "trusted")
     volunteer, _ = env.pc(owner, "volunteer")
     gid = env.c.post("/groups", json={"name": "s", "base": BATCH, "grid": {"--lr": [1, 2]}, "reduce": "collect"}, headers=unmarked).json()["id"]
-    first = lease(env.c, trusted)
+    first = env.c.get(f"/jobs/{lease(env.c, trusted)['id']}", headers=env.admin).json()          # the PC itself isn't told all of it
     assert first["parent_id"] == gid and lease(env.c, volunteer) is None                      # the second piece waits for a trusted PC
     from shanidar.coordinator import groups
     from shanidar.coordinator.db import now, tx

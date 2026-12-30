@@ -91,6 +91,11 @@ def run_state(c, h, run_id, states=("succeeded", "failed", "cancelled"), timeout
                     timeout, f"run {run_id} to reach {states}")
 
 
+def whose(c, h, seen) -> str:
+    """"private" or "public". The PC that does the job isn't told."""
+    return c.get(f"/jobs/{seen['job']['id']}", headers=h).json()["classification"]
+
+
 def test_tool_call_then_result_then_finish(tmp_path):
     fake = FakeModel(tool_call("run_python", {"code": PRIMES}), tool_call("finish", {"answer": "The sum is 639."}))
     with TestClient(make_app(tmp_path, fake)) as c:
@@ -99,12 +104,13 @@ def test_tool_call_then_result_then_finish(tmp_path):
         run = c.post("/agents", json={"goal": "Sum the first 20 primes", "model": "local/llama3.1:8b"}, headers=h).json()
         done = run_state(c, h, run["id"])
         t.join(5)
+        kept = whose(c, h, seen)
     assert done["state"] == "succeeded" and done["answer"] == "The sum is 639."
     assert [s["kind"] for s in done["steps"]] == ["model", "tool", "model", "answer"]
     tool = done["steps"][1]
     assert tool["tool"] == "run_python" and tool["state"] == "done" and json.loads(tool["content"])["printed"] == "639"
     # a run without Files: its code may use volunteers, but only in a VM sandbox; it runs exactly the model's code
-    assert seen["job"]["classification"] == "public" and seen["job"]["requirements"]["isolation"] == "vm"
+    assert kept == "public" and seen["job"]["requirements"]["isolation"] == "vm"
     assert seen["job"]["spec"]["isolation"] == "vm" and repr(PRIMES) in seen["job"]["spec"]["command"][2]
     # the second model call saw the tool result; tools offered were run_python + finish
     assert fake.calls[1]["messages"][-1]["role"] == "tool" and "639" in fake.calls[1]["messages"][-1]["content"]
@@ -359,11 +365,11 @@ def test_saved_results_keep_the_runs_own_privacy_rule(tmp_path):
         seen, t = fake_worker(c, h, BATCH_CAPS, {}, log="1")
         done = run_state(c, h, run["id"])
         t.join(5)
-        assert seen["job"]["classification"] == "public" and not agents.run_is_private(agents._run(c.app.state.db.conn, run["id"]))
+        assert whose(c, h, seen) == "public" and not agents.run_is_private(agents._run(c.app.state.db.conn, run["id"]))
         ws = done["steps"][1]["data"]["saved"]["workspace_id"]
         fake.replies = [tool_call("run_python", {"code": "z"}), tool_call("finish", {"answer": "ok"})]
         done, seen = big_run(c, h, fake, tools=["run_python", f"workspace:{ws}"], log="1")
-        assert done["state"] == "succeeded" and seen["job"]["classification"] == "private"
+        assert done["state"] == "succeeded" and whose(c, h, seen) == "private"
         assert agents.run_is_private(agents._run(c.app.state.db.conn, done["id"]))
 
 

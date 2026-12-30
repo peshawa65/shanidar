@@ -62,7 +62,8 @@ RESULT = {"model": "all-minilm", "embeddings": VECS, "prompt_eval_count": 7, "di
 def test_local_embeddings_openai_format(env):
     c, admin = env
     job, r = with_worker(c, admin, {"model": "local/all-minilm", "input": ["سڵاو", "hello"]}, RESULT)
-    assert job["type"] == "embed" and job["spec"]["input"] == ["سڵاو", "hello"] and job["classification"] == "private"
+    assert job["type"] == "embed" and job["spec"]["input"] == ["سڵاو", "hello"]
+    assert c.get(f"/jobs/{job['id']}", headers=admin).json()["classification"] == "private"
     d = r.json()
     assert [e["embedding"] for e in d["data"]] == VECS and [e["index"] for e in d["data"]] == [0, 1]
     assert d["usage"] == {"prompt_tokens": 7, "total_tokens": 7} and d["shanidar"]["dimensions"] == 3

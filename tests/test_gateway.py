@@ -126,7 +126,8 @@ def test_local_model_runs_only_on_my_pc_and_is_free(env):
         if got.status_code == 200:
             job = got.json()
             break
-    assert job and job["requirements"]["owner_only"] is not None and job["classification"] == "private"
+    full = c.get(f"/jobs/{job['id']}", headers=user).json()                          # the PC itself isn't told this
+    assert full["requirements"]["owner_only"] is not None and full["classification"] == "private"
     c.post(f"/worker/jobs/{job['id']}/complete", headers=mine, json={"result": {
         "message": {"role": "assistant", "content": "local hello"}, "eval_count": 4, "prompt_eval_count": 2}})
     t.join(10)

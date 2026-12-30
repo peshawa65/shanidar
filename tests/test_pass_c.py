@@ -83,7 +83,7 @@ def test_verification_pass_releases_credit(env, monkeypatch):
     assert c.post("/worker/lease", params={"wait": 0}, headers=vol).status_code == 204
     _, trusted = register(c, admin, "trusted")
     v = c.post("/worker/lease", params={"wait": 0}, headers=trusted).json()
-    assert v["verifies_job_id"] == job["id"]
+    assert c.get(f"/jobs/{v['id']}", headers=admin).json()["verifies_job_id"] == job["id"]          # the PC itself isn't told
     c.post(f"/worker/jobs/{v['id']}/complete", json={"result": {**RESULT, "normalized_seconds": 99}}, headers=trusted)
 
     bal = c.get("/ledger", headers=bearer(vol_key)).json()["balance"]

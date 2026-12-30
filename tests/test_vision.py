@@ -71,7 +71,7 @@ def test_vision_model_gets_images_and_only_vision_capable_pcs_take_it(env):
     assert r.json()["choices"][0]["message"]["content"] == "Red."
     m = seen["job"]["spec"]["messages"][0]
     assert m == {"role": "user", "content": "What colour is this?", "images": [PNG]}   # Ollama's format
-    assert seen["job"]["requirements"]["needs_vision"] is True
+    assert c.get(f"/jobs/{seen['job']['id']}", headers=admin).json()["requirements"]["needs_vision"] is True
 
 
 def test_anthropic_image_block_reaches_ollama(env):

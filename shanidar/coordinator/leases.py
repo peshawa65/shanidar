@@ -10,6 +10,14 @@ from shanidar.coordinator.db import log_event, row, tx
 IDLE_POLL_WINDOW_S = 3.0  # a worker that polled this recently and holds no lease counts as idle
 
 
+def _for_worker(job: dict, its_owner_asked: bool, lease_id: int) -> dict:
+    """What a PC gets to know about a job: what it needs to do it, and nothing about who asked. Every version of the worker uses only these; new fields of a
+    job stay here until someone adds them on purpose. (`isolation`: what the sandbox must be.)"""
+    need = {k: v for k, v in (job["requirements"] or {}).items() if k in ("isolation", "model")}
+    return {"id": job["id"], "type": job["type"], "spec": job["spec"], "attempts": job["attempts"] + 1, "requirements": need, "owner_job": its_owner_asked, "lease_id": lease_id,
+            "state": "leased"}
+
+
 def try_grant(conn, me: dict, t: float) -> dict | None:
     """Worker `me` asks for work. Returns the job it now holds (with lease_id), or None."""
     with tx(conn):
@@ -50,10 +58,7 @@ def try_grant(conn, me: dict, t: float) -> dict | None:
                 (job["id"], me["id"], t, t + config.LEASE_TTL_S),
             )
             log_event(conn, "leased", job["id"], me["id"], f"attempt {job['attempts'] + 1}")
-            job.pop("may_use_volunteers")
-            job.update(state="leased", attempts=job["attempts"] + 1, worker_id=me["id"], lease_id=cur.lastrowid,
-                       owner_job=scheduler.owners_job(job, me))  # the worker's own owner submitted it
-            return job
+            return _for_worker(job, scheduler.owners_job(job, me), cur.lastrowid)
     return None
 
 
