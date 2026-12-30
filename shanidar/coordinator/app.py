@@ -3,9 +3,10 @@ import asyncio
 import json
 import threading
 import time
+import unicodedata
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
@@ -16,7 +17,7 @@ import httpx
 
 from shanidar.coordinator import (agents, auth, files, gateway, groups, jobs, leases, ledger, plugins, providers,
                                   history, knowledge, onboarding, pilot, pulls)
-from shanidar.coordinator import access, bodylimit, contexts, scheduler, training, waiting
+from shanidar.coordinator import access, bodylimit, contexts, logins, names, scheduler, training, waiting
 from shanidar.coordinator.db import Database, log_event, now, row, tx
 from shanidar.coordinator.storage import Storage
 
@@ -32,16 +33,31 @@ class NewUser(BaseModel):
 
 
 class Credentials(BaseModel):
-    name: str = Field(min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_.-]+$")
-    password: str = Field(min_length=8, max_length=200)
+    name: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=200)
+    client: Literal["browser", "program"] | None = None       # who keeps the key; without it: what the browser says about itself
+    label: str | None = Field(None, max_length=80)
+
+
+NewPassword = Annotated[str, Field(min_length=8, max_length=200)]
 
 
 class Signup(Credentials):
+    password: NewPassword
     invite: str | None = Field(None, max_length=40, description="a pilot invite code, if you have one")
 
 
 class SetPassword(BaseModel):
-    password: str = Field(min_length=8, max_length=200)
+    password: NewPassword
+    old_password: str | None = Field(None, max_length=200)
+
+
+class ResetToken(BaseModel):
+    token: str = Field(min_length=8, max_length=200)
+
+
+class ResetPassword(ResetToken):
+    password: NewPassword
 
 
 class NewJob(BaseModel):
@@ -223,7 +239,13 @@ def _routes(app: FastAPI) -> None:
             raise HTTPException(409, "name taken")
         return {"id": u["id"], "name": u["name"], "api_key": key}
 
-    failed_logins: dict[str, list[float]] = {}
+    guard = app.state.login_guard = logins.Guard()
+
+    def _slow_down(name: str, request: Request) -> tuple[str, str]:
+        key = names.fold(name), logins.place(request)
+        if wait := guard.wait(*key, now()):
+            raise HTTPException(429, "too many attempts; wait a minute" if wait <= 60 else f"too many attempts; wait {wait // 60} minutes", headers={"Retry-After": str(wait)})
+        return key
 
     @app.post("/auth/signup")
     def signup(body: Signup, request: Request, conn=Depends(db)):
@@ -233,35 +255,97 @@ def _routes(app: FastAPI) -> None:
             pilot._ready(request.app.state)
         if not config.OPEN_SIGNUP and not (body.invite and pilot.invite_valid(conn, body.invite)):
             raise HTTPException(403, "sign-up is closed; ask the admin for an account or an invite code")
+        name = unicodedata.normalize("NFKC", body.name).strip()
+        if why := names.problem(name):
+            raise HTTPException(422, why)
         with tx(conn):
-            if conn.execute("SELECT 1 FROM users WHERE name = ? COLLATE NOCASE", (body.name,)).fetchone():
-                raise HTTPException(409, "that name is taken")
-            u, _ = auth.create_user(conn, body.name, password=body.password)
+            logins.note_names(conn)
+            taken = conn.execute("SELECT name_fold FROM users WHERE name_look = ? LIMIT 1", (names.look(name),)).fetchone()
+            if taken:
+                raise HTTPException(409, "that name is taken" if taken["name_fold"] == names.fold(name) else "that name looks too much like another one here")
+            u, _ = auth.create_user(conn, name, password=body.password)
             tag = pilot.redeem(conn, body.invite, u["id"]) if body.invite else None  # 403 rolls the account back
-            key = auth.issue_key(conn, u["id"], "signup")
+            key = auth.issue_key(conn, u["id"], body.label or "signup", logins.kind_of(request.headers.get("user-agent"), body.client))
         return {"id": u["id"], "name": u["name"], "api_key": key, **({"pilot": tag} if tag else {})}
 
     @app.post("/auth/login")
-    def login(body: Credentials, conn=Depends(db)):
-        t = now()
-        recent = [x for x in failed_logins.get(body.name.lower(), []) if t - x < 60]
-        if len(recent) >= 5:
-            raise HTTPException(429, "too many attempts; wait a minute")
-        u = conn.execute("SELECT * FROM users WHERE name = ? COLLATE NOCASE", (body.name,)).fetchone()
-        if u is None or not auth.check_password(body.password, u["password_hash"]):
-            failed_logins[body.name.lower()] = recent + [t]
+    def login(body: Credentials, request: Request, conn=Depends(db)):
+        """The same answer after the same time, whether the name or the password is wrong."""
+        who = _slow_down(body.name, request)
+        logins.note_names(conn)
+        # exactly as it was made first: accounts from before may differ only in capitals
+        u = conn.execute("SELECT * FROM users WHERE name = ? OR name_fold = ? ORDER BY name = ? DESC, id LIMIT 1", (body.name, who[0], body.name)).fetchone()
+        if not logins.right_password(body.password, u["password_hash"] if u else None):
+            guard.failed(*who, now())
             raise HTTPException(401, "wrong name or password")
-        failed_logins.pop(body.name.lower(), None)
+        guard.worked(*who, now())
         with tx(conn):
-            key = auth.issue_key(conn, u["id"], "login")
+            key = auth.issue_key(conn, u["id"], body.label or "login", logins.kind_of(request.headers.get("user-agent"), body.client))
+        return {"id": u["id"], "name": u["name"], "api_key": key}
+
+    @app.post("/auth/logout")
+    def logout(request: Request, user=Depends(auth.current_user), conn=Depends(db)):
+        """Ends the login that asks. The key an account was made with, such as the host's admin.key, stays."""
+        with tx(conn):
+            n = conn.execute("DELETE FROM api_keys WHERE key_hash = ?", (request.state.key_hash,)).rowcount
+        return {"ended": bool(n)}
+
+    @app.post("/auth/reset/check")
+    def reset_check(body: ResetToken, request: Request, conn=Depends(db)):
+        who = _slow_down(f"reset link {logins.place(request)}", request)          # by place only: links can't be guessed, and nobody shall block them for others
+        u = logins.link_for(conn, body.token, now())
+        if u is None:
+            guard.failed(*who, now())
+            raise HTTPException(404, "this link doesn't work any more. Ask the host for a new one")
+        return {"name": u["name"]}
+
+    @app.post("/auth/reset")
+    def reset(body: ResetPassword, request: Request, conn=Depends(db)):
+        """Ends every other login of the account, browsers and programs. PCs in the group go on."""
+        who = _slow_down(f"reset link {logins.place(request)}", request)          # by place only: links can't be guessed, and nobody shall block them for others
+        u = logins.use_link(conn, body.token, body.password, now())
+        if u is None:
+            guard.failed(*who, now())
+            raise HTTPException(404, "this link doesn't work any more. Ask the host for a new one")
+        with tx(conn):
+            key = auth.issue_key(conn, u["id"], "reset", logins.kind_of(request.headers.get("user-agent")))
         return {"id": u["id"], "name": u["name"], "api_key": key}
 
     @app.post("/me/password")
-    def set_password(body: SetPassword, user=Depends(auth.current_user), conn=Depends(db)):
+    def set_password(body: SetPassword, request: Request, user=Depends(auth.current_user), conn=Depends(db)):
+        """Asks for the old password, or a login somebody left open would be enough to take the account. Ends the other browser logins."""
+        if user["password_hash"] is not None:
+            who = _slow_down(user["name"], request)
+            if not logins.right_password(body.old_password or "", user["password_hash"]):
+                guard.failed(*who, now())
+                raise HTTPException(403, "wrong current password")
         with tx(conn):
-            conn.execute("UPDATE users SET password_hash = ? WHERE id = ?",
-                         (auth.hash_password(body.password), user["id"]))
+            n = logins.set_password(conn, user["id"], body.password, now(), keep=request.state.key_hash)
+        return {"ok": True, "ended": n}
+
+    @app.post("/me/sign-out-everywhere")
+    def sign_out_everywhere(user=Depends(auth.current_user), conn=Depends(db)):
+        """Every browser. Programs signed in with `shanidar login`, the desktop app and PCs in the group go on."""
+        with tx(conn):
+            return {"ended": logins.end_browsers(conn, user["id"])}
+
+    @app.post("/me/reset-seen")
+    def reset_seen(user=Depends(auth.current_user), conn=Depends(db)):
+        with tx(conn):
+            conn.execute("UPDATE password_resets SET seen = 1 WHERE user_id = ? AND used_at IS NOT NULL", (user["id"],))
         return {"ok": True}
+
+    @app.get("/me/logins")
+    def my_logins(request: Request, user=Depends(auth.current_user), conn=Depends(db)):
+        return [{**{k: r[k] for k in ("id", "kind", "label", "created_at", "last_used")}, "this_one": r["key_hash"] == request.state.key_hash}
+                for r in conn.execute("SELECT * FROM api_keys WHERE user_id = ? ORDER BY COALESCE(last_used, created_at) DESC", (user["id"],))]
+
+    @app.delete("/me/logins/{login_id}")
+    def end_login(login_id: int, user=Depends(auth.current_user), conn=Depends(db)):
+        with tx(conn):
+            if not conn.execute("DELETE FROM api_keys WHERE id = ? AND user_id = ?", (login_id, user["id"])).rowcount:
+                raise HTTPException(404, "no such login")
+        return {"ended": True}
 
     _chats_today = gateway.community_chats_today
 
@@ -272,7 +356,7 @@ def _routes(app: FastAPI) -> None:
 
     @app.get("/me")
     def me(request: Request, user=Depends(auth.current_user), conn=Depends(db)):
-        return {"id": user["id"], "name": user["name"], "is_admin": bool(user["is_admin"]), "mark": user["mark"],
+        return {"id": user["id"], "name": user["name"], "is_admin": bool(user["is_admin"]), "mark": user["mark"], **logins.about(conn, user),
                 "may_use_volunteers": access.may_use_volunteers(conn, user["id"]),
                 "balance": ledger.balance(conn, user["id"]),
                 "free_chats": {"used_24h": _chats_today(conn, user["id"]),

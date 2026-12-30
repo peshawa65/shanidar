@@ -488,7 +488,7 @@ def sign_in(url: str, name: str, password: str, invite: str | None = None, new: 
         return None, "Wrong name or password."
     if isinstance(detail, str):
         return None, detail[:200]
-    return None, "Use 3 or more letters or numbers for the name, and 8 or more characters for the password."
+    return None, "Use 2 to 32 letters or digits for the name, without spaces, and 8 or more characters for the password."
 
 
 HTTP_WARNING = ("This address starts with http://, not https://. Your password and your chats would travel unprotected, so other people "

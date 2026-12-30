@@ -501,7 +501,8 @@ def sign_in(url: str, name: str, ask=None) -> str:
     ask = ask or getpass.getpass
     for left in (2, 1, 0):
         r = httpx.post(f"{url.rstrip('/')}/auth/login", timeout=20,
-                       json={"name": name, "password": ask(f"Password for {name} (you won't see it while typing): ")})
+                       json={"name": name, "client": "program", "label": "adding a PC",
+                             "password": ask(f"Password for {name} (you won't see it while typing): ")})
         if r.status_code == 200:
             return r.json()["api_key"]
         if r.status_code not in (401, 422):       # 422: too short to be a password here, so also wrong
@@ -534,6 +535,11 @@ def main(argv: list[str] | None = None) -> None:
         a.api_key = sign_in(a.url, a.account)
     w = Worker(a.url, a.home, a.name, a.api_key, False if a.no_gpu else None,
                a.types.split(",") if a.types else None, a.auto_pause, join_code=a.join)
+    if a.join and a.account:                         # this sign-in was only for joining: the PC has a key of its own now
+        try:
+            httpx.post(f"{a.url.rstrip('/')}/auth/logout", headers={"Authorization": f"Bearer {a.api_key}"}, timeout=10)
+        except httpx.HTTPError:
+            pass
     if a.register_only:
         print(f"registered: worker {w.id} -> {w.url} (settings in {w.home})")
         return

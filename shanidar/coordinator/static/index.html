@@ -183,7 +183,7 @@ tbody tr.blank:hover { background: none; }
 .stat .v.key { color: var(--key-text); }
 .stat .d { font-size: var(--t-xs); color: var(--faint); }
 
-.toasts { position: fixed; z-index: 50; right: max(var(--s5), env(safe-area-inset-right, 0px)); bottom: max(var(--s5), env(safe-area-inset-bottom, 0px)); display: grid; gap: var(--s2); }
+.toasts { position: fixed; z-index: 50; left: 50%; transform: translateX(-50%); top: max(var(--s4), env(safe-area-inset-top, 0px)); width: max-content; max-width: calc(100vw - 2 * var(--s4)); justify-items: center; display: grid; gap: var(--s2); }      /* at the top: at the bottom they covered the button to send */
 .toast { background: var(--btn); color: var(--btn-fg); padding: 10px 14px; border-radius: var(--r-sm); box-shadow: var(--shadow); font-size: var(--t-sm); animation: rise .2s var(--ease); max-width: 360px; }
 .toast.bad { background: var(--bad); color: #fff; }
 
@@ -194,7 +194,7 @@ dialog[open] { animation: rise .2s var(--ease); }
 .dlg-head p { color: var(--muted); font-size: var(--t-sm); margin-top: 4px; }
 .dlg-body { padding: var(--s5); display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); align-items: start; }
 .dlg-body .full { grid-column: 1 / -1; }
-.dlg-foot { display: flex; justify-content: flex-end; gap: var(--s2); padding: var(--s4) var(--s5); border-top: 1px solid var(--line); position: sticky; bottom: 0; z-index: 2; background: var(--panel); }
+.dlg-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s2); padding: var(--s4) var(--s5); border-top: 1px solid var(--line); position: sticky; bottom: 0; z-index: 2; background: var(--panel); }
 dialog { overflow-y: auto; overscroll-behavior: contain; }
 details.adv { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-top: var(--s4); }
 details.adv > summary { cursor: pointer; font-size: var(--t-sm); font-weight: 500; color: var(--fg-2); list-style: none; display: inline-flex; align-items: center; gap: 6px; }
@@ -206,6 +206,9 @@ details.adv .dlg-sub { display: grid; grid-template-columns: repeat(2, minmax(0,
 /* ===== chat ===== */
 #view-chat.on { display: flex; flex-direction: column; height: 100vh; height: 100dvh; max-width: none; padding-top: var(--s4); padding-bottom: var(--s4); }
 #view-chat > .chat-col { flex: none; }
+.main:has(#view-chat.on) { display: flex; flex-direction: column; height: 100dvh; }      /* a notice above takes its room from the chat, not from the box to type in */
+.main:has(#view-chat.on) > :not(#view-chat) { flex: none; }
+.main:has(#view-chat.on) > #view-chat.on { flex: 1 1 0; min-height: 0; height: auto; }
 .chat-col { width: 100%; max-width: 760px; margin-inline: auto; }
 .chat-top { display: flex; justify-content: flex-end; min-height: 30px; }
 .log { flex: 1 1 0; min-height: 0; overflow-y: auto; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 28px); mask-image: linear-gradient(to bottom, transparent 0, #000 28px); }
@@ -352,6 +355,15 @@ details.adv .dlg-sub { display: grid; grid-template-columns: repeat(2, minmax(0,
 .auth-alt button { border: 0; background: none; color: var(--fg); font-weight: 500; text-decoration: underline; text-underline-offset: 3px; padding: 0; }
 .auth-card details { font-size: var(--t-sm); color: var(--muted); border-top: 1px solid var(--line); padding-top: var(--s4); }
 .auth-card summary { cursor: pointer; }
+.auth-card details p { margin-top: 6px; }
+.show-pw { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: var(--t-sm); color: var(--fg-2); } .show-pw input { width: auto; margin: 0; }
+button.who { border: 0; background: none; color: inherit; font: inherit; text-align: start; padding: 4px 6px; margin: -4px -6px; border-radius: var(--r-sm); cursor: pointer; }
+button.who:hover { background: var(--rail-hover); } button.who:disabled { cursor: default; background: none; color: inherit; opacity: 1; }
+.us-do { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s2); align-items: center; flex: none; }
+.acc-part { padding: var(--s4) var(--s5); border-top: 1px solid var(--line); display: grid; gap: var(--s3); font-size: var(--t-sm); } .acc-part h3 { font-size: var(--t-md); } .acc-part .btn { justify-self: start; }
+.jc-code code.long { font-size: var(--t-sm); letter-spacing: 0; font-weight: 500; }
+#me-logins summary { cursor: pointer; } #me-logins .us-row { padding-inline: 0; }
+#acct-note { margin: var(--s4) var(--s5) 0; flex-wrap: wrap; font-size: var(--t-sm); } #acct-note > span { flex: 1 1 14rem; } #acct-note .btn { flex: none; }
 
 
 /* ===== agents ===== */
@@ -561,6 +573,7 @@ tr.left-pc td { opacity: .55; }
 .us-row b { font-weight: 500; overflow-wrap: anywhere; }
 .us-row span { font-size: var(--t-xs); color: var(--muted); }
 .us-row select { width: auto; flex: none; }
+@media (max-width: 520px) { .us-row.acc { flex-wrap: wrap; } .us-row.acc .us-do { flex: 1 1 100%; justify-content: flex-start; } }
 .ap-do { display: flex; gap: var(--s2); flex: none; }
 .mm-pc + .mm-pc { border-top: 1px solid var(--line); }
 .mm-h { padding: var(--s3) var(--s4) 0; font-size: var(--t-xs); color: var(--muted); }
@@ -703,8 +716,6 @@ td.what { min-width: 10rem; }
   .topbar nav a[aria-current="page"] { color: var(--rail-fg); background: var(--rail-hover); }
   .view { padding: var(--s5) max(var(--s4), env(safe-area-inset-right, 0px)) var(--s6) max(var(--s4), env(safe-area-inset-left, 0px)); }
   #view-chat.on { height: calc(100dvh - 98px); padding-top: var(--s2); }
-  .main:has(#view-chat.on) { display: flex; flex-direction: column; height: 100dvh; }
-  .main:has(#view-chat.on) #view-chat.on { flex: 1 1 0; min-height: 0; height: auto; }
   .labs { grid-template-columns: minmax(0, 1fr); }
   .runs { position: static; }
   .run-list { max-height: 220px; }
@@ -745,7 +756,7 @@ td.what { min-width: 10rem; }
   .pd-sec .table-wrap { margin-inline: -8px; }
   .pl-row { grid-template-columns: 36px minmax(0, 1fr); }
   .pl-side { display: none; }
-  .pd-top, .pd-sec, .dlg-head, .dlg-body, .run-out { padding-inline: var(--s4); }
+  .pd-top, .pd-sec, .dlg-head, .dlg-body, .acc-part, .run-out { padding-inline: var(--s4); }
   .head h1 { font-size: 24px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
@@ -793,6 +804,7 @@ td.what { min-width: 10rem; }
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V5M7 10l5-5 5 5M5 20h14"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></symbol>
     <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 3h11l3 3v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM8 3v5h7M7 21v-7h10v7"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/></symbol>
     <symbol id="i-new" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
   </defs>
 </svg>
@@ -802,16 +814,18 @@ td.what { min-width: 10rem; }
     <div class="lockup"><svg class="mark" viewBox="0 0 216 162" aria-hidden="true"><use href="#mark"/></svg><svg class="word" viewBox="0 0 627.44 100" role="img" aria-label="Shanidar"><use href="#word"/></svg></div>
     <div><h1 id="auth-title">Welcome back</h1><p class="lead" id="auth-lead">Sign in to chat, run experiments and see your credits.</p></div>
     <form class="auth-form" id="authform" novalidate>
-      <label class="field"><span>Name</span><input id="uname" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
-      <label class="field"><span>Password</span><input id="upass" type="password" autocomplete="current-password"><small id="passhint" hidden>At least 8 characters. Names use letters, numbers, dots, dashes and underscores.</small></label>
+      <label class="field" id="name-field"><span>Name</span><input id="uname" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+      <label class="field"><span id="pass-label">Password</span><input id="upass" type="password" autocomplete="current-password"><small id="passhint" hidden>At least 8 characters. Names use letters, numbers, dots, dashes and underscores.</small></label>
+      <label class="show-pw" id="showpw-row" hidden><input type="checkbox" id="showpw">Show password</label>
       <label class="field" id="invite-field" hidden><span>Invite code <span class="faint" style="font-weight:400">(optional)</span></span><input id="uinvite" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="ABCD-EFGH-JKLM"><small>From your teacher or lab, if they gave you one. Leave it empty if not.</small></label>
       <p class="err" id="autherr" role="alert"></p>
       <button class="btn primary" type="submit" id="authsubmit">Sign in</button>
     </form>
     <p class="auth-alt"><span id="alt-text">New to Shanidar?</span> <button type="button" id="alt-btn">Create an account</button></p>
-    <details><summary>Use an API key instead</summary>
+    <details id="forgot"><summary>Forgot your password?</summary><p>Ask the person who runs your group for a reset link. With it you choose a new password yourself; they don’t see it. Your files, Knowledge and credits stay.</p></details>
+    <details id="use-key"><summary>Use an API key instead</summary>
       <div style="display:flex;gap:8px;margin-top:10px"><input id="key" type="password" placeholder="ck_…" aria-label="API key"><button class="btn" type="button" id="savekey">Use key</button></div>
-      <p style="margin-top:6px" class="faint">The admin key is in <code>data/admin.key</code> on the coordinator.</p>
+      <p style="margin-top:6px" class="faint">If you run this Shanidar: your admin key is in the file <code>data/admin.key</code>, on the PC where it runs.</p>
     </details>
   </div>
 </div>
@@ -836,7 +850,7 @@ td.what { min-width: 10rem; }
       <div class="quota" id="quota" hidden><div style="display:flex;justify-content:space-between"><span>Free chats left today</span><span class="num" id="quota-n"></span></div><div class="meter"><span id="quota-bar"></span></div></div>
       <div class="acct-row">
         <span class="avatar" id="avatar" aria-hidden="true"></span>
-        <span class="who"><b id="who">&nbsp;</b><span class="num" id="who-credits">&nbsp;</span></span>
+        <button class="who" type="button" id="acct-open" disabled><b id="who">&nbsp;</b><span class="num" id="who-credits">&nbsp;</span><span class="sr" id="acct-open-t" hidden>Your account</span></button>
         <button class="icon-btn" type="button" id="logout" aria-label="Sign out" title="Sign out"><svg class="ico" aria-hidden="true"><use href="#i-out"/></svg></button>
       </div>
     </div>
@@ -846,12 +860,13 @@ td.what { min-width: 10rem; }
     <header class="topbar">
       <div class="row">
         <a class="brand" href="#chat" aria-label="Shanidar"><svg class="mark" viewBox="0 0 216 162" aria-hidden="true"><use href="#mark"/></svg><svg class="word" viewBox="0 0 627.44 100" aria-hidden="true"><use href="#word"/></svg></a>
-        <span class="tr"><span id="top-credits"></span><button class="icon-btn" type="button" id="logout-sm" aria-label="Sign out"><svg class="ico" aria-hidden="true"><use href="#i-out"/></svg></button></span>
+        <span class="tr"><span id="top-credits"></span><button class="icon-btn" type="button" id="acct-open-sm" aria-label="Your account" hidden><svg class="ico" aria-hidden="true"><use href="#i-user"/></svg></button><button class="icon-btn" type="button" id="logout-sm" aria-label="Sign out"><svg class="ico" aria-hidden="true"><use href="#i-out"/></svg></button></span>
       </div>
       <nav aria-label="Main">
         <a href="#chat" data-view="chat">Chat</a><a href="#labs" data-view="labs">Labs</a><a href="#agents" data-view="agents">Agents</a><a href="#files" data-view="files">Files</a><a href="#knowledge" data-view="knowledge">Knowledge</a><a href="#plugins" data-view="plugins">Plugins</a><a href="#jobs" data-view="jobs">Jobs</a><a href="#network" data-view="network">Computers</a><a href="#credits" data-view="credits">Credits</a><a href="#connections" data-view="connections">Connections</a>
       </nav>
     </header>
+    <div class="note-warn" id="acct-note" role="status" hidden></div>
 
     <section class="view" id="view-chat" aria-label="Chat">
       <div class="chat-col chat-top"><button class="btn ghost sm" type="button" id="delchat" hidden><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg>Delete this chat</button><button class="btn ghost sm" type="button" id="newchat" hidden><svg class="ico" aria-hidden="true"><use href="#i-new"/></svg>New chat</button></div>
@@ -1028,7 +1043,7 @@ td.what { min-width: 10rem; }
 
     <section class="view" id="view-connections" aria-label="Connections">
       <div class="head"><div><h1>Connections</h1><p>Use other providers' models in Shanidar with your own API key. The provider bills you directly.</p></div></div>
-      <div class="note"><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg><span>Keys are encrypted on the coordinator and never sent to volunteer computers. Chat subscriptions like ChatGPT Plus or Claude Pro don't include API access: create an API key on the provider's developer site instead. OpenRouter gives you one key for hundreds of models.</span></div>
+      <div class="note"><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg><span>Your keys are stored encrypted on this group’s server and never sent to volunteer computers. Chat subscriptions like ChatGPT Plus or Claude Pro don't include API access: create an API key on the provider's developer site instead. OpenRouter gives you one key for hundreds of models.</span></div>
       <div class="panel" id="conn-list"></div>
       <div class="head" style="margin:var(--s6) 0 var(--s4)">
         <div><h2>Fallbacks</h2><p>If a model can’t answer, for example because no computer has it right now, Shanidar can try others in the order you choose. Every answer says which model replied.</p></div>
@@ -1112,6 +1127,24 @@ td.what { min-width: 10rem; }
   <div id="tr-list-rows"></div>
   <div class="dlg-foot"><button class="btn" type="button" id="tr-all">Take all back</button><button class="btn" type="button" data-close>Done</button></div>
 </dialog>
+<dialog id="me-dialog" aria-labelledby="me-title">
+  <div class="dlg-head"><div><h2 id="me-title" tabindex="-1">Your account</h2><p id="me-name"></p></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <form class="dlg-body" id="me-form" novalidate style="padding-bottom:var(--s4)">
+    <input class="sr" id="me-user" autocomplete="username" tabindex="-1" aria-hidden="true" readonly>
+    <label class="field full" id="me-old-f"><span>Current password</span><input id="me-old" type="password" autocomplete="current-password"></label>
+    <label class="field full"><span>New password</span><input id="me-new" type="password" autocomplete="new-password"><small>At least 8 characters. You stay signed in here; other browsers are signed out.</small></label>
+    <label class="show-pw full"><input type="checkbox" id="me-show">Show passwords</label>
+    <p class="err full" id="me-err" role="alert"></p>
+    <button class="btn primary" type="submit" id="me-save" style="justify-self:start">Change password</button>
+  </form>
+  <div class="acc-part"><h3>Signed in somewhere else?</h3><p class="muted">A lost phone, or a computer you share: this ends your sign-in in every browser, here too. Programs and computers you signed in stay signed in.</p><button class="btn" type="button" id="me-everywhere">Sign out everywhere</button><div id="me-logins"></div></div>
+  <div class="acc-part" id="me-resets" hidden></div>
+</dialog>
+<dialog id="rl-dialog" aria-labelledby="rl-title">
+  <div class="dlg-head"><div><h2 id="rl-title" tabindex="-1"></h2></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div class="jc-body" id="rl-body"></div>
+  <div class="dlg-foot" id="rl-foot"></div>
+</dialog>
 <dialog id="ad-dialog" aria-labelledby="ad-title">
   <div class="dlg-head"><div><h2 id="ad-title" tabindex="-1"></h2><p id="ad-goal"></p></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div class="jc-body" id="ad-body"></div>
@@ -1153,9 +1186,9 @@ td.what { min-width: 10rem; }
         <li>Choose how many CPUs, how much memory, GPU on or off, and which hours, in <code>limits.json</code>. Changes apply within seconds.</li>
         <li>When memory runs low, your PC stops taking AI jobs by itself.</li></ul></section>
       <section><h3>How to stop</h3><ul>
-        <li>Pause any time: <code>shanidar worker pause</code>, then <code>resume</code>.</li>
+        <li>Pause any time: <code>.\shanidar worker pause</code> in the install folder, and <code>.\shanidar worker resume</code> to go on. On Linux and macOS, write <code>./shanidar</code>.</li>
         <li>Close the worker window: running jobs go back to the queue for another PC.</li>
-        <li>Leave for good: <code>shanidar worker leave</code> removes the PC and its local data.</li></ul></section>
+        <li>Leave for good: <code>.\shanidar worker leave</code> removes the PC and its local data.</li></ul></section>
     </div>
     <h3 class="steps-h">Set it up</h3>
     <ol class="share-steps" id="share-steps"></ol>
@@ -1167,7 +1200,7 @@ td.what { min-width: 10rem; }
   <form id="kn-form-new" novalidate>
     <div class="dlg-head"><div><h2 id="kn-title">New collection</h2><p>A collection is a set of your documents that you can ask questions about. Shanidar reads the text in a workspace’s files, then answers from them, with sources.</p></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <div class="dlg-body">
-      <label class="field full"><span>Name</span><input id="kn-name" maxlength="80" placeholder="e.g. Clinic guidelines, or Biology 101 notes" autocomplete="off"></label>
+      <label class="field full"><span>Name</span><input id="kn-name" maxlength="80" placeholder="e.g. History essay, or Biology 101 notes" autocomplete="off"></label>
       <label class="field full"><span>Documents from</span><select id="kn-ws"></select><small>All files in this workspace are included. Text, Markdown, PDF and CSV files can be read; scanned PDFs without text can’t yet. Add or change files later and press “Read files again”.</small></label>
       <p class="kn-priv full"><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg><span>Your documents stay on trusted computers or your own PC, never on volunteers’ computers.</span></p>
       <p class="err full" id="kn-err" role="alert"></p>
@@ -1300,6 +1333,8 @@ td.what { min-width: 10rem; }
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+/* A name can run from right to left; kept apart, it can't turn the words around it. nm: in HTML, iso: in plain text and attributes. */
+const iso = n => '\u2068' + String(n ?? '') + '\u2069', nm = n => `<bdi>${esc(n)}</bdi>`;
 const store = {
   get(k, d = '') { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
   set(k, v) { try { v === '' || v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} },
@@ -1345,8 +1380,8 @@ async function checkServer() {
 const noAnswer = e => { if (e instanceof TypeError && !lostTimer) checkServer(); throw e; };      // a browser's "Failed to fetch"
 
 async function api(path, opts = {}) {
-  const r = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY } }).catch(noAnswer);
-  if (r.status === 401) { showAuth(); throw new Error('Please sign in'); }
+  const used = KEY, r = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY } }).catch(noAnswer);
+  if (r.status === 401) { if (used === KEY) showAuth(true); throw new Error('Please sign in'); }      // not if someone has signed in again meanwhile
   if (!r.ok) {
     const t = await r.text(); let m = t;
     try { const d = JSON.parse(t); m = typeof d.detail === 'string' ? d.detail : d.error?.message || (Array.isArray(d.detail) ? d.detail.map(x => x.msg).join('; ') : JSON.stringify(d)); } catch {}
@@ -1358,7 +1393,14 @@ function toast(msg, bad) {
   const t = document.createElement('div'); t.className = 'toast' + (bad ? ' bad' : ''); t.textContent = msg;
   $('#toasts').appendChild(t); setTimeout(() => t.remove(), 3800);
 }
-const plain = s => String(s || '').replace(/^worker lease expired/i, 'the computer stopped responding');      // the server's own words for it
+// the server's own words for it, which are meant for programs too
+const SAYS = [[/^worker lease expired/i, 'the computer stopped responding'], [/^too many attempts; wait (a minute|\d+ minutes)/i, 'too many tries. Wait $1, then try again'],
+  [/^(embedding failed: )?no online trusted worker has '([^']+)'.*/is, 'none of this group’s trusted computers has “$2”, the model that reads documents. Please tell the person who runs your group'],
+  [/^no online community worker has '([^']+)'.*/is, 'no computer online has “$1” right now. Choose another model, or try again later'],
+  [/^no trusted computer has '([^']+)'.*/is, 'none of this group’s trusted computers has “$1” right now. This may contain your files, so it isn’t sent to a volunteer’s computer'],
+  [/^none of your online machines has '([^']+)'.*/is, 'none of your own computers that are online has “$1”. Start Shanidar on your PC, or choose another model']];
+const plain = s => SAYS.reduce((t, [a, b]) => t.replace(a, b), String(s || ''));
+const NOT_CHAT = /minilm|embed|nomic|bge-/i;      // models that only turn text into numbers
 const sentence = s => { s = plain(s).trim(); return s ? s[0].toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? '' : '.') : s; };
 
 /* formatting */
@@ -1417,33 +1459,82 @@ function route() {
   document.title = (TITLES[view] ? TITLES[view] + ' · ' : '') + 'Shanidar';
   $('.topbar nav [aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   refresh(true);
-  if (view === 'chat' && matchMedia('(min-width: 901px)').matches) setTimeout(() => $('#prompt').focus(), 50);
+  if (view === 'chat' && matchMedia('(min-width: 901px)').matches) setTimeout(() => { if ($('#auth').hidden) $('#prompt').focus(); }, 50);
 }
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => { if (!takeReset()) route(); });
 
 /* auth */
 let authMode = 'login';
 function setMode(m) {
-  authMode = m; const s = m === 'signup';
-  $('#auth-title').textContent = s ? 'Create your account' : 'Welcome back';
-  $('#auth-lead').textContent = s ? 'Free basic chat for everyone. Share your computer’s spare power to earn credits.' : 'Sign in to chat, run experiments and see your credits.';
-  $('#authsubmit').textContent = s ? 'Create account' : 'Sign in';
-  $('#alt-text').textContent = s ? 'Already have an account?' : 'New to Shanidar?';
-  $('#alt-btn').textContent = s ? 'Sign in' : 'Create an account';
-  $('#passhint').hidden = !s; $('#invite-field').hidden = !s;
-  $('#upass').autocomplete = s ? 'new-password' : 'current-password';
+  authMode = m; const s = m === 'signup', n = m === 'reset';
+  $('#auth-title').textContent = n ? 'Choose a new password' : s ? 'Create your account' : store.get('shanidar_been') ? 'Welcome back' : 'Welcome to Shanidar';
+  $('#auth-lead').textContent = n ? 'Checking your reset link…' : s ? 'Free basic chat for everyone. Share your computer’s spare power to earn credits.' : 'Sign in to chat, run experiments and see your credits.';
+  $('#authsubmit').textContent = n ? 'Save and sign in' : s ? 'Create account' : 'Sign in';
+  $('#alt-text').textContent = n ? 'Not now?' : s ? 'Already have an account?' : 'New to Shanidar?';
+  $('#alt-btn').textContent = n ? 'Back to sign in' : s ? 'Sign in' : 'Create an account';
+  $('#passhint').hidden = !s && !n; $('#passhint').textContent = 'At least 8 characters.' + (s ? ' For the name: 2 to 32 letters of any one script, digits, dots, dashes and underscores, without spaces.' : ''); $('#invite-field').hidden = !s;
+  $('#name-field').hidden = n; $('#pass-label').textContent = n ? 'New password' : 'Password'; $('#forgot').hidden = m !== 'login'; $('#use-key').hidden = n;
+  $('#showpw-row').hidden = m === 'login'; $('#showpw').checked = false; $('#upass').type = 'password'; $('#authsubmit').disabled = false;
+  $('#upass').autocomplete = s || n ? 'new-password' : 'current-password';
   $('#autherr').textContent = '';
 }
-$('#alt-btn').onclick = () => { setMode(authMode === 'login' ? 'signup' : 'login'); $('#uname').focus(); };
-function showAuth() { $('#auth').hidden = false; setTimeout(() => $('#uname').focus(), 30); }
+$('#alt-btn').onclick = () => { const was = authMode; RESET = ''; setMode(was === 'login' ? 'signup' : 'login'); if (was === 'reset') { $('#upass').value = ''; if (KEY) { refresh(true); return; } } $('#uname').focus(); };
+$('#showpw').onchange = e => { $('#upass').type = e.target.checked ? 'text' : 'password'; };
+/* lost: the server no longer knows this sign-in (signed out elsewhere, or not used for a long time). The place in the form is set only
+   when the card appears: the page asks again every few seconds, and that must not pull someone out of the password field. */
+function showAuth(lost) {
+  const was = $('#auth').hidden, told = lost === true && !!KEY;
+  if (told) { setKey(''); $$('dialog[open]').forEach(d => d.close()); $('#acct-note').hidden = true; }
+  $('#auth').hidden = false;
+  if (told && !RESET) $('#autherr').textContent = keyTyped ? 'That API key doesn’t work.' : 'You’re signed out here now. Please sign in again.';
+  keyTyped = false;
+  if (was) setTimeout(() => $(RESET ? '#upass' : '#uname').focus(), 30);
+}
+/* a reset link: /#reset=CODE. The part after # is never sent to a server by itself; it leaves the address bar at once and is kept only here */
+let RESET = '', keyTyped = false;
+function takeReset() {
+  const m = /^#reset=([\w.-]{8,200})$/.exec(location.hash); if (!m) return false;
+  RESET = m[1]; window.history.replaceState(null, '', location.pathname);
+  $$('dialog[open]').forEach(d => d.close()); setMode('reset'); $('#upass').value = ''; $('#authsubmit').disabled = true;
+  $('#auth').hidden = false; checkReset(RESET); return true;
+}
+const askAuth = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(async r => ({ ok: r.ok, status: r.status, d: await r.json().catch(() => ({})) }));
+const NO_SERVER = 'Can’t reach Shanidar’s server. Check your internet connection and try again. If it still fails, tell the person who runs your group.';
+function deadLink() {
+  const t = 'This reset link doesn’t work any more. It may be expired or already used. Ask the person who runs your group for a new one.';
+  RESET = ''; setMode('login');
+  if (KEY) { $('#auth').hidden = true; refresh(true); toast(t, true); } else { $('#autherr').textContent = t; $('#uname').focus(); }
+}
+async function checkReset(code) {
+  let a; try { a = await askAuth('/auth/reset/check', { token: code }); } catch { a = null; }
+  if (code !== RESET) return;
+  if (!a || a.status >= 500 || a.status === 429) { $('#auth-lead').textContent = 'Choose a new password for your account.'; $('#autherr').textContent = a?.status === 429 ? 'Too many tries. Wait a minute, then open the link again.' : NO_SERVER; $('#authsubmit').disabled = !!a; return; }
+  if (!a.ok) { deadLink(); return; }
+  $('#uname').value = a.d.name || '';
+  $('#auth-lead').textContent = `For the account “${iso(a.d.name)}”. Everywhere this account is signed in now, it will be signed out: browsers and programs. Its computers in the group go on.`;
+  $('#authsubmit').disabled = false; $('#upass').focus();
+}
+async function saveReset() {
+  const password = $('#upass').value, code = RESET;
+  if (password.length < 8) { $('#autherr').textContent = 'Use at least 8 characters for your password.'; $('#upass').focus(); return; }
+  $('#autherr').textContent = ''; $('#authsubmit').disabled = true;
+  let a; try { a = await askAuth('/auth/reset', { token: code, password }); } catch { a = null; }
+  if (code !== RESET) return;
+  $('#authsubmit').disabled = false;
+  if (!a || a.status >= 500) { $('#autherr').textContent = NO_SERVER; return; }
+  if (a.status === 422) { $('#autherr').textContent = 'That password can’t be used. Use 8 to 200 characters.'; return; }
+  if (!a.ok) { $('#upass').value = ''; deadLink(); return; }
+  RESET = ''; $('#upass').value = ''; setMode('login'); newChat(); setKey(a.d.api_key); $('#auth').hidden = true; refresh(true); toast('Your new password is saved.');
+}
 // an invite link (/?invite=CODE) opens sign-up with the code filled in (see the start-up code at the end);
 // the code leaves the address bar right away
 const LINK_INVITE = (new URLSearchParams(location.search).get('invite') || '').slice(0, 40);
 if (LINK_INVITE) window.history.replaceState(null, '', location.pathname + location.hash);
-function setKey(k) { KEY = k; store.set('shanidar_key', k); }
-$('#savekey').onclick = () => { const k = $('#key').value.trim(); if (!k) return; setKey(k); $('#key').value = ''; $('#auth').hidden = true; refresh(true); };
+function setKey(k) { KEY = k; store.set('shanidar_key', k); if (k) store.set('shanidar_been', '1'); }
+$('#savekey').onclick = () => { const k = $('#key').value.trim(); if (!k) return; keyTyped = true; setKey(k); $('#key').value = ''; $('#auth').hidden = true; refresh(true); };
 $('#authform').addEventListener('submit', async e => {
   e.preventDefault();
+  if (authMode === 'reset') { saveReset(); return; }
   const name = $('#uname').value.trim(), password = $('#upass').value;
   if (!name || !password) { $('#autherr').textContent = 'Enter your name and password.'; return; }
   if (authMode === 'signup' && password.length < 8) { $('#autherr').textContent = 'Use at least 8 characters for your password.'; return; }
@@ -1455,18 +1546,77 @@ $('#authform').addEventListener('submit', async e => {
     if (!r.ok) {
       const det = typeof d.detail === 'string' ? d.detail : '';
       $('#autherr').textContent = /invite code is not valid/.test(det) ? 'That invite code doesn’t work. It may be mistyped, expired or already used. Check it, or ask whoever gave it to you for a new one.'
-        : /sign-up is closed/.test(det) ? (invite ? 'That invite code doesn’t work, and sign-up here needs one. Check the code, or ask whoever gave it to you for a new one.' : 'Sign-up here needs an invite code. Ask your teacher or lab admin for one, then enter it below.')
-        : det ? sentence(det) : 'Names are 3–32 letters or numbers, and passwords need 8 or more characters.';
+        : /sign-up is closed/.test(det) ? (invite ? 'That invite code doesn’t work, and sign-up here needs one. It may be mistyped, expired or already used. Check it, or ask whoever gave it to you for a new one.' : 'Sign-up here needs an invite code. Ask your teacher or lab admin for one, then enter it below.')
+        : r.status === 429 && authMode === 'login' ? sentence(det) + ' If it wasn’t you who tried: a device where you’re still signed in goes on working, and a reset link from the person who runs your group works at once.'
+        : det ? sentence(det) : 'Please check the name and the password: 2 to 32 characters without spaces, and a password of at least 8.';
       if (/invite|sign-up is closed/.test(det)) { $('#invite-field').hidden = false; $('#uinvite').focus(); }
       return;
     }
     setKey(d.api_key); $('#upass').value = ''; $('#uinvite').value = ''; $('#auth').hidden = true; refresh(true);
     if (d.pilot) toast(`Welcome! You joined ${d.pilot}.`);
-  } catch { $('#autherr').textContent = 'Can’t reach the coordinator. Check that it’s running, then try again.'; }
+  } catch { $('#autherr').textContent = NO_SERVER; }
   finally { $('#authsubmit').disabled = false; }
 });
-const logout = () => { setKey(''); showAuth(); };
+/* The sign-in ends on the server too. If it can't be reached, it ends here, and there by itself after a long time without use. */
+const logout = () => {
+  if (KEY) fetch('/auth/logout', { method: 'POST', keepalive: true, headers: { Authorization: 'Bearer ' + KEY } }).catch(() => {});
+  setKey(''); $$('dialog[open]').forEach(d => d.close()); $('#acct-note').hidden = true; newChat(); setMode('login'); showAuth();
+};
 $('#logout').onclick = logout; $('#logout-sm').onclick = logout;
+
+/* your account: password, signing out everywhere, and what happened to the password. Only if the server knows these (has_password in /me) */
+const meDlg = $('#me-dialog'), when = t => new Date(t * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+meDlg.querySelector('[data-close]').onclick = () => meDlg.close();
+meDlg.addEventListener('close', () => { $('#me-old').value = $('#me-new').value = ''; });
+function drawAccount() {
+  const can = typeof ME?.has_password === 'boolean', n = ME?.password_resets || [];
+  $('#acct-open').disabled = !can; $('#acct-open-t').hidden = !can; $('#acct-open-sm').hidden = !can; $('#acct-open').title = can ? 'Your account' : '';
+  const box = $('#acct-note'), show = can && ME.password_reset_unseen === true && n.length > 0;
+  if (!show) { box.hidden = true; delete box.dataset.at; return; }
+  if (box.dataset.at === String(n[0])) return;                                   // drawn once, so it is read out once
+  box.dataset.at = n[0]; box.hidden = false;
+  box.innerHTML = `${ICON('info')}<span>Your password was changed with a reset link on ${esc(when(n[0]))}. If that wasn’t you, change it now, and ask the person who runs your group who had the link.</span><button class="btn sm" type="button" data-pw>Change password</button><button class="btn sm" type="button" data-ok>That was me</button>`;
+  box.querySelector('[data-pw]').onclick = openAccount;
+  box.querySelector('[data-ok]').onclick = async e => { e.currentTarget.disabled = true; try { await api('/me/reset-seen', { method: 'POST' }); ME.password_reset_unseen = false; } catch (ex) { toast(sentence(ex.message), true); } delete box.dataset.at; drawAccount(); };
+}
+function openAccount() {
+  if (typeof ME?.has_password !== 'boolean') return;
+  const n = ME.password_resets || [];
+  $('#me-name').textContent = `Signed in as ${iso(ME.name)}`; $('#me-user').value = ME.name;
+  $('#me-old-f').hidden = !ME.has_password; $('#me-save').textContent = ME.has_password ? 'Change password' : 'Set a password';
+  $('#me-err').textContent = ''; $('#me-show').checked = false; $('#me-old').type = $('#me-new').type = 'password';
+  $('#me-resets').hidden = !n.length; $('#me-resets').innerHTML = n.length ? `<h3>Changed with a reset link</h3><p class="muted">${n.map(t => esc(when(t))).join('<br>')}</p>` : '';
+  meDlg.showModal(); $('#me-title').focus(); drawLogins();
+}
+/* where the account is signed in: one row each, and a way to end one that isn't the person's any more */
+async function drawLogins() {
+  const box = $('#me-logins'); box.innerHTML = '';
+  let rows; try { rows = await api('/me/logins'); } catch { return; }                   // an older server has no list
+  if (!Array.isArray(rows) || !meDlg.open) return;
+  const what = l => l.kind === 'browser' ? 'Browser' : l.kind === 'program' ? 'Program' : 'Older sign-in', used = l => l.this_one ? 'this one' : l.last_used ? 'last used ' + ago(l.last_used) : 'signed in ' + ago(l.created_at);
+  box.innerHTML = `<details><summary>Where you’re signed in (${rows.length})</summary>${rows.map(l => `<div class="us-row"><div><b>${what(l)}${l.label && !/^(login|signup|reset)$/.test(l.label) ? ' · ' + nm(String(l.label).slice(0, 60)) : ''}</b><br><span>${esc(used(l))}</span></div>${l.this_one ? '' : `<button class="btn sm" type="button" data-end="${+l.id}">Sign out<span class="sr">: ${what(l)}, ${esc(used(l))}</span></button>`}</div>`).join('')}</details>`;
+  box.querySelectorAll('[data-end]').forEach(b => b.onclick = async () => { b.disabled = true; try { await api('/me/logins/' + b.dataset.end, { method: 'DELETE' }); b.closest('.us-row').remove(); box.querySelector('summary').textContent = `Where you’re signed in (${box.querySelectorAll('.us-row').length})`; box.querySelector('summary').focus(); } catch (e) { b.disabled = false; toast(sentence(e.message), true); } });
+}
+$('#acct-open').onclick = $('#acct-open-sm').onclick = openAccount;
+$('#me-show').onchange = e => { $('#me-old').type = $('#me-new').type = e.target.checked ? 'text' : 'password'; };
+$('#me-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const old = $('#me-old').value, now = $('#me-new').value, err = t => { $('#me-err').textContent = t; };
+  if (ME.has_password && !old) { err('Enter your current password.'); $('#me-old').focus(); return; }
+  if (now.length < 8) { err('Use at least 8 characters for your new password.'); $('#me-new').focus(); return; }
+  err(''); $('#me-save').disabled = true;
+  try { const d = await api('/me/password', { method: 'POST', body: JSON.stringify({ password: now, ...(ME.has_password ? { old_password: old } : {}) }) }); meDlg.close(); toast(`Your new password is saved.${d?.ended ? ' Other browsers are signed out.' : ''}`); refreshMe().catch(() => {}); }
+  catch (ex) { err(/wrong (current )?password/i.test(ex.message) ? 'That isn’t your current password. If you forgot it, ask the person who runs your group for a reset link.' : sentence(ex.message)); }
+  finally { $('#me-save').disabled = false; }
+});
+$('#me-everywhere').onclick = async e => {
+  const b = e.currentTarget;
+  if (!b.dataset.armed) { b.dataset.armed = '1'; b.textContent = 'Sign out in every browser, here too?'; setTimeout(() => { delete b.dataset.armed; b.textContent = 'Sign out everywhere'; }, 4000); return; }
+  b.disabled = true;
+  try { await api('/me/sign-out-everywhere', { method: 'POST' }); setKey(''); logout(); toast('You’re signed out in every browser.'); }
+  catch (ex) { toast(sentence(ex.message), true); }
+  finally { b.disabled = false; }
+};
 
 /* markdown: escape first, then a small safe subset */
 function inline(s) {
@@ -1514,6 +1664,23 @@ const MARK_NOTE = 'Volunteers’ computers are only for students and researchers
 let TR;                      // GET /training. undefined: not loaded yet
 let CHAT = null;             // this chat on the server: {id, may, shared: how many messages}
 let keepOut = false;         // "Don't share this one", before the first message
+/* Every message sends the whole chat. So what came from someone's own PC, own key or documents would go along when another model answers next. */
+const KEPT = new Set();      // where private parts of this chat came from: 'pc', 'documents' or the name of a provider
+const AGREED = new Set();    // where the person has said the chat may go since then
+const goesTo = m => m.startsWith('local/') ? 'pc' : m.startsWith('community/') ? 'community' : m.split('/')[0];
+function keptFrom(...from) { for (const f of from) if (f && f !== 'community') { KEPT.add(f); AGREED.clear(); } }
+function leavesWith(model) {
+  const to = goesTo(model);
+  if (to === 'pc' || AGREED.has(to)) return [];
+  return [...KEPT].filter(f => f !== to && (to === 'community' || f === 'pc' || f === 'documents'));
+}
+function askToLeave(model, parts, given) {
+  const to = goesTo(model), names = parts.map(f => f === 'pc' ? 'your own PC' : f === 'documents' ? 'your documents' : `your own ${f} key`);
+  askFirst({ title: to === 'community' ? 'Send this chat to a computer in the group?' : `Send this chat to ${to}?`, no: 'Start a new chat instead', yes: 'Send the whole chat', first: 'no',
+    html: `<p>The model you chose gets the <b>whole chat so far</b>, also the parts with ${esc(names.join(' and '))}.</p><p>${to === 'community' ? 'It runs on a computer in the group, which may be a volunteer’s. The owner of that computer could see the text while it works on it.' : `It runs at ${esc(to)}, with your own key.`}</p><p class="faint" style="font-size:var(--t-sm)">In a new chat, only your next message is sent.</p>`,
+    onNo: () => { newChat(); if (given) $('#prompt').focus(); else send(); },
+    run: async () => { AGREED.add(to); setTimeout(() => send(given), 0); } });
+}
 const trAsks = () => !!TR?.enabled && TR.state === 'not_asked';
 async function loadTraining() {
   try { TR = await api('/training'); } catch (e) { TR ??= null; if (e.message === 'Please sign in') throw e; }
@@ -1598,11 +1765,11 @@ async function renderShared() {
 $('#tr-list').onclick = async () => { try { await renderShared(); trDlg.showModal(); $('#tr-d-title').focus(); } catch (e) { toast(sentence(e.message), true); } };
 $('#tr-all').onclick = async () => { try { const n = await takeBack(); toast(n === 1 ? '1 chat taken back' : `${n} chats taken back`); await renderShared(); $('#tr-d-title').focus(); } catch (e) { toast(sentence(e.message), true); } };
 /* one question before something that can't be undone. run() may throw: then the dialog says why and stays open */
-function askFirst({ title, sub = '', html, no, yes, run }) {
+function askFirst({ title, sub = '', html, no, yes, run, onNo, first }) {
   $('#ad-title').textContent = title; $('#ad-goal').textContent = sub;
   $('#ad-body').innerHTML = html + '<p class="err" id="ad-err" role="alert"></p>';
-  $('#ad-foot').innerHTML = `<button class="btn" type="button" id="ad-no">${esc(no)}</button><button class="btn danger" type="button" id="ad-yes">${esc(yes)}</button>`;
-  $('#ad-no').onclick = () => adDlg.close();
+  $('#ad-foot').innerHTML = `<button class="btn ${first === 'no' ? 'primary' : ''}" type="button" id="ad-no">${esc(no)}</button><button class="btn ${first === 'no' ? '' : 'danger'}" type="button" id="ad-yes">${esc(yes)}</button>`;
+  $('#ad-no').onclick = () => { adDlg.close(); onNo?.(); };
   $('#ad-yes').onclick = async e => { const b = e.currentTarget; b.disabled = true; $('#ad-err').textContent = ''; try { await run(); adDlg.close(); } catch (ex) { b.disabled = false; $('#ad-err').textContent = sentence(ex.message); } };
   adDlg.showModal(); $('#ad-no').focus();
 }
@@ -1619,12 +1786,12 @@ function openDeleteChat(id, starts) {
     } });
 }
 $('#delchat').onclick = () => CHAT && openDeleteChat(CHAT.id, history[0]?.content || '');
-function newChat() { if (controller) controller.abort(); history.length = 0; CHAT = null; keepOut = false; $('#tr-ask').hidden = true; welcome(); renderTraining(); }
+function newChat() { if (controller) controller.abort(); history.length = 0; KEPT.clear(); AGREED.clear(); CHAT = null; keepOut = false; $('#tr-ask').hidden = true; welcome(); renderTraining(); }
 function welcome() {
   if (trAsks() && !noModels) { showNotice(); $('#newchat').hidden = true; return; }
   if (noModels) {
     inner.innerHTML = `<div class="welcome start">${MARK()}<h1>No AI model is available to you yet</h1>
-      <p>${ME?.may_use_volunteers === false ? MARK_NOTE + ' You can start in one of these ways:' : 'Free chat runs on community computers, and none with a model is online right now. You can start in one of these ways:'}</p>
+      <p>${ME?.may_use_volunteers === false ? MARK_NOTE + ' If you are one, ask the person who runs this group to mark your account. You can also start in one of these ways:' : 'Free chat runs on community computers, and none with a model is online right now. You can start in one of these ways:'}</p>
       <div class="start-opts">
         <button type="button" data-start="share">${ICON('pc')}<b>Share your PC</b><span>Run free, private models on your own computer, and help others while you're away.</span></button>
         <button type="button" data-start="connections">${ICON('link')}<b>Use your own API key</b><span>OpenAI, Anthropic, Google, OpenRouter and more. The provider bills you.</span></button>
@@ -1655,6 +1822,8 @@ async function send(given) {
   if (!$('#model').value) { toast('No AI model is available yet. Share your PC or add an API key in Connections to start.', true); return; }
   if (TR === undefined) await loadTraining().catch(() => {});
   if (trAsks()) { if (!$('#tr-notice')) showNotice(); $('#tr-notice').scrollIntoView({ block: 'nearest' }); $('#tr-h').focus(); return; }   // what was typed stays
+  const parts = history.length && !$('#model').value.startsWith('knowledge:') ? leavesWith($('#model').value) : [];
+  if (parts.length) { askToLeave($('#model').value, parts, given); return; }
   inner.querySelector('.welcome')?.remove(); $('#newchat').hidden = false;
   inner.querySelectorAll('[data-go-on]').forEach(x => x.remove());      // it belongs to the last answer only
   if (!given) { $('#prompt').value = ''; autosize(); }
@@ -1693,7 +1862,7 @@ async function send(given) {
     const end = nearBottom();                       // asked before anything is added: someone reading further up isn't moved
     if (raf) cancelAnimationFrame(raf);
     note?.remove(); ans.hidden = false; ans.classList.remove('typing'); ans.innerHTML = acc ? md(acc) : '<p class="faint">No answer.</p>';
-    if (acc) history.push({ role: 'assistant', content: acc }); else history.pop();
+    if (acc) { history.push({ role: 'assistant', content: acc }); keptFrom(goesTo(model), goesTo(out?.shanidar?.model || out?.model || model)); } else history.pop();
     if (out?.cut) ans.after(cutNote(out, model, !!acc));
     const s = out?.shanidar, usage = out?.usage;
     const loc = s ? (s.route === 'local' ? 'your PC' : s.worker_id ? `community computer ${s.worker_id}` : s.route) : (out?.route || '');
@@ -1739,11 +1908,11 @@ async function sendKnowledge(id, text, m, ans, where, t0) {
   controller = new AbortController(); setSending(true);
   try {
     const r = await fetch(`/knowledge/${id}/ask`, { method: 'POST', signal: controller.signal, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY }, body: JSON.stringify({ question: text }) });
-    if (r.status === 401) { showAuth(); throw new Error('Please sign in'); }
+    if (r.status === 401) { showAuth(true); throw new Error('Please sign in'); }
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'Request failed (' + r.status + ')');
     ans.classList.remove('typing'); ans.innerHTML = knAnswerHTML(d, 'c' + (++knChatN));
-    history.push({ role: 'assistant', content: d.answer || '' });
+    history.push({ role: 'assistant', content: d.answer || '' }); keptFrom('documents');
     if (CHAT) CHAT.may = false; else keepOut = true;
     renderTraining();
     const by = d.model ? (d.model.split('/').slice(1).join('/') || d.model) : '';
@@ -1759,7 +1928,7 @@ async function gatewayChat(model, messages, onText, signal, chat, onStatus) {
   const r = await fetch('/v1/chat/completions', { method: 'POST', signal,
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY, 'X-Shanidar-Status': '1', ...(chat ? { 'X-Shanidar-Chat': chat } : {}) },
     body: JSON.stringify({ model, messages, stream: true }) }).catch(noAnswer);
-  if (r.status === 401) { showAuth(); throw new Error('Please sign in'); }
+  if (r.status === 401) { showAuth(true); throw new Error('Please sign in'); }
   if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error?.message || (typeof d.detail === 'string' ? d.detail : '') || 'Request failed (' + r.status + ')'); }
   const out = { route: r.headers.get('X-Shanidar-Route'), fallback: r.headers.get('X-Shanidar-Fallback'), model: r.headers.get('X-Shanidar-Model') };
   const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -1790,7 +1959,7 @@ let modelsLoaded = 0;
 async function loadModels(force) {
   if (!force && Date.now() - modelsLoaded < 30000) return;
   modelsLoaded = Date.now();
-  const ms = (await api('/v1/models')).data.map(m => m.id);
+  const ms = (await api('/v1/models')).data.map(m => m.id).filter(id => !NOT_CHAT.test(id));
   const groups = {};
   for (const id of ms) {
     const p = id.split('/')[0];
@@ -1830,7 +1999,7 @@ function knStatusHTML(c) {
     return `<div class="kn-prog" role="status"><div class="kn-prog-t"><b>Reading your files…</b><span class="faint num">${total ? `${done} of ${total}` : ''}</span></div><div class="track"><div class="fill" style="width:${total ? Math.round(done / total * 100) : 8}%"></div></div><p class="faint">You can leave this page. Questions work as soon as the first files are read.</p></div>`;
   }
   if (c.state === 'new') return `<p class="note-warn">${ICON('info')}<span>Shanidar hasn’t read these files yet. Press <b>Read files</b> to start.</span></p>`;
-  if (c.state === 'error') return `<p class="note-warn bad">${ICON('info')}<span>Reading stopped: ${esc(sentence(c.error || 'something went wrong'))}${knReadable(c) ? ' Questions still use the files that were read before.' : ''} Try <b>Read files again</b> in a moment.</span></p>`;
+  if (c.state === 'error') return `<p class="note-warn bad">${ICON('info')}<span>Reading stopped: ${esc(sentence(c.error || 'something went wrong'))}${knReadable(c) ? ' Questions still use the files that were read before.' : ''} ${/ worker has '/.test(c.error || '') ? 'When it’s there, press <b>Read files again</b>.' : 'Try <b>Read files again</b> in a moment.'}</span></p>`;
   if (!knReadable(c)) return `<p class="note-warn">${ICON('info')}<span>None of these files could be read. Shanidar can read text, Markdown, PDF and CSV files with text in them. Add some to the workspace, then press <b>Read files again</b>.</span></p>`;
   const again = c.files_to_reread || 0;       // read by an older version that couldn't search them well. Nothing starts by itself
   if (again) return `<p class="note-warn">${ICON('info')}<span>${again === 1 ? '1 file' : again + ' files'} should be read again: an earlier version couldn’t search ${again === 1 ? 'its' : 'their'} text in Arabic script. Press <b>Read files again</b>.</span></p>`;
@@ -1838,7 +2007,7 @@ function knStatusHTML(c) {
 }
 function knModelOptions(sel) {
   // the answer model: the server's default unless the person picks one
-  const ms = (window.knModels || []).filter(id => !/minilm|embed|nomic|bge-/i.test(id));
+  const ms = (window.knModels || []).filter(id => !NOT_CHAT.test(id));
   const own = ms.filter(id => id.startsWith('local/')), com = ms.filter(id => id.startsWith('community/')), prov = ms.filter(id => !/^(local|community)\//.test(id));
   const o = id => `<option value="${esc(id)}" ${id === sel ? 'selected' : ''}>${esc(id.split('/').slice(1).join('/') || id)}</option>`;
   return `<option value="">Recommended (qwen2.5:7b on trusted computers)</option>`
@@ -1898,7 +2067,7 @@ async function renderKnowledge(first) {
     box.innerHTML = `<div class="fs-top" id="kn-head"></div><div id="kn-status" class="kn-sec"></div>
       <form class="kn-sec kn-ask" id="kn-form" novalidate>
         <label for="kn-q" class="kn-label">Ask a question</label>
-        <textarea id="kn-q" rows="2" maxlength="2000" placeholder="For example: What does the guideline say about follow-up visits?"></textarea>
+        <textarea id="kn-q" rows="2" maxlength="2000" placeholder="For example: What do my notes say about photosynthesis?"></textarea>
         <div class="kn-row"><label class="kn-model"><span>Answer with</span><select id="kn-model">${knModelOptions(store.get('shanidar_kn_model', ''))}</select></label><button class="btn primary" type="submit" id="kn-ask">Ask</button></div>
         <p class="note-warn" id="kn-prov" hidden>${ICON('info')}<span>This model belongs to an outside company. The parts of your documents that match your question are sent to it with your own key.</span></p>
         <p class="kn-priv">${ICON('info')}<span>Your documents stay on trusted computers or your own PC. Answers come only from your files, with sources. AI can still misread, so check the sources for anything important.</span></p>
@@ -1917,7 +2086,7 @@ async function renderKnowledge(first) {
   $('#kn-status').hidden = !$('#kn-status').innerHTML;
   const canAsk = knReadable(c);
   $('#kn-ask').disabled = !canAsk; $('#kn-q').disabled = !canAsk;
-  $('#kn-q').placeholder = canAsk ? 'For example: What does the guideline say about follow-up visits?' : 'Questions open once Shanidar has read at least one file.';
+  $('#kn-q').placeholder = canAsk ? 'For example: What do my notes say about photosynthesis?' : 'Questions open once Shanidar has read at least one file.';
   const fl = c.file_list || [];
   const open = $('#kn-files').open;
   $('#kn-files summary').innerHTML = `What’s in this collection <span class="faint">· ${fl.filter(f => f.status === 'indexed').length} read${fl.some(f => f.status !== 'indexed') ? `, ${fl.filter(f => f.status !== 'indexed').length} not` : ''}</span>`;
@@ -1962,7 +2131,7 @@ $('#kn-new').onclick = openKnDialog;
 $('#kn-form-new').addEventListener('submit', async e => {
   e.preventDefault();
   const name = $('#kn-name').value.trim(), workspace_id = +$('#kn-ws').value;
-  if (!name) { $('#kn-err').textContent = 'Give the collection a name, such as “Course notes” or “Clinic guidelines”.'; $('#kn-name').focus(); return; }
+  if (!name) { $('#kn-err').textContent = 'Give the collection a name, such as “Course notes”.'; $('#kn-name').focus(); return; }
   $('#kn-submit').disabled = true;
   try {
     const c = await api('/knowledge', { method: 'POST', body: JSON.stringify({ name, workspace_id }) });
@@ -2317,8 +2486,8 @@ async function renderNetwork() {
   const online = ws.filter(w => ['online', 'low_memory', 'in_use'].includes(w.state) && w.shares !== false), gpus = online.filter(w => w.caps?.gpu_name), busy = online.filter(w => w.busy);
   const vram = gpus.reduce((s, w) => s + (w.caps.vram_gb || 0), 0);
   $('#net-note').hidden = online.length > 0;
-  const waiting = ws.filter(w => awaits(w) && w.owner_user_id === ME?.id).map(w => w.name);
-  const no = ws.filter(w => refused(w) && w.owner_user_id === ME?.id).map(w => w.name);
+  const waiting = ws.filter(w => awaits(w) && w.owner_user_id === ME?.id).map(w => iso(w.name));
+  const no = ws.filter(w => refused(w) && w.owner_user_id === ME?.id).map(w => iso(w.name));
   $('#wait-note').hidden = !waiting.length && !no.length;
   $('#wait-note span').textContent = (!waiting.length ? '' : `${waiting.join(', ')} ${waiting.length === 1 ? 'is' : 'are'} waiting for the host’s approval. ${waiting.length === 1 ? 'It works' : 'They work'} for you now, and for other people once the person who runs this group agrees. A join code from them does the same. `)
     + (!no.length ? '' : `The host said no to ${no.join(', ')}, so ${no.length === 1 ? 'it works' : 'they work'} only for you. Only the person who runs this group can change that.`);
@@ -2344,20 +2513,20 @@ async function renderNetwork() {
       const models = (ai?.models || c.sandbox_engine?.models || []).join(', ') || 'none yet';
       if (kind === 'os-sandbox') bits.push(`<span class="chip ok-chip" title="${esc('Answers other people’s AI jobs with Shanidar’s pinned llama-server in an OS sandbox: no network, none of the owner’s files, model read-only. An OS sandbox is strong but weaker than a VM; it’s used for AI jobs only. Models: ' + models)}">AI jobs: OS sandbox (${ai?.gpu ? 'full GPU' : 'CPU only'})</span>`);
       else if (kind === 'vm') bits.push(`<span class="chip ok-chip" title="${esc('Answers other people’s AI jobs inside its VM sandbox: no network, model read-only. Models: ' + models)}">AI jobs: VM sandbox</span>`);
-      else bits.push(`<span class="chip off-chip" title="Takes no AI jobs from other people. shanidar worker status shows why the OS sandbox isn’t in use, and shanidar sandbox check runs its self-test again.">AI jobs: none, own use only</span>`);
+      else bits.push(`<span class="chip off-chip" title="Takes no AI jobs from other people. On that PC, in the install folder, .\\shanidar worker status shows why, and .\\shanidar sandbox check runs the sandbox’s self-test again.">AI jobs: none, own use only</span>`);
     }
     const lim = limitsText(c.owner_limits);
     return bits.join(' · ') + (lim ? `<span class="lim">${esc(lim)}</span>` : ''); };
   netWorkers = ws;
   const notes = new Map(ws.map(w => [w.id, memoryNote(w)]));
-  for (const w of ws) { const o = notes.get(w.id); sayOnce('pc' + w.id, o ? `${w.name}: ${o.text}` : '', !netSeen); }
+  for (const w of ws) { const o = notes.get(w.id); sayOnce('pc' + w.id, o ? `${iso(w.name)}: ${o.text}` : '', !netSeen); }
   netSeen = true;
   const pullable = ws.filter(canPull);
   $('#pull-open').hidden = !pullable.length;
   $('#worker-table').innerHTML = ws.length ? `<thead><tr><th>Computer</th><th>Status</th><th class="hide-sm">Hardware</th><th class="hide-sm hide-md">Runs</th><th class="r">Reliability</th><th class="r hide-sm">Last seen</th>${pullable.length ? '<th class="r"><span class="sr">Actions</span></th>' : ''}</tr></thead><tbody>` +
     ws.map(w => { const rel = Math.round((w.reliability ?? 0) * 100), gpu = w.caps?.gpu_name;
       const o = notes.get(w.id);
-      return `<tr class="${w.state === 'left' ? 'left-pc' : ''}${o ? 'has-note' : ''}"><td><div class="mach"><span class="ib">${ICON(gpu ? 'gpu' : 'cpu')}</span><span><b>${esc(w.name)}</b><span>Computer ${w.id} · ${awaits(w) ? 'Waiting for approval' : w.shares === false ? 'Not shared' : w.trusted ? 'Trusted' : 'Volunteer'}</span>${limitsText(w.caps?.owner_limits) ? `<span class="lim lim-sm">${esc(limitsText(w.caps.owner_limits))}</span>` : ''}</span></div></td><td>${status(w.state === 'online' && w.busy ? 'busy' : w.state)}${w.state === 'low_memory' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Not sharing AI jobs</div>' : w.state === 'in_use' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Owner’s jobs only</div>' : ''}</td><td class="hide-sm">${hw(w)}</td><td class="hide-sm hide-md faint">${esc((w.caps?.job_types || []).join(', ') || '–')}</td><td class="r"><span class="rel"><span class="num">${rel}%</span><span class="bar"><span style="width:${rel}%"></span></span></span></td><td class="r hide-sm faint" style="white-space:nowrap">${ago(w.last_seen)}</td>${pullable.length ? `<td class="r">${canPull(w) ? `<button class="btn ghost sm" type="button" data-pull="${w.id}" title="Download a model to ${esc(w.name)}">${ICON('down')}<span class="hide-sm">Model</span></button>` : ''}</td>` : ''}</tr>${o ? `<tr class="pc-note"><td colspan="${pullable.length ? 7 : 6}">${waitNote(o.text, o.now ? '' : 'past')}</td></tr>` : ''}`; }).join('') + '</tbody>'
+      return `<tr class="${w.state === 'left' ? 'left-pc' : ''}${o ? 'has-note' : ''}"><td><div class="mach"><span class="ib">${ICON(gpu ? 'gpu' : 'cpu')}</span><span><b>${nm(w.name)}</b><span>Computer ${w.id} · ${awaits(w) ? 'Waiting for approval' : w.shares === false ? 'Not shared' : w.trusted ? 'Trusted' : 'Volunteer'}</span>${limitsText(w.caps?.owner_limits) ? `<span class="lim lim-sm">${esc(limitsText(w.caps.owner_limits))}</span>` : ''}</span></div></td><td>${status(w.state === 'online' && w.busy ? 'busy' : w.state)}${w.state === 'low_memory' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Not sharing AI jobs</div>' : w.state === 'in_use' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Owner’s jobs only</div>' : ''}</td><td class="hide-sm">${hw(w)}</td><td class="hide-sm hide-md faint">${esc((w.caps?.job_types || []).join(', ') || '–')}</td><td class="r"><span class="rel"><span class="num">${rel}%</span><span class="bar"><span style="width:${rel}%"></span></span></span></td><td class="r hide-sm faint" style="white-space:nowrap">${ago(w.last_seen)}</td>${pullable.length ? `<td class="r">${canPull(w) ? `<button class="btn ghost sm" type="button" data-pull="${w.id}" title="Download a model to ${esc(w.name)}">${ICON('down')}<span class="hide-sm">Model</span></button>` : ''}</td>` : ''}</tr>${o ? `<tr class="pc-note"><td colspan="${pullable.length ? 7 : 6}">${waitNote(o.text, o.now ? '' : 'past')}</td></tr>` : ''}`; }).join('') + '</tbody>'
     : `<tbody><tr class="blank"><td><div class="empty">${STONE('computers')}<h3>No computers yet</h3><p>Share a PC to start: it takes a join code and one command.</p><button class="btn primary" type="button" data-share-empty>${ICON('pc')}Share your PC</button></div></td></tr></tbody>`;
   $$('#worker-table [data-pull]').forEach(b => b.onclick = () => openPull(+b.dataset.pull));
   $('#worker-table [data-share-empty]')?.addEventListener('click', openShare);
@@ -2684,7 +2853,7 @@ async function openAgentDialog() {
   let ms = [], tools = [];
   try { [ms, tools] = await Promise.all([api('/v1/models').then(d => d.data.map(m => m.id)), api('/agents/tools')]); } catch {}
   tools.sort((a, b) => (a.kind === 'builtin' ? 0 : a.kind === 'files' ? 1 : 2) - (b.kind === 'builtin' ? 0 : b.kind === 'files' ? 1 : 2));
-  ms = ms.filter(id => !/minilm|embed|nomic|bge-/i.test(id));  // embedding models can't hold a conversation
+  ms = ms.filter(id => !NOT_CHAT.test(id));  // embedding models can't hold a conversation
   const groups = { local: 'Your PC', community: 'Community computers' };
   const order = ['local', 'community', 'other'];
   $('#ag-model').innerHTML = order.map(g => { const ids = ms.filter(id => g === 'other' ? !/^(local|community)\//.test(id) : id.startsWith(g + '/'));
@@ -3018,7 +3187,7 @@ async function renderApprovals() {
   const sig = JSON.stringify(rows); if (sig === apSig) return; apSig = sig;
   const n = rows.filter(asks).length;
   $('#ap-count').textContent = n ? `${n} waiting` : '';
-  $('#ap-list').innerHTML = rows.map(r => `<div class="us-row"><div><b>${esc(r.name)}</b><br><span>${[`belongs to ${esc(r.owner)}`, r.approved ? esc(r.how) : asks(r) ? 'waiting for you' : r.said_no ? 'you said no' : 'not approved', r.only_my_jobs ? 'its owner keeps it for their own work for now' : '', STATE[r.state] ? esc(STATE[r.state][1].toLowerCase()) : esc(r.state)].filter(Boolean).join(' · ')}</span></div>
+  $('#ap-list').innerHTML = rows.map(r => `<div class="us-row"><div><b>${nm(r.name)}</b><br><span>${[`belongs to ${nm(r.owner)}`, r.approved ? esc(r.how) : asks(r) ? 'waiting for you' : r.said_no ? 'you said no' : 'not approved', r.only_my_jobs ? 'its owner keeps it for their own work for now' : '', STATE[r.state] ? esc(STATE[r.state][1].toLowerCase()) : esc(r.state)].filter(Boolean).join(' · ')}</span></div>
     <span class="ap-do">${asks(r) ? `<button class="btn ghost sm" type="button" data-ap="${r.id}" data-on="" data-no="1" aria-label="Say no to ${esc(r.name)}">Say no</button>` : ''}<button class="btn ${r.approved ? 'ghost ' : ''}sm" type="button" data-ap="${r.id}" data-on="${r.approved ? '' : 1}" aria-label="${r.approved ? 'Take back approval for' : 'Approve'} ${esc(r.name)}">${r.approved ? 'Take back' : 'Approve'}</button></span></div>`).join('');
   $$('#ap-list [data-ap]').forEach(b => b.onclick = async () => {
     const on = !!b.dataset.on;
@@ -3065,20 +3234,46 @@ async function renderAccounts() {
 }
 function drawAccounts() {
   const q = $('#us-q').value.trim().toLowerCase(), rows = usAll.filter(u => u.name.toLowerCase().includes(q));
-  $('#us-list').innerHTML = rows.map(u => `<div class="us-row"><div><b>${esc(u.name)}</b><br><span>${[u.is_admin ? 'host' : '', u.pilot ? esc(u.pilot) : '', u.pcs ? `${u.pcs} ${u.pcs === 1 ? 'computer' : 'computers'}` : '', 'joined ' + ago(u.created_at)].filter(Boolean).join(' · ')}</span></div>
-    <select data-us="${u.id}" aria-label="${esc(u.name)} is a">${[['', 'Neither'], ['student', 'Student'], ['researcher', 'Researcher']].map(([v, t]) => `<option value="${v}" ${v === (u.mark || '') ? 'selected' : ''}>${t}</option>`).join('')}</select></div>`).join('') || '<p class="faint" style="padding:var(--s4)">No account with that name.</p>';
+  $('#us-list').innerHTML = rows.map(u => `<div class="us-row acc"><div><b>${nm(u.name)}</b><br><span>${[u.is_admin ? 'host' : '', u.pilot ? esc(u.pilot) : '', u.pcs ? `${u.pcs} ${u.pcs === 1 ? 'computer' : 'computers'}` : '', 'joined ' + ago(u.created_at)].filter(Boolean).join(' · ')}</span></div>
+    <div class="us-do">${u.can_reset === true ? `<button class="btn ghost sm" type="button" data-us-reset="${u.id}">Reset link<span class="sr"> for ${nm(u.name)}</span></button>` : ''}<select data-us="${u.id}" aria-label="${esc(iso(u.name))} is a">${[['', 'Neither'], ['student', 'Student'], ['researcher', 'Researcher']].map(([v, t]) => `<option value="${v}" ${v === (u.mark || '') ? 'selected' : ''}>${t}</option>`).join('')}</select></div></div>`).join('') || '<p class="faint" style="padding:var(--s4)">No account with that name.</p>';
+  $$('#us-list [data-us-reset]').forEach(b => b.onclick = () => openResetLink(usAll.find(u => u.id === +b.dataset.usReset)));
   $$('#us-list [data-us]').forEach(x => x.onchange = async () => {
     x.disabled = true;
     const u = usAll.find(v => v.id === +x.dataset.us);
     try {
       const r = await api(`/admin/users/${u.id}/mark`, { method: 'POST', body: JSON.stringify({ mark: x.value || null }) });
-      u.mark = r.mark; toast(`${u.name}: ${r.mark ? 'marked as ' + r.mark : 'no mark'}`);
+      u.mark = r.mark; toast(`${iso(u.name)}: ${r.mark ? 'marked as ' + r.mark : 'no mark'}`);
       if (u.id === ME.id) refreshMe().catch(() => {});
     } catch (e) { x.value = u.mark || ''; toast(sentence(e.message), true); }
     finally { x.disabled = false; usSig = ''; }
   });
 }
 $('#us-q').addEventListener('input', drawAccounts);
+/* a reset link for someone who forgot their password. Shown once; used once */
+const rlDlg = $('#rl-dialog');
+rlDlg.querySelector('[data-close]').onclick = () => rlDlg.close();
+rlDlg.addEventListener('close', () => { $('#rl-body').innerHTML = ''; });
+let rlFor = 0;
+function openResetLink(u) {
+  const mine = ++rlFor;
+  $('#rl-title').textContent = `Reset link for ${iso(u.name)}`;
+  $('#rl-body').innerHTML = `<p>Make one only if ${nm(u.name)} asked you for it, and you’re sure it was really them. Whoever opens the link can choose a new password and use the account.</p>
+    <ul class="muted" style="font-size:var(--t-sm);padding-inline-start:1.2em;display:grid;gap:4px"><li>It works once, for 24 hours.</li><li>Nothing changes until it’s used. Then the account is signed out everywhere else, in browsers and programs. Its computers in the group go on.</li><li>${nm(u.name)} is told that the password was changed with a reset link, and it’s recorded that you made one.</li></ul><p class="err" role="alert"></p>`;
+  $('#rl-foot').innerHTML = '<button class="btn" type="button" data-no>Cancel</button><button class="btn primary" type="button" data-yes>Make a reset link</button>';
+  const foot = $('#rl-foot'); foot.querySelector('[data-no]').onclick = () => rlDlg.close();
+  foot.querySelector('[data-yes]').onclick = async e => {
+    const b = e.currentTarget; b.disabled = true;
+    let d; try { d = await api(`/admin/users/${u.id}/reset-link`, { method: 'POST' }); } catch (ex) { b.disabled = false; if (mine === rlFor && rlDlg.open) $('#rl-body .err').textContent = sentence(ex.message); return; }
+    if (!rlDlg.open || mine !== rlFor) return;           // closed meanwhile, or open for someone else
+    const link = `${coordUrl()}/#reset=${d.token}`;
+    $('#rl-body').innerHTML = `<div class="jc-code"><code class="long">${esc(link)}</code><button class="btn sm" type="button" data-copy>${ICON('copy')}Copy</button></div>
+      <p class="note-warn">${ICON('info')}<span>Copy it now: you won’t see it again. Send it only to ${nm(u.name)}, in a private message. It works once${d.expires_at ? `, until ${esc(when(d.expires_at))}` : ''}.</span></p>
+      ${isLocalOrigin() ? `<p class="note-warn">${ICON('info')}<span>This link uses <code>${esc(coordUrl())}</code>, which only works on this computer. Open this page at the address ${nm(u.name)} uses, then make the link there.</span></p>` : ''}`;
+    $('#rl-body [data-copy]').onclick = x => copyText(link, x.currentTarget);
+    foot.innerHTML = '<button class="btn primary" type="button">Done</button>'; foot.firstChild.onclick = () => rlDlg.close(); $('#rl-title').focus();
+  };
+  rlDlg.showModal(); $('#rl-title').focus();
+}
 const invDlg = $('#inv-dialog');
 invDlg.querySelectorAll('[data-close]').forEach(b => b.onclick = () => invDlg.close());
 $('#inv-new').onclick = () => {
@@ -3126,7 +3321,7 @@ async function renderJoinCodes() {
   const active = codes.filter(c => c.status === 'active');
   $('#jc-count').textContent = active.length ? `${active.length} active` : '';
   $('#jc-list').innerHTML = codes.length ? codes.slice(0, 20).map(c => { const [cls, word] = JC_STATE[c.status] || ['', c.status];
-    const pcs = (c.workers || []).map(w => esc(w.name)).join(', ');
+    const pcs = (c.workers || []).map(w => nm(w.name)).join(', ');
     return `<div class="jc-row ${c.status === 'active' ? '' : 'off'}">
       <div class="jc-what"><b>${esc(c.note || 'Join code #' + c.id)}</b><span>${c.uses} of ${c.max_uses} ${c.max_uses === 1 ? 'use' : 'uses'} · ${c.status === 'active' ? 'expires ' + until(c.expires_at) : 'created ' + ago(c.created_at)}${pcs ? ' · joined: ' + pcs : ''}</span></div>
       <div class="jc-side"><span class="status ${cls}">${esc(word)}</span>${c.status === 'active' ? `<button class="btn ghost sm danger" type="button" data-jc-revoke="${c.id}">Revoke</button>` : ''}</div>
@@ -3143,7 +3338,7 @@ async function renderJoinCodes() {
 const coordUrl = () => location.origin;
 const isLocalOrigin = () => /^https?:\/\/(127\.|localhost|\[::1\])/.test(location.origin);
 function installCmds(code) {
-  const u = coordUrl(), c = code || '<CODE>';
+  const u = coordUrl(), c = code || '"YOUR-CODE"';
   return {
     windows: `irm ${u}/install/worker.ps1 -OutFile install-worker.ps1\npowershell -ExecutionPolicy Bypass -File install-worker.ps1 -Url ${u} -Code ${c}`,
     unix: `curl -fsSL ${u}/install/worker.sh -o install-worker.sh\nbash install-worker.sh --url ${u} --code ${c}`,
@@ -3171,9 +3366,9 @@ const shareDlg = $('#share-dialog');
 shareDlg.querySelectorAll('[data-close]').forEach(b => b.onclick = () => shareDlg.close());
 function openShare() {
   $('#share-steps').innerHTML = `
-    <li><b>Get a join code.</b> ${ME?.is_admin ? `<span>Create one here; each code can be limited to a number of PCs and expires on its own.</span> <button class="btn sm" type="button" id="share-mk">${ICON('plus')}Create a join code</button>` : '<span>Ask an admin of this Shanidar for one. A code works once (or a few times) and expires.</span>'}</li>
-    <li><b>Install the tools.</b> <span><a href="https://docs.astral.sh/uv/" target="_blank" rel="noopener">uv</a> is required. On most PCs, other members’ AI questions are answered in Shanidar’s own OS sandbox, with no Docker needed. <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> runs models for your own use, and <a href="https://www.docker.com/products/docker-desktop/" target="_blank" rel="noopener">Docker</a> lets your PC run sandboxed code jobs. Both are optional; <code>shanidar worker status</code> says which sandbox your PC uses, and the installer tells you what's missing and never installs system software itself.</span></li>
-    <li><b>Run the installer</b> in a terminal, with your code instead of <code>&lt;CODE&gt;</code>:${installHTML('', 'share')}<span style="display:block;margin-top:var(--s3)">It asks for your account name and password, so this PC belongs to your account${ME?.name ? ` (<b>${esc(ME.name)}</b>)` : ''}. The password isn’t stored.</span></li>
+    <li><b>Get a join code.</b> ${ME?.is_admin ? `<span>Create one here; each code can be limited to a number of PCs and expires on its own.</span> <button class="btn sm" type="button" id="share-mk">${ICON('plus')}Create a join code</button>` : '<span>Ask the person who runs this group for one. A code works once (or a few times) and expires.</span>'}</li>
+    <li><b>Install the tools.</b> <span><a href="https://docs.astral.sh/uv/" target="_blank" rel="noopener">uv</a> is required. On most PCs, other members’ AI questions are answered in Shanidar’s own OS sandbox, with no Docker needed. <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> runs models for your own use, and <a href="https://www.docker.com/products/docker-desktop/" target="_blank" rel="noopener">Docker</a> lets your PC run sandboxed code jobs. Both are optional; <code>.\\shanidar worker status</code> in the install folder says which sandbox your PC uses, and the installer tells you what's missing and never installs system software itself.</span></li>
+    <li><b>Run the installer</b> in a terminal, with your join code instead of <code>YOUR-CODE</code>:${installHTML('', 'share')}<span style="display:block;margin-top:var(--s3)">It asks for your account name and password, so this PC belongs to your account${ME?.name ? ` (<b>${nm(ME.name)}</b>)` : ''}. The password isn’t stored.</span></li>
     <li><b>Start sharing</b> with <code>start-worker</code> in the folder the installer prints. It never starts on its own at login.</li>`;
   wireInstall($('#share-steps'), '');
   $('#share-mk')?.addEventListener('click', () => { shareDlg.close(); openJoinCode(); });
@@ -3583,7 +3778,8 @@ async function refreshMe() {
   const me = await api('/me'), fc = me.free_chats, may = ME?.may_use_volunteers, other = ME && ME.id !== me.id; ME = me;
   if (other) { TR = undefined; newChat(); }                 // someone else signed in here: nothing of the last person's chat goes on
   if (may !== me.may_use_volunteers && inner.querySelector('.welcome')) welcome();
-  $('#who').textContent = me.name + (me.is_admin && me.name.toLowerCase() !== 'admin' ? ' · admin' : ''); $('#avatar').textContent = me.name.slice(0, 1);
+  keyTyped = false; drawAccount();
+  $('#who').textContent = iso(me.name) + (me.is_admin && me.name.toLowerCase() !== 'admin' ? ' · admin' : ''); $('#avatar').textContent = [...me.name][0] || '';
   $('#who-credits').textContent = fmtC(me.balance.available) + ' credits';
   $('#top-credits').textContent = fmtC(me.balance.available) + ' credits';
   $('#quota').hidden = !fc.limit;
@@ -3591,10 +3787,12 @@ async function refreshMe() {
 }
 let busy = false;
 async function refresh(first) {
+  if (RESET) return;                          // the form behind a reset link stays, also if someone is signed in here
   if (!KEY) { showAuth(); return; }
   if (busy) return; busy = true;
   try {
     await refreshMe();
+    if (RESET) return;
     $('#auth').hidden = true;
     if (view === 'chat') { await loadModels(first); await loadTraining(); }
     if (view === 'labs' && !dlg.open) await renderLabs(first);
@@ -3614,7 +3812,7 @@ setInterval(() => { if (view !== 'chat' && !document.hidden) refresh(); }, 2500)
 const lookForModels = () => { if (KEY && view === 'chat' && !document.hidden && document.activeElement !== $('#model')) loadModels(true).then(loadTraining).catch(() => {}); };
 setInterval(() => { if (noModels || !$('#model').options.length) lookForModels(); }, 4000);
 addEventListener('focus', lookForModels);
-setMode(LINK_INVITE && !KEY ? 'signup' : 'login');
+if (!takeReset()) setMode(LINK_INVITE && !KEY ? 'signup' : 'login');
 if (LINK_INVITE && !KEY) $('#uinvite').value = LINK_INVITE;
 else if (LINK_INVITE) setTimeout(() => toast('You’re already signed in, so the invite link wasn’t used.'), 800);
 route();

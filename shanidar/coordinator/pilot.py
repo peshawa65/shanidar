@@ -17,7 +17,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from shanidar import config
-from shanidar.coordinator import access, auth, onboarding, scheduler
+from shanidar.coordinator import access, auth, logins, onboarding, scheduler
 from shanidar.coordinator.db import log_event, now, row, tx
 
 SCHEMA = """
@@ -254,7 +254,7 @@ def register(app: FastAPI) -> None:
     @app.get("/admin/users")
     def users(user=Depends(admin), conn=Depends(db)):
         """Every account and its mark. `rule`: who may use volunteers' computers now (null: everyone)."""
-        return {"rule": sorted(config.VOLUNTEERS_FOR) if config.VOLUNTEERS_FOR is not None else None, "users": [dict(r) for r in conn.execute(
+        return {"rule": sorted(config.VOLUNTEERS_FOR) if config.VOLUNTEERS_FOR is not None else None, "users": [{**dict(r), "can_reset": not r["is_admin"]} for r in conn.execute(
             "SELECT id, name, mark, pilot, is_admin, created_at, (SELECT COUNT(*) FROM workers w WHERE w.owner_user_id = u.id "
             "AND w.state != 'left') AS pcs FROM users u ORDER BY id")]}
 
@@ -265,6 +265,16 @@ def register(app: FastAPI) -> None:
                 raise HTTPException(404, "no such account")
             access.set_mark(conn, user_id, body.mark, user["name"])
         return dict(conn.execute("SELECT id, name, mark FROM users WHERE id = ?", (user_id,)).fetchone())
+
+    @app.post("/admin/users/{user_id}/reset-link")
+    def reset_link(user_id: int, user=Depends(admin), conn=Depends(db)):
+        """For someone who forgot the password. It is shown once; the host passes it on."""
+        u = row(conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone())
+        if u is None:
+            raise HTTPException(404, "no such account")
+        if u["is_admin"]:
+            raise HTTPException(403, "a host's password can only be reset on the server's own PC: shanidar reset-password")
+        return logins.make_link(conn, u, user, now())
 
     @app.get("/admin/pcs")
     def pcs(user=Depends(admin), conn=Depends(db)):
@@ -293,7 +303,7 @@ def register(app: FastAPI) -> None:
 
     @app.get("/admin/marks/history")
     def mark_history(user=Depends(admin), conn=Depends(db), limit: int = 100):
-        return [dict(r) for r in conn.execute("SELECT at, kind, detail FROM events WHERE kind IN ('mark_set', 'invites_created', 'pc_approval') "
+        return [dict(r) for r in conn.execute("SELECT at, kind, detail FROM events WHERE kind IN ('mark_set', 'invites_created', 'pc_approval', 'reset_link', 'password_reset') "
                                               "ORDER BY id DESC LIMIT ?", (min(max(limit, 1), 1000),))]
 
     @app.get("/admin/stats")

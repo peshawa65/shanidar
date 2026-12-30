@@ -184,6 +184,8 @@ def init(conn: sqlite3.Connection) -> None:
             if col not in have:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
     conn.executescript(LEDGER_INDEXES)
+    from shanidar.coordinator import logins
+    logins.init(conn)
 
 
 class ThreadConn:
