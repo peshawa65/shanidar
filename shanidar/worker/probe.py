@@ -292,6 +292,7 @@ def ai_sandbox_caps(caps: dict) -> None:
 def capabilities(use_gpu: bool = True, job_types: list[str] | None = None, bench: dict | None = None) -> dict:
     caps = {
         "os": os_name(),
+        "safe_job_files": 1,       # reads what a job wrote without following links (outfiles.py): else others' code jobs don't come here
         "arch": arch(),
         "cpu_cores": psutil.cpu_count(logical=False) or 1,
         "ram_gb": round(psutil.virtual_memory().total / 2**30, 1),

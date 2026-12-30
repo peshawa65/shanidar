@@ -16,7 +16,7 @@ import httpx
 
 from shanidar.coordinator import (agents, auth, files, gateway, groups, jobs, leases, ledger, plugins, providers,
                                   history, knowledge, onboarding, pilot, pulls)
-from shanidar.coordinator import access, contexts, scheduler, training, waiting
+from shanidar.coordinator import access, bodylimit, contexts, scheduler, training, waiting
 from shanidar.coordinator.db import Database, log_event, now, row, tx
 from shanidar.coordinator.storage import Storage
 
@@ -144,6 +144,7 @@ def create_app(data_dir: Path | None = None, sweep: bool = True) -> FastAPI:
         app.state.db.close()
 
     app = FastAPI(title="shanidar coordinator", lifespan=lifespan)
+    app.add_middleware(bodylimit.BodyLimit)
     _routes(app)
     gateway.register(app)
     plugins.register(app)
@@ -459,7 +460,7 @@ def _routes(app: FastAPI) -> None:
     @app.post("/worker/jobs/{job_id}/log")
     def job_log(job_id: int, body: LogLine, w=Depends(auth.current_worker), conn=Depends(db), st=Depends(storage)):
         _require_lease(conn, job_id, w["id"])
-        st.append_log(job_id, f"[worker {w['id']}] {body.text}")
+        st.append_log(job_id, f"[worker {w['id']}] {body.text[:bodylimit.MAX_LOG_TEXT]}")
         return {"ok": True}
 
     @app.post("/worker/jobs/{job_id}/complete")
@@ -469,6 +470,8 @@ def _routes(app: FastAPI) -> None:
         if not conn.execute("SELECT 1 FROM leases WHERE job_id = ? AND worker_id = ? AND status = 'active'",
                             (job_id, w["id"])).fetchone():
             raise HTTPException(409, "lease no longer held (expired or reassigned); result discarded")
+        if bodylimit.too_deep(body.result):
+            raise HTTPException(422, "the result is nested too deeply")
         st.save_result(job_id, body.result)  # store before marking succeeded, so readers never see a gap
         out = leases.complete(conn, w, job_id, body.result, now(), st)
         if out is None:

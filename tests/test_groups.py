@@ -13,7 +13,7 @@ BASE = {"image": IMG, "command": ["python", "/app/train.py", "--epochs", "3"], "
 
 
 def caps(**kw):
-    c = {"os": "linux", "arch": "x86_64", "job_types": ["batch"], "images": [IMG], "cpu_cores": 8, "ram_gb": 16,
+    c = {"os": "linux", "safe_job_files": 1, "arch": "x86_64", "job_types": ["batch"], "images": [IMG], "cpu_cores": 8, "ram_gb": 16,
          "gpu_name": None, "vram_gb": 0, "accelerator": "none", "docker_gpu": False, "bench": {"cpu_score": 1.0}}
     c.update(kw)
     return c

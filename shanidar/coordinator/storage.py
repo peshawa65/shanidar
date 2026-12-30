@@ -3,6 +3,9 @@ import json
 from pathlib import Path
 
 
+MAX_LOG = 10_000_000                    # bytes for one job; whoever runs or sends a job decides what it prints
+
+
 class Storage:
     def __init__(self, root: Path):
         self.root = root
@@ -38,7 +41,13 @@ class Storage:
         return p.read_bytes() if p.exists() else None
 
     def append_log(self, job_id: int, text: str) -> None:
-        with open(self.job_dir(job_id) / "log.txt", "a", encoding="utf-8") as f:
+        p = self.job_dir(job_id) / "log.txt"
+        size = p.stat().st_size if p.exists() else 0
+        if size >= MAX_LOG:
+            return
+        if size + len(text) > MAX_LOG:
+            text = text[:MAX_LOG - size] + "\n(this log is full: the rest isn't kept)"
+        with open(p, "a", encoding="utf-8") as f:
             f.write(text if text.endswith("\n") else text + "\n")
 
     def read_log(self, job_id: int) -> str:

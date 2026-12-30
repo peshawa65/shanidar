@@ -117,6 +117,10 @@ def feasible(job: dict, worker: dict) -> tuple[bool, str]:
     # nvproxy, Venus) hands the code the host GPU driver, and none is approved yet (docs/gpu-sandbox-research.md).
     if req.get("isolation") == "vm" and req.get("needs_gpu") and not (worker.get("trusted") or own_machine):
         return False, "code on a volunteer's PC runs CPU-only (no GPU in the VM sandbox yet)"
+    # Before 30 December 2026 a worker opened the files a job had written like any other file, so a job could make it send one of the owner's own files
+    # through a link. Linux and macOS PCs with such a version get code jobs only from their owner.
+    if job["type"] == "batch" and not owners_job(job, worker) and caps.get("os") in ("linux", "macos", "darwin") and not caps.get("safe_job_files"):
+        return False, "this PC's Shanidar is too old for other people's code (update it)"
     if req.get("target_worker") is not None and req["target_worker"] != worker.get("id"):
         return False, "job is for a specific machine"
     if req.get("exclude_worker") == worker.get("id"):

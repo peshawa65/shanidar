@@ -13,6 +13,7 @@ from pathlib import Path
 
 import httpx
 
+from shanidar.worker import outfiles
 from shanidar.worker.probe import OLLAMA_URL
 
 # Keep the model loaded in VRAM between jobs: a cold load from disk can take minutes, a warm reply ~1s.
@@ -490,50 +491,51 @@ def run_batch(spec: dict, ctx) -> dict:
     isolation = vm_runtime_args(spec, ctx)  # before anything is downloaded: refuse early if no VM sandbox
     ckpt, out = ctx.workdir / "ckpt", ctx.workdir / "out"
     for d in (ckpt, out):
-        d.mkdir(parents=True, exist_ok=True)
-        for f in d.iterdir():
-            f.unlink()
-    ckpt_file = ckpt / "state.npz"
+        outfiles.fresh_folder(d)
     prior = ctx.download_checkpoint()
     if prior:
-        ckpt_file.write_bytes(prior)
+        outfiles.write_new(ckpt, "state.npz", prior)
         ctx.log(f"downloaded checkpoint ({len(prior)} bytes) — resuming")
 
     name = container_name(ctx)
     subprocess.run(["docker", "rm", "-f", name], capture_output=True)  # leftover from a crashed run
     proc = subprocess.Popen(sandbox_args(name, spec, ckpt, out, container_labels(ctx) + isolation), stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
-    threading.Thread(target=lambda: [ctx.log(line.rstrip()) for line in proc.stdout], daemon=True).start()
+    threading.Thread(target=outfiles.log_lines, args=(proc.stdout, ctx.log), daemon=True).start()
 
-    started, last_mtime, stopped = time.monotonic(), 0.0, False
+    started, last_mtime, stopped = time.monotonic(), -1.0, False
 
     def sync_checkpoint():
         nonlocal last_mtime
-        if ckpt_file.exists() and ckpt_file.stat().st_mtime > last_mtime:
-            last_mtime = ckpt_file.stat().st_mtime
-            ctx.upload_checkpoint(ckpt_file.read_bytes())
+        got = outfiles.read(ckpt, "state.npz", outfiles.MAX_CHECKPOINT, newer_than=last_mtime)
+        if got:
+            data, last_mtime = got
+            ctx.upload_checkpoint(data)
 
-    while proc.poll() is None:
-        time.sleep(1)
+    try:
+        while proc.poll() is None:
+            time.sleep(1)
+            sync_checkpoint()
+            if ctx.should_stop() and not stopped:
+                stopped = True
+                ctx.log("owner needs this PC (or lease lost): stopping container, keeping last checkpoint")
+                subprocess.run(["docker", "stop", "-t", "5", name], capture_output=True)
         sync_checkpoint()
-        if ctx.should_stop() and not stopped:
-            stopped = True
-            ctx.log("owner needs this PC (or lease lost): stopping container, keeping last checkpoint")
-            subprocess.run(["docker", "stop", "-t", "5", name], capture_output=True)
-    sync_checkpoint()
-    elapsed = time.monotonic() - started
-    result_file = out / "result.json"
-    finished = proc.returncode == 0 and result_file.exists()
+        elapsed = time.monotonic() - started
+        result = outfiles.result(out)
+    except outfiles.Unsafe as e:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)       # it may still be running
+        raise JobError(f"the job was stopped, because of a file it wrote: {e}")
+    finished = proc.returncode == 0 and result is not None
     if stopped and not finished:  # if it finished anyway before the stop landed, submit the result
         raise Released("stopped by owner")
     if proc.returncode != 0:
         raise RuntimeError(f"container exited with code {proc.returncode}")
-    if not result_file.exists():
+    if result is None:
         # The program ran to completion but never produced a result (e.g. a plugin that never calls output()).
         # It would do exactly the same on every PC, so fail once instead of burning all retries.
         raise JobError("the job finished without writing a result (/out/result.json); "
                        "plugin scripts must call output(...)")
-    result = json.loads(result_file.read_text(encoding="utf-8"))
     # Work = wall seconds x CPU limit x this PC's measured speed (1.0 = reference laptop), so a slow PC that
     # takes twice as long earns the same for the same piece. Still a first approximation, not final economics.
     score = float(getattr(ctx, "cpu_score", 1.0) or 1.0)
