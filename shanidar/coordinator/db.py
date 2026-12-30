@@ -161,6 +161,7 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=30000")
+    conn.execute("PRAGMA secure_delete=ON")              # what is deleted is overwritten; otherwise its text stays in the file's free space
     return conn
 
 
@@ -233,6 +234,24 @@ class Database:
                 self._open.append((weakref.ref(threading.current_thread()), c))
             self._local.conn = c
         return c
+
+    def empty_wal(self) -> bool:
+        """Deleted text is also in the -wal file until that is emptied. The sweeper calls this about once a minute. While someone is reading it
+        doesn't work, and it doesn't wait for them: False, then try again later."""
+        wal = self.path.with_name(self.path.name + "-wal")
+        try:
+            if not wal.stat().st_size:
+                return True
+        except OSError:
+            return True
+        c = self.thread_conn()
+        c.execute("PRAGMA busy_timeout=0")
+        try:
+            return c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
+        except sqlite3.OperationalError:
+            return False
+        finally:
+            c.execute("PRAGMA busy_timeout=30000")
 
     def close(self) -> None:
         """At a normal end: close every connection. The last one to close moves the -wal file into the database and removes it, so the

@@ -19,7 +19,7 @@ GROUPS = {
     "Your group: work and results": ("jobs", "job", "cancel", "groups", "group", "sweep", "submit-train", "submit-echo", "pulls", "balance", "usage"),
     "Your account and keys": ("login", "logout", "set-password", "connect", "connections", "disconnect", "fallback"),
     "This PC in a group": ("worker", "workers"),
-    "For the person who runs the group": ("admin", "add-user", "reset-password", "backup", "restore"),
+    "For the person who runs the group": ("admin", "add-user", "reset-password", "backup", "restore", "erase-deleted"),
 }
 FALLBACK = {"job": "one job, with its result", "jobs": "your recent jobs", "groups": "your split jobs", "group": "one split job, with its pieces",
             "workers": "the PCs in the group", "balance": "your credits", "connections": "providers you added a key for", "disconnect": "remove a provider's key",

@@ -315,6 +315,8 @@ async def index(app, user: dict, cid: int) -> dict:
             vecs = await embed(app, user, [t for _, t in pieces], "document", c["embed_model"]) if pieces else []
             packed = await asyncio.to_thread(lambda vecs=vecs: [vectors.unit(v) for v in vecs])
             with tx(conn):
+                if not conn.execute("SELECT 1 FROM files WHERE id = ? AND created_at = ?", (f["id"], f["created_at"])).fetchone():
+                    continue                             # deleted while it was being read. A new file may already have its number
                 conn.execute("DELETE FROM knowledge_chunks WHERE collection_id = ? AND file_id = ?", (cid, f["id"]))
                 for i, ((loc, text), v) in enumerate(zip(pieces, packed)):
                     conn.execute("INSERT INTO knowledge_chunks(collection_id, file_id, ord, loc, text, vec) "

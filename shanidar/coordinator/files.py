@@ -259,6 +259,14 @@ def save_text(conn, root: Path, user: dict, ws: dict, name: str, content: str, c
     return store(conn, root, user, ws, name, tmp, len(data), hashlib.sha256(data).hexdigest(), conflict, source)
 
 
+def _forget_text(conn, gone: list[dict]) -> None:
+    """Knowledge keeps the text of files in pieces. It goes together with the file, not only when the collection is next brought up to date."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'knowledge_chunks'").fetchone():
+        for f in gone:
+            conn.execute("DELETE FROM knowledge_chunks WHERE file_id = ?", (f["id"],))
+            conn.execute("DELETE FROM knowledge_files WHERE file_id = ?", (f["id"],))
+
+
 @contextmanager
 def _deleting(conn, root: Path, gone: list[dict]):
     """A transaction that deletes the rows of these files (in its body) and their bytes. SQLite gives a freed number to the next new
@@ -274,6 +282,7 @@ def _deleting(conn, root: Path, gone: list[dict]):
         with tx(conn):
             try:
                 yield
+                _forget_text(conn, gone)
                 for f in gone:
                     here = _path(root, f)
                     there = here.with_name(f".deleted-{here.name}-{secrets.token_hex(8)}")     # its number: see _after_a_crash

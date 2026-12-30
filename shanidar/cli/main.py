@@ -190,7 +190,7 @@ class _Parser(argparse.ArgumentParser):
         wrong = re.search(r"argument cmd: invalid choice: '([^']*)'", message)
         if wrong:
             # never one that deletes or stops something: people copy what is suggested
-            near = difflib.get_close_matches(wrong[1], self.commands().keys() - {"rm", "disconnect", "restore", "cancel"}, 1)
+            near = difflib.get_close_matches(wrong[1], self.commands().keys() - {"rm", "disconnect", "restore", "cancel", "erase-deleted"}, 1)
             message = f"There is no command '{plain.exact(wrong[1])[:40]}'." + (f" Did you mean: shanidar {near[0]}?" if near else "")
         self.exit(2, f"{message}\nshanidar --help shows the commands.\n")
 
@@ -364,6 +364,10 @@ def _main(argv: list[str] | None = None, client: httpx.Client | None = None) -> 
     rs = sub.add_parser("restore", help="on the coordinator's PC: bring back a backup (stop the coordinator first)")
     rs.add_argument("archive"); rs.add_argument("--data", help="the coordinator's data folder, if not the default")
     rs.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+    er = sub.add_parser("erase-deleted", help="on the coordinator's PC, once after an update from before 2027: remove text that was deleted earlier from the "
+                                              "database file (stop the coordinator first; it makes a backup)")
+    er.add_argument("--to", help="folder for the backup, if not the default"); er.add_argument("--data", help="the coordinator's data folder, if not the default")
+    er.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     _add_plugin_commands(sub)
     a = p.parse_args(argv)
     if a.cmd == "help":
@@ -473,12 +477,13 @@ def _main(argv: list[str] | None = None, client: httpx.Client | None = None) -> 
             print()
         return
 
-    if a.cmd in ("backup", "restore"):  # work on the data folder directly, not through the API
+    if a.cmd in ("backup", "restore", "erase-deleted"):  # work on the data folder directly, not through the API
         from pathlib import Path
         from shanidar import backup
         data = Path(a.data) if a.data else config.DATA_DIR
         try:
             print(backup.backup_command(data, Path(a.to) if a.to else None, a.keep) if a.cmd == "backup"
+                  else backup.erase_command(data, Path(a.to) if a.to else None, yes=a.yes) if a.cmd == "erase-deleted"
                   else backup.restore_command(Path(a.archive), data, yes=a.yes))
         except (backup.BackupError, OSError) as e:
             sys.exit(f"{a.cmd} failed: {e}")

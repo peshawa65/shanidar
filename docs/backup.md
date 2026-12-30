@@ -30,6 +30,8 @@ back and verified before it gets its final name.
 this coordinator: the name pattern and the manifest inside must both match. Anything else in the folder is
 left alone.
 
+New backups don't copy the database's free space, so they contain no text that was deleted before.
+
 ## Restoring
 
 1. Stop the coordinator: `powershell -ExecutionPolicy Bypass -File scripts\stop.ps1`.
@@ -43,4 +45,16 @@ left alone.
 After a restore, everything is as it was when the backup was made: PCs that joined later must join again, and
 passwords, API keys, revoked keys and join codes are back to their state at that time.
 
-Use `--data DIR` with either command if the data folder isn't the default `data/`.
+## Text that was deleted
+
+Deleting a chat, a file or an agent run removes its text from the database file, usually within about a minute. Text deleted with a version from before
+2027 can still be in the file's free space. To remove that too, once:
+
+1. Stop the coordinator.
+2. `shanidar erase-deleted`. It checks the free space, makes a backup and rewrites the database. Chats, files and accounts stay.
+3. Start the coordinator again.
+
+What this can't do: backups made before a deletion still contain the text, until you delete them. And a disk can keep traces of overwritten data, above
+all an SSD. Encrypting the disk helps against that.
+
+Use `--data DIR` with each command if the data folder isn't the default `data/`.

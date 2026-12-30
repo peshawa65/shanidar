@@ -184,8 +184,12 @@ def _bootstrap_admin(conn, data_dir: Path) -> None:
     print(f"\n*** Created admin user. API key saved to {data_dir / 'admin.key'} ***\n")
 
 
+WAL_EMPTY_S = 60.0
+
+
 def _sweeper(db: Database, storage: Storage, stop: threading.Event) -> None:
     agents.init(db.conn)
+    empty_at = 0.0
     while not stop.is_set():
         try:
             agents.clear_jobs(db.conn, storage)      # of deleted agent runs, once they have ended
@@ -194,6 +198,8 @@ def _sweeper(db: Database, storage: Storage, stop: threading.Event) -> None:
             if requeued:
                 print(f"[sweeper] lease expired -> requeued/failed jobs {requeued}")
             groups.settle(db.conn, storage)  # backups for stragglers, finish split jobs
+            if time.monotonic() >= empty_at:
+                empty_at = time.monotonic() + (WAL_EMPTY_S if db.empty_wal() else 5)
         except Exception as e:  # keep sweeping even if one pass fails
             print(f"[sweeper] error: {e}")
         stop.wait(1.0)
