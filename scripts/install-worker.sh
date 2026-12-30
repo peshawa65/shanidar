@@ -65,7 +65,7 @@ fi
 if ! curl -fsS -m 10 "${URL%/}/health" >/dev/null; then
   say "Cannot reach $URL. Check the address (and Tailscale, if your group uses it)."; exit 1
 fi
-say "  Coordinator: reachable"
+say "  Your group: reachable"
 
 # 2. Install into its own folder --------------------------------------------------------------------------
 START="$INSTALL_DIR/start-worker.sh"; SHORT="$INSTALL_DIR/shanidar"

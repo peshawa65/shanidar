@@ -149,6 +149,28 @@ def test_words_are_the_same_however_they_arrive(terminal):
     assert all(len(ln) <= 80 for ln in shown[0].split("\n")) and "".join(shown[0].split()) == "".join(text.split())
 
 
+def test_empty_lines(terminal):
+    """One between different things, however many the model sends at its beginning and end, and none for nothing."""
+    screen, _ = terminal
+    screen.said("")
+    screen.said("\n \n")
+    screen.note("loading")
+    screen.said("")
+    screen.action("Read", "a.py")
+    for piece in ("\n", "\n  first\n\n", "\nsecond", "\n", "\n\n"):
+        screen.said(piece)
+    screen.said_end()
+    screen.note("end")
+    assert screen.out.text == "  loading\n\n  \u25aa Read      a.py\n\n    first\n\n\n  second\n\n  end\n"
+
+
+def test_a_path_can_be_copied(terminal):
+    screen, _ = terminal
+    path = "C:/some-long-folder/with-hyphens/" + "x" * 30 + "/file-name.txt"
+    screen.note(f"The file that was changed is this one here, and it stands in {path} on this PC.")
+    assert path in screen.out.text
+
+
 def test_the_whole_command_is_shown(terminal):
     screen, _ = terminal
     rows = ["".join(t for _, t in ln) for ln in screen.command("echo a" + " " * 200 + "rm b\n▌ c " + "z" * 100)]

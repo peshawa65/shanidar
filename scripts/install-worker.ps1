@@ -50,7 +50,7 @@ $docker = $false
 if (Have 'docker') { try { $docker = [bool](& docker version --format '{{.Server.Version}}' 2>$null) } catch { } }
 if ($docker) { Say "  Docker: running (other people's training jobs can run on this PC too, in containers without internet)" 'Green' }
 else { Say "  Docker: not running. That's fine: it's optional, and only for other people's training jobs, not for AI questions" }
-try { Invoke-WebRequest "$($Url.TrimEnd('/'))/health" -UseBasicParsing -TimeoutSec 10 | Out-Null; Say "  Coordinator: reachable" 'Green' }
+try { Invoke-WebRequest "$($Url.TrimEnd('/'))/health" -UseBasicParsing -TimeoutSec 10 | Out-Null; Say "  Your group: reachable" 'Green' }
 catch { Say "Cannot reach $Url ($($_.Exception.Message)). Check the address (and Tailscale, if your group uses it)." 'Red'; exit 1 }
 
 # 2. Install into its own folder ----------------------------------------------------------------------------
@@ -61,7 +61,7 @@ if ($joined -and -not $Update) {
     Say "This PC has already joined (settings in $WorkerHome)." 'Yellow'
     Say "  To start sharing:                 $start"
     Say "  To get the group's newer version: run this again with -Update instead of -Code"
-    Say "  To join again with a new code:    first run  `"$short`" worker leave"
+    Say "  To join again with a new code:    first run  & `"$short`" worker leave"
     exit 1
 }
 if ($Update -and -not $joined) { Say "This PC hasn't joined yet, so there is nothing to update: use -Code." 'Red'; exit 1 }
@@ -123,11 +123,11 @@ if ($state -and $state.os_sandbox.ok) {
         if ($Sandbox -eq 'yes' -or ($Sandbox -eq 'ask' -and (Yes "  Download it now (about $gb GB)?"))) {
             & $cli sandbox pull
             if ($LASTEXITCODE -eq 0) { & $cli sandbox check }
-        } else { Say "  Skipped. Any time later: `"$short`" sandbox pull" 'Yellow' }
+        } else { Say "  Skipped. Any time later: & `"$short`" sandbox pull" 'Yellow' }
     } elseif ($state.missing -ne 'model') {
         Say '  So this PC takes no AI questions from other members for now. You can still use Shanidar, and run models for yourself.' 'Yellow'
     }
-} else { Say "  The test didn't finish. Try it later: `"$short`" sandbox check" 'Yellow' }
+} else { Say "  The test didn't finish. Try it later: & `"$short`" sandbox check" 'Yellow' }
 
 # 6. A model to answer with -----------------------------------------------------------------------------------
 if ($state -and -not $state.models) {
@@ -139,8 +139,8 @@ if ($state -and -not $state.models) {
     }
     if ($Model -ne 'no') {
         & $cli pull $Model
-        if ($LASTEXITCODE -ne 0) { Say "The download didn't finish. Try again any time (it continues): `"$short`" pull $Model" 'Yellow' }
-    } else { Say "Until you download one, this PC answers no AI questions: `"$short`" pull gemma3:4b" 'Yellow' }
+        if ($LASTEXITCODE -ne 0) { Say "The download didn't finish. Try again any time (it continues): & `"$short`" pull $Model" 'Yellow' }
+    } else { Say "Until you download one, this PC answers no AI questions: & `"$short`" pull gemma3:4b" 'Yellow' }
 }
 if ($docker) {
     Say ''

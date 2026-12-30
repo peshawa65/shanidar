@@ -69,7 +69,7 @@ def short(text: str, room: int) -> str:
 
 
 def fold(text: str, room: int) -> list[str]:
-    return [ln for part in text.split("\n") for ln in (textwrap.wrap(part, max(room, 10)) or [""])]
+    return [ln for part in text.split("\n") for ln in (textwrap.wrap(part, max(room, 10), break_on_hyphens=False) or [""])]      # a path stays in one piece
 
 
 # ---------- colours ----------
@@ -216,6 +216,7 @@ class Look:
         self._typed, self._history = False, None
         self._last = None                                                     # what kind of lines came last: another kind starts after an empty line
         self._held, self._gap, self._col, self._hang = "", "", 0, 2           # the model's words: not complete yet, spaces before the next, where we are
+        self._lead, self._saying, self._breaks = "", False, 0                  # empty lines at its beginning and end aren't shown
         self._work, self._bar = None, None
 
     def _draws(self) -> bool:
@@ -242,7 +243,7 @@ class Look:
 
     def _begin(self, kind: str, together: bool = False) -> None:
         """An empty line between different things."""
-        if self._held or self._col:
+        if self._saying:
             self.said_end()
         if self._last and not (together and self._last == kind):
             self._write("\n")
@@ -321,9 +322,13 @@ class Look:
             self._write(plain.visible(piece))
             self._col = 0 if piece.endswith("\n") else 1
             return
-        if not (self._held or self._col or self._last == "said"):
+        if not self._saying:
+            self._lead += piece
+            piece = re.sub(r"\A(?:[^\S\n]*\n)+", "", self._lead)
+            if not piece.strip():
+                return
             self._begin("said")
-        self._last = "said"
+            self._lead, self._saying = "", True
         words = re.findall(r"\n|[^\S\n]+|\S+", self._held + piece)
         self._held = "" if not words or words[-1] == "\n" else words.pop()     # a word may go on in the next piece
         self._say(words)
@@ -332,13 +337,15 @@ class Look:
         out, most = [], min(self.columns, WIDEST)
         for w in words:
             if w == "\n":
-                out.append("\n")
-                self._gap, self._col, self._hang = "", 0, 2
+                self._gap, self._breaks = "", self._breaks + 1
                 continue
             if w.isspace():
                 self._gap += theirs(w).expandtabs(4)
                 continue
             w = theirs(w)
+            if self._breaks:
+                out.append("\n" * self._breaks)
+                self._breaks = self._col = 0
             if not self._col:
                 self._hang = min(2 + len(self._gap), most // 2)
                 out.append(" " * self._hang)
@@ -360,7 +367,8 @@ class Look:
         if self.live and self._held:
             words, self._held = [self._held], ""
             self._say(words)
-        self._held = self._gap = ""
+        self._held = self._gap = self._lead = ""
+        self._saying, self._breaks = False, 0
         if self._col:
             self._col = 0
             self._write("\n")
