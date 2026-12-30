@@ -13,7 +13,7 @@ GB = 1_000_000_000                                              # as shops and d
 PREFERRED = ("qwen2.5-coder:7b", "qwen2.5:7b", "llama3.1:8b", "qwen3:4b")                # for work with files: these can use tools
 WHY = {"qwen2.5-coder:7b": "good at code", "qwen3:4b": "smaller and faster", "qwen2.5:7b": "good all-round", "llama3.1:8b": "good all-round",
        "gemma3:4b": "good for chat, understands pictures"}
-SIGN_IN = "Not signed in to a group. Give your key with --key, or set SHANIDAR_API_KEY"
+SIGN_IN = "Not signed in to a group. Sign in with: shanidar login"
 
 
 # ---------- what is remembered ----------
@@ -246,17 +246,23 @@ def reachable(url: str) -> bool:
 
 
 def assistant(a, key: str | None, client=None, ui=None) -> None:
-    """`shanidar` and `shanidar code`. With a group's key and a server that answers it works through that server, as before; otherwise with the
-    models on this PC. `client`: given by tests."""
+    """`shanidar` and `shanidar code`. With a key someone gave, or the host's own, and a server that answers it works through that server; otherwise
+    with the models on this PC. Someone who only signed in still gets this PC's models: files leave it only for a model of the group that was
+    asked for by name. `client`: given by tests."""
     import httpx
 
-    from shanidar.cli import code, screen
+    from shanidar.cli import account, code, screen
     ui, root = ui or screen.make(), Path.cwd().resolve()
     person = ui.inp.isatty() and ui.out.isatty() and not a.prompt
     options = dict(yes_reads=a.yes_reads, notes=not a.no_agents_md, save=not a.no_save, resume=a.resume, plan=a.plan, skills=not a.no_skills)
     named = a.model or os.environ.get("SHANIDAR_CODE_MODEL") or ""
+    signed_in = client is None and key is not None and account.is_login(a.url, key)
+    if signed_in and a.resume and not a.model:                  # a session with a model of the group goes on there, any other on this PC
+        old = code.choose(root, ui, a.resume)
+        a.resume = options["resume"] = old["id"] if old else None
+        named = str((old or {}).get("model") or "") if old else named
     elsewhere = "/" in named and not named.startswith(("local/", "hf.co/", "file/"))
-    if client is None and key and (reachable(a.url) or elsewhere):
+    if client is None and key and (elsewhere or (not signed_in and reachable(a.url))):
         client = httpx.Client(base_url=a.url, headers={"Authorization": f"Bearer {key}"}, timeout=httpx.Timeout(600, connect=10))
     if client is None and elsewhere:
         sys.exit(f"{plain.exact(named)} runs in a group or at a provider. {SIGN_IN}")

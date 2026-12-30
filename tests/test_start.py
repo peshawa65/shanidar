@@ -356,7 +356,7 @@ def test_run_with_a_name(pc, monkeypatch, chats):
 @pytest.mark.parametrize("argv", [["--help"], ["-h"], ["help"]])
 def test_the_help_is_short(pc, monkeypatch, argv):
     out, ended = go(monkeypatch, "", *argv)
-    assert not ended and out.startswith("Shanidar:") and sum(ln.startswith("  shanidar") for ln in out.splitlines()) == 8 and "submit-echo" not in out
+    assert not ended and out.startswith("Shanidar:") and sum(ln.startswith("  shanidar") for ln in out.splitlines()) == 9 and "submit-echo" not in out
 
 
 def test_help_all_shows_every_command(pc, monkeypatch):

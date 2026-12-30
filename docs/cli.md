@@ -45,6 +45,25 @@ shanidar serve                    # an OpenAI-compatible API for your own progra
 shanidar rm gemma3:4b
 ```
 
+## Your group
+
+Made an account on a group's web page? Sign in with the same name and password:
+
+```
+shanidar login https://group.example      # asks for your name and password; the password isn't stored
+shanidar chat "What is a GPU?"            # one question to a model of the group
+shanidar code --model community/NAME      # the assistant with a model of the group: what it reads leaves this PC
+shanidar jobs                             # your work there
+shanidar logout                           # ends this login, here and on the server
+```
+
+- **Signing in changes nothing about `shanidar` alone**: it still uses a model on this PC.
+- **The login is a key in `~/.shanidar/login.json`.** On macOS and Linux only you can read it; on Windows it has the rights of your user folder. It is sent
+  only to the address you signed in to, and never on to another one.
+- **Several servers, or a script:** `--url` and `--key`, or `SHANIDAR_URL` and `SHANIDAR_API_KEY`. These count more than the login.
+- **Forgot the password?** The person who runs the group makes a reset link for you. If you run the group yourself, on the server's own PC:
+  `shanidar reset-password NAME`.
+
 Join a group with this PC and work for it: `shanidar --url https://... worker join --code ABCD-EFGH-JKMN`, then
 `shanidar worker start`. Read [join-as-volunteer.md](join-as-volunteer.md) first.
 

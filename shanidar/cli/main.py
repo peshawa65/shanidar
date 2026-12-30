@@ -1,6 +1,6 @@
 """`shanidar` command-line client.
 
-API key comes from --key, then $SHANIDAR_API_KEY, then data/admin.key (when run on the coordinator machine).
+The key comes from --key, then $SHANIDAR_API_KEY, then `shanidar login`, then data/admin.key (on the server's own PC). account.py says which goes where.
 Examples:
   shanidar chat "Explain what a GPU does in one sentence"            (default community model)
   shanidar chat --model local/gemma3:4b "hi"                         (your own PC, free)
@@ -25,23 +25,12 @@ import sys
 import httpx
 
 from shanidar import config, plain
-from shanidar.cli import helptext
-
-
-def _key_or_none(a) -> str | None:
-    if a.key:
-        return a.key
-    if os.environ.get("SHANIDAR_API_KEY"):
-        return os.environ["SHANIDAR_API_KEY"]
-    p = config.DATA_DIR / "admin.key"
-    if p.exists():
-        return p.read_text().strip()
-    return None
+from shanidar.cli import account, helptext
 
 
 def _key(a) -> str:
     from shanidar.cli import start
-    return _key_or_none(a) or sys.exit(start.SIGN_IN)
+    return account.key_for(a.url, a.key) or sys.exit(start.SIGN_IN)
 
 
 def _print(x) -> None:
@@ -213,10 +202,9 @@ class _Parser(argparse.ArgumentParser):
 
 def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> None:
     """Ordinary mishaps end with a sentence, not with a page of program lines."""
-    url = config.SHANIDAR_URL
+    given = list(sys.argv[1:] if argv is None else argv)
+    url = account.where(given[given.index("--url") + 1] if "--url" in given[:-1] else None, "--key" in given)
     try:
-        given = list(sys.argv[1:] if argv is None else argv)
-        url = given[given.index("--url") + 1] if "--url" in given[:-1] else url
         _main(argv, client)
     except KeyboardInterrupt:
         sys.stderr.write("\nStopped.\n")
@@ -242,7 +230,7 @@ def _main(argv: list[str] | None = None, client: httpx.Client | None = None) -> 
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     p = _Parser(prog="shanidar")
-    p.add_argument("--url", default=config.SHANIDAR_URL)
+    p.add_argument("--url")
     p.add_argument("--key")
     sub = p.add_subparsers(dest="cmd", parser_class=argparse.ArgumentParser)      # without a command: the assistant, like `shanidar code`
     hp = sub.add_parser("help", help="the everyday commands; help all: every command")
@@ -303,6 +291,11 @@ def _main(argv: list[str] | None = None, client: httpx.Client | None = None) -> 
     sub.add_parser("workers")
     sub.add_parser("balance")
     u = sub.add_parser("add-user"); u.add_argument("name")
+    li = sub.add_parser("login", help="sign in to your group on this PC, with your name and password")
+    li.add_argument("address", nargs="?", help="the group's address, as in your browser"); li.add_argument("--name", help="your name in the group")
+    sub.add_parser("logout", help="sign out of your group on this PC")
+    rp = sub.add_parser("reset-password", help="on the server's own PC: a new password for an account, also yours if you forgot it")
+    rp.add_argument("name"); rp.add_argument("--data", help="the server's data folder, if not the default")
     sub.add_parser("set-password", help="set a password for your account so you can log in on the web page")
     tr = sub.add_parser("submit-train", help="sandboxed demo training job with per-epoch checkpoints")
     tr.add_argument("--epochs", type=int, default=10); tr.add_argument("--epoch-seconds", type=float, default=0)
@@ -379,6 +372,16 @@ def _main(argv: list[str] | None = None, client: httpx.Client | None = None) -> 
     if a.cmd is None:
         a = p.parse_args([*(sys.argv[1:] if argv is None else argv), "code"])
     plain.protect_terminal()                         # names, answers and logs come from other people
+    if a.cmd in ("login", "logout", "reset-password"):
+        from pathlib import Path
+        from shanidar.cli import screen
+        ui = screen.make()
+        done = (account.login(ui, a.address or a.url, a.name) if a.cmd == "login" else account.logout(ui) if a.cmd == "logout" else
+                account.reset_password(ui, Path(a.data) if a.data else config.DATA_DIR, a.name))
+        if not done:
+            sys.exit(1)
+        return
+    a.url = account.where(a.url, bool(a.key))
 
     if a.cmd == "sandbox":
         import json as _json
@@ -500,13 +503,15 @@ def _main(argv: list[str] | None = None, client: httpx.Client | None = None) -> 
         if a.sessions or a.forget:
             code.list_or_forget(a.forget)
             return
-        start.assistant(a, _key_or_none(a), client)
+        start.assistant(a, account.key_for(a.url, a.key), client)
         return
 
     http = client or httpx.Client(base_url=a.url, headers={"Authorization": f"Bearer {_key(a)}"}, timeout=30)
 
     def call(method, path, **kw):
         r = http.request(method, path, **kw)
+        if r.is_redirect:                            # never followed: the key belongs to this address only
+            sys.exit(account.sent_on(a.url))
         if r.status_code >= 400:
             try:
                 detail = r.json().get("detail", r.text)
@@ -650,6 +655,8 @@ def _main(argv: list[str] | None = None, client: httpx.Client | None = None) -> 
                         fallback_allow_less_private=a.allow_less_private)
         info, usage = None, None
         with http.stream("POST", "/v1/chat/completions", json=body, timeout=None) as r:
+            if r.is_redirect:
+                sys.exit(account.sent_on(a.url))
             if r.status_code >= 400:
                 r.read()
                 sys.exit(f"{r.status_code}: {r.json().get('error', {}).get('message', r.text)}")

@@ -9,6 +9,8 @@ def _isolated_runner_store(tmp_path_factory, monkeypatch):
     from shanidar.runner import engine, ossandbox, store
     from shanidar.runner.ossandbox import engine as os_engine
     monkeypatch.setattr(store, "HOME", tmp_path_factory.mktemp("runner-home"))
+    # nor the login, settings and sessions of the person who runs them
+    monkeypatch.setenv("SHANIDAR_CODE_HOME", str(tmp_path_factory.mktemp("own-home") / "code"))
     # tests install small fake files under real and made-up names; tests/test_sources.py uses the real rule
     monkeypatch.setattr(store, "is_pinned", lambda meta: True)
     # and they use unmarked accounts freely; tests/test_access.py uses the real rule
