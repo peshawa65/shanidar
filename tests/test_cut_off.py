@@ -52,10 +52,10 @@ class Stream:
 @pytest.mark.parametrize("why", ["length", "stop"])
 def test_both_engines_report_it(monkeypatch, why):
     ours = [f"data: {json.dumps({'choices': [{'delta': {'content': 'It was'}}]})}", f"data: {json.dumps({'choices': [{'delta': {}, 'finish_reason': why}]})}", "data: [DONE]"]
-    monkeypatch.setattr(chat.httpx, "stream", lambda *a, **k: Stream(ours))
+    monkeypatch.setattr(chat, "open_stream", lambda *a, **k: Stream(ours))
     assert (chat.stream_chat("http://x", "m", {"messages": []}, lambda t: None).get("done_reason") == "length") is (why == "length")
     ollama = [json.dumps({"message": {"content": "It was"}}), json.dumps({"done": True, "done_reason": why, "eval_count": 2})]
-    monkeypatch.setattr(runners.httpx, "stream", lambda *a, **k: Stream(ollama))
+    monkeypatch.setattr(runners, "open_stream", lambda *a, **k: Stream(ollama))
     monkeypatch.setattr(runners.httpx, "get", lambda *a, **k: httpx.Response(200, json={"models": []}))
     ctx = type("Ctx", (), {"log": lambda *a: None, "stream": lambda *a: None, "should_stop": lambda *a: False})()
     assert (runners.run_chat_ollama({"model": "m", "messages": []}, ctx).get("done_reason") == "length") is (why == "length")

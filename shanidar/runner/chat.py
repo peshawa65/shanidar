@@ -1,7 +1,10 @@
 """Talking to llama-server for the worker: job messages (stored in Ollama's format by the coordinator) to
 OpenAI's format, and the answer back in the result shape the coordinator already understands."""
 import base64
+import contextlib
 import json
+import socket
+import threading
 import time
 
 import httpx
@@ -11,6 +14,70 @@ from shanidar.runner.engine import auth
 OPTIONS = {"num_predict": "max_tokens", "temperature": "temperature", "top_p": "top_p", "top_k": "top_k",
            "stop": "stop", "seed": "seed", "repeat_penalty": "repeat_penalty", "presence_penalty": "presence_penalty",
            "frequency_penalty": "frequency_penalty", "min_p": "min_p"}
+
+
+LOOK_S = 0.3                             # how often a job that is waiting looks whether it is still wanted
+
+
+@contextlib.contextmanager
+def watched(should_stop, cut):
+    """While the body waits for a model, which can say nothing for minutes, another thread asks should_stop(). Once it says yes, cut() ends what the
+    body waits for, and InterruptedError comes out of here. Cut again and again: the first time there may be nothing to cut yet."""
+    over, stopped = threading.Event(), threading.Event()
+
+    def look():
+        while not over.wait(LOOK_S):
+            with contextlib.suppress(Exception):
+                if stopped.is_set() or should_stop():
+                    stopped.set()
+                    cut()
+    t = threading.Thread(target=look, daemon=True)
+    t.start()
+    try:
+        yield stopped
+    except Exception:
+        if stopped.is_set():
+            raise InterruptedError("stopped") from None
+        raise
+    finally:
+        over.set()
+        t.join()                         # so that a late cut() never hits the next job
+
+
+@contextlib.contextmanager
+def open_stream(method: str, url: str, should_stop=lambda: False, **kw):
+    """httpx.stream, but it ends within a second when should_stop() says so, also before the first word. The model's server notices that the
+    connection is gone and stops working on it."""
+    connections = []
+
+    def trace(name, info):
+        if name == "connection.connect_tcp.complete":
+            connections.append(info["return_value"])
+
+    def cut():
+        for c in connections:            # shutdown, not close: on Linux a close isn't noticed by a thread that is waiting for an answer
+            with contextlib.suppress(OSError):
+                c.get_extra_info("socket").shutdown(socket.SHUT_RDWR)
+    with watched(should_stop, cut) as stopped, httpx.Client() as client, client.stream(method, url, extensions={"trace": trace}, **kw) as r:
+        yield r
+    if stopped.is_set():                 # an answer without a length just ends when it is cut: half of it must not pass for all of it
+        raise InterruptedError("stopped")
+
+
+@contextlib.contextmanager
+def loaded(engine, model: str, should_stop=lambda: False):
+    """engine.use(model), but loading ends too when should_stop() says so. A model that is loaded already stays loaded."""
+    use, inside = engine.use(model), False
+    try:
+        with watched(should_stop, engine.end_now) as stopped:
+            url = use.__enter__()
+            inside = True
+        if stopped.is_set():
+            raise InterruptedError("stopped")
+        yield url
+    finally:
+        if inside:
+            use.__exit__(None, None, None)
 
 
 class ChatError(Exception):
@@ -83,8 +150,8 @@ def stream_chat(url: str, model: str, spec: dict, on_text, should_stop=lambda: F
     if spec.get("think") is False:  # "don't think out loud" (agents): honoured by templates that support it
         body["chat_template_kwargs"] = {"enable_thinking": False}
     text, calls, usage, timings, started, finish = [], {}, {}, {}, time.monotonic(), None
-    with httpx.stream("POST", f"{url}/v1/chat/completions", json=body, headers=auth(url),
-                      timeout=httpx.Timeout(read_timeout, connect=5)) as r:
+    with open_stream("POST", f"{url}/v1/chat/completions", should_stop, json=body, headers=auth(url),
+                     timeout=httpx.Timeout(read_timeout, connect=5)) as r:
         if r.status_code >= 400:
             r.read()
             msg = f"llama-server {r.status_code}: {_error(r)}"
@@ -132,9 +199,10 @@ def stream_chat(url: str, model: str, spec: dict, on_text, should_stop=lambda: F
     return out
 
 
-def embed(url: str, model: str, inputs: list[str], timeout: float = 180) -> dict:
-    r = httpx.post(f"{url}/v1/embeddings", json={"model": model, "input": inputs}, headers=auth(url),
-                   timeout=httpx.Timeout(timeout, connect=5))
+def embed(url: str, model: str, inputs: list[str], timeout: float = 180, should_stop=lambda: False) -> dict:
+    with open_stream("POST", f"{url}/v1/embeddings", should_stop, json={"model": model, "input": inputs}, headers=auth(url),
+                     timeout=httpx.Timeout(timeout, connect=5)) as r:
+        r.read()
     if r.status_code >= 400:
         raise (ChatError if r.status_code < 500 else RuntimeError)(f"llama-server {r.status_code}: {_error(r)}")
     d = r.json()

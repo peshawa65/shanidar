@@ -42,7 +42,7 @@ def ollama(monkeypatch):
         return Show({"q25": QWEN25, "q3": QWEN3}[json["model"]])
     monkeypatch.setattr(runners, "_hides", {})
     monkeypatch.setattr(runners.httpx, "post", post)
-    monkeypatch.setattr(runners.httpx, "stream", lambda *a, json=None, **kw: sent.update(messages=json["messages"]) or Stream())
+    monkeypatch.setattr(runners, "open_stream", lambda *a, json=None, **kw: sent.update(messages=json["messages"]) or Stream())
     monkeypatch.setattr(runners, "ollama_context", lambda m: 4096)
     return sent
 

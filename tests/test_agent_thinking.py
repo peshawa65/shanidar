@@ -68,7 +68,7 @@ def test_ollama_gets_think_false_and_falls_back_when_the_flag_is_rejected(monkey
             return FakeStream(400, ['{"error": "\\"old:1b\\" does not support thinking"}'])
         return FakeStream(200, ok)
 
-    monkeypatch.setattr(runners.httpx, "stream", stream)
+    monkeypatch.setattr(runners, "open_stream", stream)
     res = runners.run_chat_ollama({"model": "old:1b", "messages": [], "think": False}, Ctx())
     assert res["message"]["content"] == "hi"
     assert sent[0]["think"] is False and "think" not in sent[1]   # tried with the flag, then once without
@@ -77,6 +77,6 @@ def test_ollama_gets_think_false_and_falls_back_when_the_flag_is_rejected(monkey
 def test_no_think_flag_when_the_job_does_not_ask(monkeypatch):
     sent = []
     ok = [json.dumps({"message": {"content": ""}, "done": True, "eval_count": 1, "prompt_eval_count": 1})]
-    monkeypatch.setattr(runners.httpx, "stream", lambda *a, **kw: sent.append(kw["json"]) or FakeStream(200, ok))
+    monkeypatch.setattr(runners, "open_stream", lambda *a, **kw: sent.append(kw["json"]) or FakeStream(200, ok))
     runners.run_chat_ollama({"model": "m", "messages": []}, Ctx())
     assert "think" not in sent[0]

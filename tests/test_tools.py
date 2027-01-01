@@ -191,13 +191,13 @@ def test_worker_collects_tool_calls_from_ollama_stream(monkeypatch):
     lines = [json.dumps({"message": {"role": "assistant", "content": "",
                                      "tool_calls": [{"function": {"name": "get_weather", "arguments": {"city": "Erbil"}}}]}}),
              json.dumps({"message": {"content": ""}, "done": True, "eval_count": 9, "prompt_eval_count": 30})]
-    monkeypatch.setattr(runners.httpx, "stream", lambda *a, **kw: FakeStream(200, lines))
+    monkeypatch.setattr(runners, "open_stream", lambda *a, **kw: FakeStream(200, lines))
     res = runners.run_chat({"model": "llama3.1:8b", "messages": [], "tools": TOOLS}, Ctx())
     assert res["message"]["tool_calls"][0]["function"]["name"] == "get_weather"
 
 
 def test_worker_marks_unsupported_tools_as_not_retryable(monkeypatch):
-    monkeypatch.setattr(runners.httpx, "stream",
+    monkeypatch.setattr(runners, "open_stream",
                         lambda *a, **kw: FakeStream(400, ['{"error": "gemma3:4b does not support tools"}']))
     with pytest.raises(runners.JobError, match="does not support tools"):
         runners.run_chat({"model": "gemma3:4b", "messages": [], "tools": TOOLS}, Ctx())
@@ -246,7 +246,7 @@ def test_worker_stops_a_cancelled_chat(monkeypatch):
         def stream(self, d):
             seen.append(d)
 
-    monkeypatch.setattr(runners.httpx, "stream", lambda *a, **kw: FakeStream(200, lines))
+    monkeypatch.setattr(runners, "open_stream", lambda *a, **kw: FakeStream(200, lines))
     with pytest.raises(runners.Released):
         runners.run_chat({"model": "llama3.1:8b", "messages": []}, Stopping())
     assert seen == []  # stopped before forwarding any tokens

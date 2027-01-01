@@ -13,6 +13,7 @@ from pathlib import Path
 
 import httpx
 
+from shanidar.runner.chat import loaded, open_stream
 from shanidar.worker import outfiles
 from shanidar.worker.probe import OLLAMA_URL
 
@@ -143,8 +144,8 @@ def run_chat_ollama(spec: dict, ctx) -> dict:
     messages = spec["messages"]
     if any(m.get("tool_calls") and m.get("content") for m in messages) and hides_calls(spec["model"]):
         messages = calls_as_text(messages)
-    with httpx.stream(
-        "POST", f"{OLLAMA_URL}/api/chat",
+    with open_stream(
+        "POST", f"{OLLAMA_URL}/api/chat", ctx.should_stop,
         json={"model": spec["model"], "messages": messages, "stream": True, "keep_alive": KEEP_ALIVE,
               "options": chat_options(spec),
               **({"tools": spec["tools"]} if spec.get("tools") else {}),
@@ -309,7 +310,10 @@ def model_engine(ctx, ctx_model: str | None = None):
 
 def run_chat(spec: dict, ctx) -> dict:
     if backend_for(spec["model"]) == "ollama" and not sandboxed(ctx):
-        return run_chat_ollama(spec, ctx)
+        try:
+            return run_chat_ollama(spec, ctx)
+        except InterruptedError:
+            raise Released("chat stopped")
     from shanidar.runner import chat, engine
     eng, where = model_engine(ctx, spec["model"])
     ctx.log(f"{where} chat model={spec['model']}" + (f" tools={len(spec['tools'])}" if spec.get("tools") else ""))
@@ -324,7 +328,7 @@ def run_chat(spec: dict, ctx) -> dict:
 
     opts = chat_options(spec)  # the same output cap as with Ollama
     try:
-        with eng.use(spec["model"]) as url:
+        with loaded(eng, spec["model"], ctx.should_stop) as url:
             res = chat.stream_chat(url, spec["model"], {**spec, "options": opts}, on_text, ctx.should_stop,
                                    CHAT_READ_TIMEOUT)
             res["ctx"] = getattr(eng, "ctx", None)          # how much fits: agents shorten their history to it
@@ -351,8 +355,10 @@ def run_embed(spec: dict, ctx) -> dict:
     eng, where = model_engine(ctx, spec["model"])
     ctx.log(f"{where} embed model={spec['model']} inputs={len(spec['input'])}")
     try:
-        with eng.use(spec["model"]) as url:
-            d = chat.embed(url, spec["model"], spec["input"])
+        with loaded(eng, spec["model"], ctx.should_stop) as url:
+            d = chat.embed(url, spec["model"], spec["input"], should_stop=ctx.should_stop)
+    except InterruptedError:
+        raise Released("stopped")
     except chat.ChatError as e:
         raise JobError(str(e))
     except engine.OutOfMemory as e:

@@ -138,7 +138,7 @@ def test_run_chat_caps_output_and_uses_a_short_read_timeout(monkeypatch):
         def iter_lines(self):
             return iter([json.dumps({"message": {"content": "ok"}, "done": True, "eval_count": 1})])
 
-    def fake_stream(method, url, json=None, timeout=None):
+    def fake_stream(method, url, should_stop, json=None, timeout=None):
         got.update(body=json, timeout=timeout)
         return S()
 
@@ -149,7 +149,7 @@ def test_run_chat_caps_output_and_uses_a_short_read_timeout(monkeypatch):
 
         def should_stop(self): return False
 
-    monkeypatch.setattr(runners.httpx, "stream", fake_stream)
+    monkeypatch.setattr(runners, "open_stream", fake_stream)
     runners.run_chat({"model": "m", "messages": []}, Ctx())
     assert got["body"]["options"]["num_predict"] == runners.MAX_OUTPUT_TOKENS
     assert got["timeout"].read == runners.CHAT_READ_TIMEOUT < 600
@@ -165,6 +165,6 @@ def test_stalled_ollama_read_is_retryable_not_a_job_error(monkeypatch):
     def stalled(*a, **kw):
         raise httpx.ReadTimeout("timed out")
 
-    monkeypatch.setattr(runners.httpx, "stream", stalled)
+    monkeypatch.setattr(runners, "open_stream", stalled)
     with pytest.raises(httpx.ReadTimeout):   # not JobError -> the worker reports retryable=True
-        runners.run_chat({"model": "m", "messages": []}, type("Ctx", (), {"log": lambda self, *a: None})())
+        runners.run_chat({"model": "m", "messages": []}, type("Ctx", (), {"log": lambda self, *a: None, "should_stop": lambda self: False})())

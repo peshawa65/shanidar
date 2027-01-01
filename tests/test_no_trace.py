@@ -96,7 +96,7 @@ def test_chat_job_leaves_nothing_on_the_pc(tmp_path, monkeypatch, capsys):
             return iter([json.dumps({"message": {"content": f"the answer is {SECRET}"}}),
                          json.dumps({"message": {"content": ""}, "done": True, "eval_count": 5})])
 
-    monkeypatch.setattr(runners.httpx, "stream", lambda *a, **kw: Stream())
+    monkeypatch.setattr(runners, "open_stream", lambda *a, **kw: Stream())
     home = tmp_path / "h"
     home.mkdir()
     w = make_worker(home)
