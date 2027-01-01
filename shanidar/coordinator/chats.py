@@ -184,19 +184,45 @@ def stop(conn, streams: dict, job_id: int, reason: str) -> bool:
 
 
 # ---------- answers of a provider ----------
+BROKE_OFF = "the connection to the provider broke off"
+PROVIDER_ERROR = "the provider reported an error while it wrote this"      # not its text: part of a key could be in it
+# the last thing in a stream that the provider didn't finish. There is no [DONE] after it. The empty line first ends a message that was cut in two
+BROKE_LINE = f"\ndata: {json.dumps({'choices': [], 'error': {'message': BROKE_OFF + ', so this answer is not complete', 'type': 'upstream_error', 'code': 'provider_broke_off'}})}\n\n".encode()
+
+
+async def whole_lines(resp):
+    """A provider's stream in whole lines, as it comes. If it breaks off, half a line is left out (nobody could read it) and the error goes on."""
+    rest = b""
+    async for piece in resp.aiter_bytes():           # decoded (gzip etc.): we don't forward content-encoding
+        ready, end, rest = (rest + piece).rpartition(b"\n")
+        if end:
+            yield ready + end
+        if len(rest) > MAX_ANSWER:                   # a line that never ends must not fill the memory
+            yield rest
+            rest = b""
+    if rest:
+        yield rest
+
+
+def note_break(e: Exception) -> None:
+    print(f"[gateway] a provider's stream broke off: {type(e).__name__}")       # never its text: an address or words of the chat could be in it
+
+
 class Heard:
     """Puts together what an OpenAI-style stream says, from pieces that end anywhere."""
 
     def __init__(self):
-        self.text, self.called, self._rest, self._n = [], False, b"", 0
+        self.text, self.called, self.error, self._rest, self._n = [], False, False, b"", 0
 
     def hear(self, piece: bytes) -> str:
         *lines, self._rest = (self._rest + piece).split(b"\n")
         new = []
         for line in lines:
             if line.startswith(b"data:"):
-                with contextlib.suppress(ValueError, AttributeError, TypeError, IndexError):
-                    d = json.loads(line[5:])["choices"][0].get("delta") or {}
+                with contextlib.suppress(ValueError, AttributeError, TypeError, LookupError):        # [DONE], a count of tokens, or something we don't know
+                    said = json.loads(line[5:])
+                    self.error = self.error or bool(said.get("error"))
+                    d = said["choices"][0].get("delta") or {}
                     self.called = self.called or bool(d.get("tool_calls"))
                     if isinstance(d.get("content"), str) and self._n < MAX_ANSWER:
                         new.append(d["content"][:MAX_ANSWER - self._n])
@@ -231,19 +257,20 @@ async def follow(state, turn: Turn, resp):
         began = True
         how: tuple = ("stopped",)
         try:
-            async for piece in resp.aiter_bytes():
+            async for piece in whole_lines(resp):
                 live["text"] += heard.hear(piece)
                 if not left:
                     pieces.put_nowait(piece)
                 elif asyncio.get_running_loop().time() - left[0] > ALONE_MAX_S:
                     break
             else:
-                how = ("done",)
+                how = ("failed", PROVIDER_ERROR) if heard.error else ("done",)
         except asyncio.CancelledError:                       # Stop, or the chat was deleted
             pass
         except Exception as e:
-            how = ("failed", f"the connection to the provider broke off ({type(e).__name__})")
-            pieces.put_nowait(e)
+            how = ("failed", BROKE_OFF)
+            note_break(e)
+            pieces.put_nowait(BROKE_LINE)
         finally:
             state.streams.pop(key, None)
             if state.writers.get(turn.chat) is task:
@@ -266,8 +293,6 @@ async def follow(state, turn: Turn, resp):
     state.writers[turn.chat] = task
     try:
         while (piece := await pieces.get()) is not None:
-            if isinstance(piece, Exception):
-                raise piece
             yield piece
     finally:
         left.append(asyncio.get_running_loop().time())

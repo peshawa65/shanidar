@@ -315,7 +315,66 @@ def test_a_provider_that_breaks_off(e):
     s.go.set()
     waits_for(lambda: get(e, cid).json()["messages"][-1]["state"] != "writing")
     m = get(e, cid).json()["messages"][-1]
-    assert (m["text"], m["state"]) == ("Half", "stopped") and "broke off" in m["error"] and get(e, cid).json()["length"] == 2
+    assert (m["text"], m["state"], m["error"]) == ("Half", "stopped", "the connection to the provider broke off") and get(e, cid).json()["length"] == 2
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_the_page_can_tell_that_it_broke_off(e, capsys, saved):
+    """A last line with an error and a clean end, not half a line and not a traceback. The same for programs without a chat."""
+    s = provider(e, broken=True)
+    s.go.set()
+    r = ask(e, open_chat(e) if saved else "none", [u("PRIVATEWORDS")], model="openai/gpt-4o-mini", stream=True)
+    lines = [json.loads(ln[5:]) for ln in r.text.splitlines() if ln.startswith("data:")]                  # every line can be read
+    assert r.status_code == 200 and lines[0]["choices"][0]["delta"]["content"] == "Half" and "[DONE]" not in r.text and len(lines) == 2
+    assert lines[1] == {"choices": [], "error": {"message": "the connection to the provider broke off, so this answer is not complete", "type": "upstream_error", "code": "provider_broke_off"}}
+    said = capsys.readouterr()
+    assert "stream broke off: ReadError" in said.out and "PRIVATEWORDS" not in said.out + said.err and "Traceback" not in said.out + said.err
+
+
+def test_lines_that_hold_no_words():
+    """A count of tokens, an error of the provider, [DONE]: none of them is a broken connection."""
+    h = chats.Heard()
+    for line in ('{"choices":[{"delta":{"content":"Half"}}]}', '{"usage":{"total_tokens":3}}', '{"choices":[]}', "[]", "5", "null", "[DONE]"):
+        h.hear(f"data: {line}\n\n".encode())
+    assert h.text == ["Half"] and h.error is False
+    h.hear(b'data: {"error":{"message":"overloaded sk-SECRET"}}\n\n')
+    assert h.error is True
+
+
+def test_a_provider_that_reports_an_error(e, monkeypatch):
+    real = chats.Heard.hear
+
+    def hear(self, piece):
+        return real(self, piece) + real(self, b'data: {"error":{"message":"overloaded sk-SECRET"}}\n\n')
+    monkeypatch.setattr(chats.Heard, "hear", hear)
+    s, cid = provider(e), open_chat(e)
+    s.go.set()
+    ask(e, cid, [u("x")], model="openai/gpt-4o-mini", stream=True)
+    waits_for(lambda: get(e, cid).json()["messages"][-1]["state"] != "writing")
+    m = get(e, cid).json()["messages"][-1]
+    assert m["text"] and m["state"] == "stopped" and m["error"] == chats.PROVIDER_ERROR and "sk-SECRET" not in get(e, cid).text
+
+
+def test_a_line_that_never_ends_is_passed_on(monkeypatch):
+    monkeypatch.setattr(chats, "MAX_ANSWER", 10)
+
+    class R:
+        async def aiter_bytes(self):
+            for _ in range(5):
+                yield b"x" * 8
+
+    async def get_all():
+        return [p async for p in chats.whole_lines(R())]
+    got = asyncio.run(get_all())
+    assert b"".join(got) == b"x" * 40 and max(map(len, got)) <= 16
+    assert chats.BROKE_LINE.startswith(b"\ndata: ") and chats.BROKE_LINE.endswith(b"}}\n\n")
+
+
+def test_a_good_stream_is_passed_on_as_it_is(e):
+    s = provider(e)
+    s.go.set()
+    r = ask(e, open_chat(e), [u("x")], model="openai/gpt-4o-mini", stream=True)
+    assert r.text == 'data: {"choices":[{"delta":{"content":"Half"}}]}\n\ndata: {"choices":[{"delta":{"content":" and hälf"}}]}\n\ndata: [DONE]\n\n'
 
 
 def test_a_restart_while_a_provider_writes(e):

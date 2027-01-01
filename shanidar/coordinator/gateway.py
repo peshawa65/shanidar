@@ -610,8 +610,11 @@ def register(app: FastAPI) -> None:
 
             async def passthrough():
                 try:
-                    async for chunk in resp.aiter_bytes():  # decoded (gzip etc.) — we don't forward content-encoding
+                    async for chunk in chats.whole_lines(resp):
                         yield chunk
+                except httpx.HTTPError as e:                 # a clean end, and the program that asked can tell that something is missing
+                    chats.note_break(e)
+                    yield chats.BROKE_LINE
                 finally:
                     await resp.aclose()
             return StreamingResponse(passthrough(), media_type="text/event-stream", headers=route_headers)
