@@ -176,12 +176,12 @@ def test_the_pc_tells_its_owner(tmp_path, capsys):
     assert "waiting" not in worker_cmd.status(tmp_path, docker=None)
     w.note_approval(False)
     w.note_approval(False)
-    assert capsys.readouterr().out.count("waiting for the host's approval") == 1
+    assert capsys.readouterr().out.count("Waiting for the host's approval: until then this PC works only for you. Ask ") == 1
     out = worker_cmd.status(tmp_path, docker=None)
     assert "State: yours alone; your own jobs run. waiting for the host's approval" in out and "AI jobs from others" not in out
     w.note_approval(False, True)
     w.note_approval(False, True)
-    assert capsys.readouterr().out.count("the host said no") == 1
+    assert capsys.readouterr().out.count("The host said no") == 1
     out = worker_cmd.status(tmp_path, docker=None)
     assert "State: yours alone; your own jobs run. the host said no" in out and "waiting" not in out
     w.note_approval(True)

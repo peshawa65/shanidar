@@ -113,7 +113,7 @@ Open a terminal and go to the install folder first. On Windows: `cd $env:LOCALAP
 
 | Command | What it does |
 | --- | --- |
-| `.\shanidar worker status` | Shows whether you're sharing, why not (paused, outside your hours, low memory), your limits, and whether your PC takes AI jobs from others (and what's missing if not). |
+| `.\shanidar worker status` | Shows whether you're sharing **right now**, why not (paused, outside your hours, low memory), your limits, and whether your PC takes AI jobs from others (and what's missing if not). |
 | `.\shanidar worker pause` | Stop taking new work right now. A running job saves its progress and goes back to the queue. |
 | `.\shanidar worker resume` | Start sharing again. |
 | `.\shanidar worker leave` | Leave for good. Your PC is removed from the group, its jobs go back to the queue, and its local files (settings, job folders, saved key) are deleted. Your account stays, so you can rejoin later with a new code. |

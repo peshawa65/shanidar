@@ -74,7 +74,7 @@ def test_batch_job_leaves_nothing_on_the_pc(tmp_path, monkeypatch, capsys, fail)
                "spec": {"image": "img", "command": [f"python -c 'print(\"{SECRET}\")'"], "cpus": 1}})
     printed = capsys.readouterr()
     assert SECRET not in printed.out + printed.err                 # not in the worker's own output / log
-    assert "job 41" in printed.out                                 # ids and outcomes are still shown
+    assert "Job 41" in printed.out                                 # ids and outcomes are still shown
     assert not (home / "jobs" / "41").exists() and traces(home) == []
     assert (home / "worker.json").exists()
     sent = " ".join(str(x) for x in w.http.sent)

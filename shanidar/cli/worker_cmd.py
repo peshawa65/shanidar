@@ -7,9 +7,12 @@ from pathlib import Path
 
 import httpx
 
-from shanidar.worker import idle
+from shanidar.worker import idle, window
 from shanidar.worker.agent import HOME, SAID_NO, WAITING, paused_flag
 from shanidar.worker.limits import FILE_NAME, load, within_hours
+
+
+NOT_JOINED = "This PC hasn't joined a group yet: shanidar --url https://... worker join --code ABCD-EFGH-JKMN"
 
 
 def _settings(home: Path) -> dict:
@@ -25,11 +28,11 @@ def agent_args(action: str, home: Path, url: str, code: str | None, account: str
     joined = _settings(home).get("token")
     if action == "start":
         if not joined:
-            raise SystemExit("This PC hasn't joined a group yet: shanidar --url https://... worker join --code ABCD-EFGH-JKMN")
+            raise SystemExit(NOT_JOINED)
         return ["--url", _settings(home)["url"], "--home", str(home), "--auto-pause"]
     if joined:
-        raise SystemExit(f"This PC has already joined ({_settings(home).get('url')}). Start it with: shanidar worker start. To join "
-                         "another group: shanidar worker leave")
+        raise SystemExit(f"This PC has already joined ({_settings(home).get('url')}). Start it with: {window.start_command()}. To join "
+                         f"another group: {window.command('worker leave')}")
     if not code:
         raise SystemExit("A join code is needed: --code ABCD-EFGH-JKMN (ask the person who runs the group)")
     import psutil
@@ -78,15 +81,33 @@ def gpu_code_line(cfg: dict, lim, docker="probe") -> str | None:
             "\"use_gpu\": false in your limits file (this PC then uses no graphics card for anyone's work).")
 
 
+def sharing_now(home: Path, blocked: bool, own_only: bool) -> str:
+    """One sentence on this very moment. `blocked`: this PC takes nothing now; `own_only`: only its owner's jobs (the State line says why)."""
+    now = window.now(home)
+    if now is None:
+        return f"Sharing now: no, Shanidar isn't running for this PC. Start it: {window.start_command()}"
+    if blocked:
+        return "Sharing now: no"
+    if not now.get("connected", True):
+        return "Sharing now: no, the group can't be reached. It keeps trying"
+    doing = "" if now.get("job") is None else f". It is working on job {now['job']}, {'for you' if now.get('for_owner') else 'for someone in the group'}"
+    if own_only:
+        return "Sharing now: no, it works only for you" + doing
+    if now.get("owner"):
+        return f"Sharing now: no, because you need this PC ({window.why(now['owner'])}). Your own jobs run" + doing
+    if now.get("low_memory"):
+        return f"Sharing now: no AI jobs, {now['low_memory']}" + doing
+    return "Sharing now: yes" + (doing or ", waiting for work")
+
+
 def status(home: Path = HOME, docker="probe") -> str:
     cfg = _settings(home)
     lim, problems = load(home)
     lines = []
     if not cfg.get("token"):
-        lines.append(f"This PC is not registered (no settings in {home}).")
-    else:
-        lines.append(f"Worker {cfg.get('worker_id')} '{cfg.get('user', '')}' -> {cfg.get('url')}"
-                     f"  ({'trusted' if cfg.get('trusted') else 'volunteer, untrusted'})")
+        return NOT_JOINED
+    lines.append(f"Computer {cfg.get('worker_id')} in the group {cfg.get('url')}" + (f", account {cfg['user']}" if cfg.get("user") else "")
+                 + ("  (a trusted PC of the group)" if cfg.get("trusted") else "  (a volunteer's PC)"))
     reasons = []
     if lim.only_my_jobs:
         reasons.append("only for you: other people's jobs never run here (only_my_jobs in limits.json)")
@@ -99,19 +120,19 @@ def status(home: Path = HOME, docker="probe") -> str:
     if not_agreed and not lim.only_my_jobs:
         reasons.append(why_not)
     if paused_flag(home).exists():
-        reasons.append("paused by you (shanidar worker resume to continue)")
+        reasons.append(f"paused by you ({window.command('worker resume')} to continue)")
     if not within_hours(lim.hours):
         reasons.append(f"outside your hours {lim.hours}")
-    if cfg.get("token"):
-        lines.append("State: " + (("yours alone; your own jobs run. " if (lim.only_my_jobs or not_agreed) and len(reasons) == 1 else "not taking new work: ")
-                                  + "; ".join(reasons) if reasons
-                                  else "sharing while its start-worker window is open"
-                                  + ("" if lim.share_while_in_use else "; while you use this PC, only your own jobs run")))
-        if not lim.only_my_jobs and not not_agreed:
-            lines.append(ai_jobs_line(cfg, docker))
-        gpu = None if lim.only_my_jobs else gpu_code_line(cfg, lim, docker)
-        if gpu:
-            lines.append(gpu)
+    own_only = (lim.only_my_jobs or not_agreed) and len(reasons) == 1
+    lines.append(sharing_now(home, bool(reasons) and not own_only, own_only))
+    lines.append("State: " + (("yours alone; your own jobs run. " if own_only else "not taking new work: ") + "; ".join(reasons) if reasons
+                              else "works for the group while its start-worker window is open"
+                              + ("" if lim.share_while_in_use else "; while you use this PC, only your own jobs run")))
+    if not lim.only_my_jobs and not not_agreed:
+        lines.append(ai_jobs_line(cfg, docker))
+    gpu = None if lim.only_my_jobs else gpu_code_line(cfg, lim, docker)
+    if gpu:
+        lines.append(gpu)
     try:
         low = idle.low_memory(**({"min_ram_mb": lim.min_free_ram_mb} if lim.min_free_ram_mb is not None else {}))
         lines.append(f"Memory: {idle.free_ram_mb()} MB free" + (f" - {low}; other people's AI jobs are not started"
@@ -120,7 +141,7 @@ def status(home: Path = HOME, docker="probe") -> str:
         pass
     shown = {k: v for k, v in lim.__dict__.items() if v is not None}
     lines.append(f"Your limits ({home / FILE_NAME}): " + (json.dumps(shown) if (home / FILE_NAME).exists()
-                                                           else "none set (whole PC available to jobs)"))
+                                                           else "none, so a job may use the whole PC"))
     lines += [f"  ! {p}" for p in problems]
     if (home / "account.key").exists():
         lines.append(f"Your API key: {home / 'account.key'}")
@@ -136,7 +157,7 @@ def pause(home: Path = HOME) -> str:
 
 def resume(home: Path = HOME) -> str:
     paused_flag(home).unlink(missing_ok=True)
-    return "resumed: taking work again" + ("" if within_hours(load(home)[0].hours) else
+    return "resumed: taking work again" + ("" if window.is_running(home) else f", once it runs. Start it: {window.start_command()}") + ("" if within_hours(load(home)[0].hours) else
                                            " (but it is outside your hours right now)")
 
 
@@ -146,7 +167,7 @@ def leave(home: Path = HOME, yes: bool = False, force: bool = False, http: httpx
     any credit) stays on the coordinator; the PC can join again later with a new code."""
     cfg = _settings(home)
     if not home.exists():
-        return f"nothing to do: {home} does not exist"
+        return "nothing to do: this PC isn't in a group"
     if not yes:
         answer = ask(f"Remove this PC from {cfg.get('url', 'the coordinator')} and delete {home}? [y/N] ")
         if answer.strip().lower() not in ("y", "yes"):

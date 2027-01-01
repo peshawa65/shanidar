@@ -269,7 +269,7 @@ def test_cli_status_pause_resume(tmp_path, capsys):
     cli.main(["worker", "pause", "--home", str(home)])
     cli.main(["worker", "status", "--home", str(home)])
     out = capsys.readouterr().out
-    assert "paused" in out and "Worker 4 'ali' -> http://coord" in out and '"max_cpus": 2' in out
+    assert "paused" in out and "Computer 4 in the group http://coord, account ali" in out and '"max_cpus": 2' in out
     cli.main(["worker", "resume", "--home", str(home)])
     assert not agent.paused_flag(home).exists()
 

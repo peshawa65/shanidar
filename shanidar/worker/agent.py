@@ -21,9 +21,10 @@ from pathlib import Path
 import httpx
 
 from shanidar import config, plain
-from shanidar.worker import idle, memguard, probe
+from shanidar.worker import idle, memguard, probe, window
 from shanidar.worker.limits import Limits, LiveLimits, apply_to_caps, within_hours
 from shanidar.worker.runners import RUNNERS, JobError, Released, close_model, warm_up
+from shanidar.worker.window import say
 
 HOME = Path(os.environ.get("SHANIDAR_WORKER_HOME", Path.home() / ".shanidar" / "worker"))
 CAPS_REFRESH_S = 60.0
@@ -63,6 +64,9 @@ def home_tag(home: Path) -> str:
 
 def paused_flag(home: Path = HOME) -> Path:
     return home / "paused"
+
+
+KINDS = {"chat": "an AI answer", "embed": "preparing texts for a search", "batch": "a program in the sandbox", "pull": "a model on this PC", "echo": "a test"}
 
 
 class JobContext:
@@ -166,9 +170,8 @@ class Worker:
         # Speed benchmark: measured on first start and re-measured weekly (hardware rarely changes).
         self.bench = cfg.get("bench")
         if not self.bench or time.time() - self.bench.get("measured_at", 0) > 7 * 86400:
-            print("measuring CPU speed (2 s)…")
+            say("Measuring how fast this PC is (2 seconds)…")
             self.bench = probe.benchmark()
-            print(f"cpu_score {self.bench['cpu_score']} (1.0 = reference laptop)")
         if not cfg.get("token"):
             if join_code:
                 cfg = self._join(join_code, name or ask_name(), api_key)
@@ -180,7 +183,7 @@ class Worker:
                                    headers={"Authorization": f"Bearer {api_key}"})
                 r.raise_for_status()
                 cfg = {"url": self.url, **r.json()}
-                print(f"registered as worker {cfg['worker_id']} (trusted={cfg['trusted']})")
+                say("This PC is in the group now" + ("." if cfg["trusted"] else ", as a volunteer's PC."))
         cfg.update(use_gpu=self.use_gpu, job_types=self.job_types, bench=self.bench)
         write_private(cfg_path, json.dumps(cfg, indent=2))  # holds this PC's worker token
         self.id, self.token = cfg["worker_id"], cfg["token"]
@@ -200,11 +203,11 @@ class Worker:
             raise SystemExit(f"Could not join: {r.json().get('detail')}")
         r.raise_for_status()
         out = r.json()
-        print(f"joined as worker {out['worker_id']} ({name}), account '{out['user']}' (untrusted volunteer)")
+        say(f"This PC has joined the group as {plain.exact(name)}. It belongs to the account {plain.exact(out['user'])}.")
         if out.get("api_key"):
             key_file = self.home / "account.key"
             write_private(key_file, out["api_key"] + "\n")
-            print(f"your Shanidar API key is saved in {key_file} — keep it private")
+            say(f"Your key for the group is saved in {key_file}. Keep it private.")
         return {"url": self.url, "worker_id": out["worker_id"], "token": out["token"], "trusted": False,
                 "user": out["user"]}
 
@@ -233,8 +236,9 @@ class Worker:
             reason = (None if self.limits().share_while_in_use
                       else idle.owner_busy(running_job=self.current_job is not None))
             if reason != self.auto_reason:
-                print(f"[owner] {reason + ': only your own jobs run now' if reason else 'you are away: sharing again'}")
+                say(f"You need this PC ({window.why(reason)}), so only your own jobs run now." if reason else "You are away: working for others again.")
                 self.auto_reason = reason
+                self.note_now()
             self.stop.wait(2)
 
     def check_memory(self) -> str | None:
@@ -246,10 +250,10 @@ class Worker:
             if reason is None and guard is not None and guard.enough_mb is not None:
                 reason = guard.resting(time.monotonic(), idle.free_ram_mb(), idle.MIN_FREE_RAM_MB if m is None else m)
         except Exception as e:  # never let a probe failure stop the worker
-            print(f"[memory] {e}")
+            say(f"Couldn't check the free memory: {e}")
             reason = None
         if reason != self.low_memory_reason and (reason is None) != (self.low_memory_reason is None):
-            print(f"[memory] {reason + ': not taking new model jobs' if reason else 'memory OK again'}")
+            say(f"No new AI jobs for now: {reason}." if reason else "Enough free memory again.")
         self.low_memory_reason = reason
         return reason
 
@@ -260,7 +264,7 @@ class Worker:
             try:
                 self.guard_memory()
             except Exception as e:                  # this thread protects the owner: it must go on
-                print(f"[memory] {e}")
+                say(f"Couldn't protect the free memory: {e}")
             self.stop.wait(2)
 
     def guard_memory(self) -> None:
@@ -296,7 +300,7 @@ class Worker:
                     with self._caps_lock:
                         self.latest_caps, self.caps_unsent = caps, True
                 except Exception as e:
-                    print(f"[caps] {e}")
+                    say(f"Couldn't look up what this PC can do: {e}")
                 last = time.monotonic()
             self.stop.wait(1)
 
@@ -313,8 +317,9 @@ class Worker:
             r = self.hb_http.post("/worker/heartbeat", json=body)
             r.raise_for_status()
         except Exception as e:
-            print(f"[heartbeat] {e}")
+            self.reached(False, e)
             return False
+        self.reached(True)
         if sending_caps:
             with self._caps_lock:
                 if self.latest_caps is body["caps"]:
@@ -322,16 +327,33 @@ class Worker:
         self.note_approval(r.json().get("approved"), bool(r.json().get("said_no")))
         job = self.current_job
         if job is not None and job not in r.json()["jobs"]:
-            print(f"[heartbeat] lease on job {job} lost (reassigned) — stopping it")
+            say(f"Job {job} was cancelled, or another PC has it now. Stopping it.")
             self.lost_jobs.add(job)
         return True
+
+    def reached(self, ok: bool, why: Exception | None = None) -> None:
+        """Said once when the connection goes and once when it is back, not at every try."""
+        before, self.connected = getattr(self, "connected", True), ok
+        if before != ok:
+            say("The group can be reached again." if ok else f"The group can't be reached ({type(why).__name__}). Trying again until it works…")
+        self.note_now()
+
+    def note_now(self) -> None:
+        """For `worker status`."""
+        if not hasattr(self, "home"):
+            return
+        ctx = getattr(self, "doing", None)
+        state = {"connected": getattr(self, "connected", True), "job": ctx.job_id if ctx else None, "for_owner": bool(ctx and ctx.owner_job),
+                 "owner": self.auto_reason, "low_memory": getattr(self, "low_memory_reason", None)}
+        if state != getattr(self, "noted", None) and window.note(self.home, state):
+            self.noted = state
 
     def note_approval(self, approved: bool | None, said_no: bool = False) -> None:
         """Keep what the coordinator says about this PC for `worker status`, which is a program of its own."""
         if approved is None or (approved, said_no) == (self.approved, self.said_no):       # None: an older coordinator
             return
         self.approved, self.said_no = approved, said_no
-        print("[group] " + ("the host approved this PC: it works for other members too" if approved else SAID_NO if said_no else WAITING))
+        say("This PC works for other members too now: the person who runs the group agreed." if approved else window.sentence(SAID_NO if said_no else WAITING))
         try:
             (self.home / "approval.json").write_text(json.dumps({"approved": approved, "said_no": said_no}), encoding="utf-8")
         except OSError:
@@ -349,9 +371,10 @@ class Worker:
 
     def run_job(self, job: dict) -> None:
         jid = job["id"]
-        print(f"-> job {jid} ({job['type']}, attempt {job['attempts']})")
         ctx = JobContext(self, job)
-        self.current_job = jid
+        say(f"Job {jid}: {KINDS.get(job['type'], 'working')}, {'for you' if ctx.owner_job else 'for someone in the group'}…")
+        self.current_job, self.doing = jid, ctx
+        self.note_now()
         guard = getattr(self, "guard", None)
         if guard is not None and job["type"] in MODEL_JOB_TYPES:
             ctx.free_before = idle.free_ram_mb()
@@ -365,28 +388,29 @@ class Worker:
             self.running = None
             close_model(ctx)                        # Ollama gives the memory back only when the request has ended
             self.rest(ctx)
-            print("[memory] this PC was running out of memory, so the AI model was closed and its job handed back")
+            say("This PC was running out of memory, so the AI model was closed and its job handed back.")
             self.http.post(f"/worker/jobs/{jid}/release", json={"error": self.low_memory_reason or "low memory: a model was closed",
                                                                 "code": "out_of_memory", "memory_stop": True})
             return
         finally:
-            self.current_job = self.running = None
+            self.current_job = self.running = self.doing = None
+            self.note_now()
             getattr(self, "memory_stops", set()).discard(jid)
             remove_workdir(ctx.workdir)  # inputs, checkpoints and outputs never stay on this PC
         r = self.http.post(f"/worker/jobs/{jid}/complete", json={"result": result})
         if r.status_code == 409:
-            print(f"   job {jid}: coordinator says lease was lost, result discarded")
+            say(f"Job {jid} was cancelled, or another PC has it now. The result isn't needed.")
         else:
             r.raise_for_status()
-            print(f"   job {jid} done, credit: {r.json().get('credit')}")
+            say(f"Job {jid} is done.")
 
     def not_finished(self, jid: int, e: Exception) -> None:
         if isinstance(e, Released):
             if jid not in self.lost_jobs:
                 self.http.post(f"/worker/jobs/{jid}/release", json={"error": str(e), "code": "owner_needs_pc"})
-                print(f"   job {jid} released back to the queue ({e})")
+                say(f"Job {jid} was handed back to the group ({e}).")
         else:
-            print(f"   job {jid} failed: {type(e).__name__}: {str(e)[:200]}")
+            say(f"Job {jid} didn't work: {type(e).__name__}: {str(e)[:200]}")
             self.http.post(f"/worker/jobs/{jid}/fail", json={"error": f"{type(e).__name__}: {e}",
                                                              "retryable": not isinstance(e, JobError)})
 
@@ -403,7 +427,7 @@ class Worker:
             ids = r.stdout.split()
             if ids:
                 subprocess.run(["docker", "rm", "-f", *ids], capture_output=True, timeout=60)
-                print(f"removed {len(ids)} orphaned job container(s)")
+                say("Cleared up after an earlier run that didn't end properly.")
         except Exception:
             pass
 
@@ -429,7 +453,7 @@ class Worker:
         if r.status_code == 204:
             return
         if r.status_code == 401:  # this PC left (shanidar worker leave) or was removed: stop for good
-            print("this PC is no longer registered with the coordinator (it left or was removed); stopping")
+            say("This PC isn't in the group any more (it left or was removed). Stopping.")
             self.stop.set()
             return
         r.raise_for_status()
@@ -437,14 +461,14 @@ class Worker:
         why = None if job.get("owner_job") else self.not_for_others(job)
         if why:
             self.http.post(f"/worker/jobs/{job['id']}/release", json={"error": why, "code": "owner_needs_pc"})
-            print(f"   job {job['id']} handed back: {why}")
+            say(f"Job {job['id']} was handed back: {why}.")
             return
         # Memory can drop during the long poll: re-check before starting a STRANGER's model job and hand it
         # straight back (not counted as an attempt). The owner's own jobs always run; work that is already
         # running is never stopped for this.
         if job["type"] in MODEL_JOB_TYPES and not job.get("owner_job") and self.check_memory():
             self.http.post(f"/worker/jobs/{job['id']}/release", json={"error": f"worker {self.low_memory_reason}", "code": "out_of_memory"})
-            print(f"   job {job['id']} handed back: {self.low_memory_reason}")
+            say(f"Job {job['id']} was handed back: {self.low_memory_reason}.")
             return  # the next lease request carries low_memory=True, so no model job is offered again
         self.run_job(job)
 
@@ -459,13 +483,13 @@ class Worker:
             threading.Thread(target=self.watch_owner, daemon=True).start()
         caps = self.caps()
         if self.low_memory_reason:  # don't fill the owner's RAM with a model nobody asked for yet
-            print(f"skipping model warm-up ({self.low_memory_reason})")
+            say("The AI model is loaded later, when there is enough memory.")
         elif "chat" not in caps.get("job_types", []):
             pass  # this worker takes no chat jobs (e.g. --types echo,batch): no model to keep warm
         elif config.DEFAULT_CHAT_MODEL in caps.get("models", []):
-            print(f"loading {config.DEFAULT_CHAT_MODEL} into memory…")
+            say(f"Loading {config.DEFAULT_CHAT_MODEL}, so that answers start quickly…")
             warm_up(config.DEFAULT_CHAT_MODEL)
-        print(f"worker {self.id} polling {self.url} — Ctrl+C to stop")
+        say(f"Ready for work from {self.url}. To stop: close this window, or press Ctrl+C.")
         while not self.stop.is_set():
             if self.paused:
                 time.sleep(2)
@@ -473,7 +497,7 @@ class Worker:
             try:
                 self.poll_once()
             except httpx.HTTPError as e:
-                print(f"[lease] coordinator unreachable: {e}; retrying in 3s")
+                self.reached(False, e)
                 time.sleep(3)
             except Exception:
                 traceback.print_exc()
@@ -510,11 +534,12 @@ def ask_name(ask=None) -> str:
     return " ".join(plain.visible(said).split())[:64] or suggested
 
 
-def sign_in(url: str, name: str, ask=None) -> str:
+def sign_in(url: str, name: str, ask=None, ask_name=None) -> str:
     """A key for an account that already exists (made on the web page), so a joining PC belongs to it. The password is
-    asked for here, sent to the coordinator only, and never stored."""
+    asked for here, sent to the coordinator only, and never stored. After a wrong answer the name can be corrected too."""
     import getpass
-    ask = ask or getpass.getpass
+    if ask is None:
+        ask, ask_name = getpass.getpass, input
     for left in (2, 1, 0):
         r = httpx.post(f"{url.rstrip('/')}/auth/login", timeout=20,
                        json={"name": name, "client": "program", "label": "adding a PC",
@@ -524,6 +549,8 @@ def sign_in(url: str, name: str, ask=None) -> str:
         if r.status_code not in (401, 422):       # 422: too short to be a password here, so also wrong
             break
         print("Wrong name or password." + (" Try again." if left else ""))
+        if left and ask_name:
+            name = ask_name(f"Your account name [{plain.exact(name)}] ").strip() or name
     raise SystemExit(f"Could not sign in as '{name}'. Check the name on the web page"
                      + ("" if r.status_code in (401, 422) else f" (the server said: {r.status_code})"))
 
@@ -547,6 +574,9 @@ def main(argv: list[str] | None = None) -> None:
     if a.print_tag:
         print(home_tag(a.home))
         return
+    alone = window.Alone(a.home)
+    if not a.register_only and not alone.take():
+        raise SystemExit("Shanidar already runs for this PC, in another window. One is enough. What it is doing: " + window.command("worker status"))
     if a.join and a.account:
         a.api_key = sign_in(a.url, a.account)
     w = Worker(a.url, a.home, a.name, a.api_key, False if a.no_gpu else None,
@@ -557,13 +587,15 @@ def main(argv: list[str] | None = None) -> None:
         except httpx.HTTPError:
             pass
     if a.register_only:
-        print(f"registered: worker {w.id} -> {w.url} (settings in {w.home})")
+        say(f"Done. The settings are in {w.home}")
         return
     try:
         w.run()
     except KeyboardInterrupt:
         w.stop.set()
-        print("stopped")
+        say("Stopped.")
+    finally:
+        alone.free()
 
 
 if __name__ == "__main__":
