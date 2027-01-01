@@ -2,7 +2,7 @@
 const $ = s => document.querySelector(s), call = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
 const show = (s, on) => { $(s).hidden = !on; }, text = (s, t) => { if ($(s).textContent !== t) $(s).textContent = t; };
 const say = (s, t) => { text(s, t || ''); show(s, !!t); };
-const gb = n => n >= 2 ** 30 ? (n / 2 ** 30).toFixed(1) + ' GB' : Math.max(1, Math.round(n / 2 ** 20)) + ' MB';
+const gb = n => n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(n / 1e6)) + ' MB';      // as in the guides: 3.3 GB for gemma3:4b
 const WHAT = { completion: 'chat', vision: 'reads pictures', tools: 'works for agents', embedding: 'for searching files, not chat', thinking: 'thinks first, slower' };
 // a "thinking" model spends its answer on reasoning, and did badly as an agent in our tests
 const about1 = c => c.filter(x => !(x === 'tools' && c.includes('thinking'))).map(x => WHAT[x] || x).join(', ');
@@ -114,7 +114,7 @@ function draw(s) {
     say('#smem', past);
     text('#ssay', [low, past].filter(Boolean).join(' '));      // read out when it changes, not every second
     if (!choosing) for (const r of document.querySelectorAll('[name=use]')) r.checked = r.value === use;
-    show('#soff', choosing); show('#scode', !s.joined); show('#son', p.on && sharing); text('#pause', p.paused ? 'Resume' : 'Pause');
+    show('#soff', choosing); show('#scode', !s.joined); show('#pcnew', s.joined); show('#son', p.on && sharing); text('#pause', p.paused ? 'Resume' : 'Pause');
     say('#serr', p.error || shareErr);
     if (!$('#pcn').value) $('#pcn').value = s.pc_name;
   }
@@ -123,15 +123,16 @@ let shareErr = '', choosing = false;     // choosing: "Share it" is picked but n
 async function usePc(mode) { shareErr = (await call('use_pc', { mode, code: $('#code').value, name: $('#pcn').value })).error || ''; if (!shareErr) { choosing = false; $('#code').value = ''; } poll(); }
 for (const r of document.querySelectorAll('[name=use]')) r.onchange = () => { shareErr = ''; choosing = r.value === 'share'; if (choosing) draw(S); else usePc(r.value); };
 $('#unshare').onclick = () => { choosing = false; shareErr = ''; draw(S); };
-async function poll() { try { draw(await call('state')); } catch (e) {} }
-$('#local').onclick = async e => { e.target.disabled = true; text('#local', 'Starting…'); draw(await call('use_this_pc')); e.target.disabled = false; text('#local', 'Use AI on this PC'); };
-$('#group').onclick = () => { joining = true; draw(S); $('#jurl').focus(); };
+let turn = 0;      // a click changed things while this answer was on its way: then it's old, and would undo what the click shows
+async function poll() { const n = turn; try { const s = await call('state'); if (n === turn) draw(s); } catch (e) {} }
+$('#local').onclick = async e => { e.target.disabled = true; text('#local', 'Starting…'); const s = await call('use_this_pc'); turn++; draw(s); e.target.disabled = false; text('#local', 'Use AI on this PC'); };
+$('#group').onclick = () => { turn++; joining = true; draw(S); $('#jurl').focus(); };
 $('#jback').onclick = () => { joining = false; draw(S); };
 $('#jnew').onchange = e => { show('#jinvl', e.target.checked); text('#jgo', e.target.checked ? 'Make account and join' : 'Join'); };
 $('#jform').onsubmit = e => { e.preventDefault(); join(false); };
 async function join(acceptHttp) { say('#jerr', ''); show('#jask', false); show('#jrow', true); $('#jgo').disabled = true;
   let r; try { r = await call('join', { address: $('#jurl').value, name: $('#jname').value, password: $('#jpass').value, invite: $('#jinv').value, new: $('#jnew').checked, acceptHttp }); } catch (x) { r = { error: String(x) }; }
-  $('#jgo').disabled = false; if (r.ask) { text('#jaskt', r.ask); show('#jask', true); show('#jrow', false); $('#jno').focus(); } else if (r.error) say('#jerr', r.error); else { $('#jpass').value = ''; draw(r); } }
+  $('#jgo').disabled = false; if (r.ask) { text('#jaskt', r.ask); show('#jask', true); show('#jrow', false); $('#jno').focus(); } else if (r.error) say('#jerr', r.error); else { $('#jpass').value = ''; turn++; draw(r); } }
 $('#jyes').onclick = () => join(true); $('#jno').onclick = () => { show('#jask', false); show('#jrow', true); $('#jurl').focus(); };
 $('#lform').onsubmit = e => { e.preventDefault(); const t = $('#lname').value.trim(); if (!t) return;
   if (/\.gguf$/i.test(t) && !/^https?:|^(www\.)?(hf\.co|huggingface\.co)\//i.test(t)) return say('#lerr', 'For a file on this PC, press “Open a .gguf file…”.');
@@ -143,5 +144,5 @@ $('#dlx').onclick = () => call('stop_download');
 $('#share').onclick = () => usePc('share');
 $('#pause').onclick = async () => { await call('pause_sharing', { on: !S.pc.paused }); poll(); };
 $('#change').onclick = () => show('#sure', true); $('#no').onclick = () => show('#sure', false);
-$('#yes').onclick = async () => { show('#sure', false); draw(await call('change')); };
+$('#yes').onclick = async () => { show('#sure', false); const s = await call('change'); turn++; $('#pcn').value = ''; draw(s); };
 poll(); setInterval(() => { if (!document.hidden) poll(); }, 1000);

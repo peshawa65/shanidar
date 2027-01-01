@@ -112,6 +112,7 @@ progress { width: 100%; height: 8px; accent-color: var(--key); }
         <div id="scode"><label>Join code, if you have one<input type="text" id="code" placeholder="From the person who runs the group" autocomplete="off" spellcheck="false"></label>
         <p class="small">Without a code, this PC works only for you until the person who runs the group approves it.</p></div>
         <label>Name for this PC, shown to the group<input type="text" id="pcn" autocomplete="off" spellcheck="false" maxlength="64"></label>
+        <p class="small" id="pcnew" hidden>If you change the name, the person who runs the group has to approve this PC again.</p>
         <div class="row"><button id="share" class="main">Start sharing</button><button id="unshare">Cancel</button></div>
       </div>
       <div class="row" id="son" hidden><button id="pause"></button></div>
