@@ -15,7 +15,7 @@ from pathlib import Path
 
 import httpx
 
-from shanidar.runner import gguf, store, together
+from shanidar.runner import gguf, msvc, store, together
 
 IDLE_S = float(os.environ.get("SHANIDAR_RUNNER_IDLE_S", "300"))   # unload a model unused for this long
 START_TIMEOUT_S = float(os.environ.get("SHANIDAR_RUNNER_START_S", "300"))
@@ -29,6 +29,10 @@ _NO_RAM = ("bad allocation", "bad_alloc", "mem_buffer != null", "std::bad_alloc"
 
 class EngineError(Exception):
     pass
+
+
+class CantBegin(EngineError):
+    """Windows can't start the program at all (msvc.py). Not the graphics card's fault, and the CPU build couldn't start either."""
 
 
 class OutOfMemory(EngineError):
@@ -217,6 +221,8 @@ class Engine:
             raise EngineError(f"{name} is not downloaded on this PC (shanidar pull {name})")
         if not self.ISOLATED and not store.is_pinned(meta):
             raise EngineError(f"{name} is from outside Shanidar's own list, so it only runs inside the sandbox")
+        if why := msvc.problem():
+            raise CantBegin(why)
         d = store.model_path(name)
         model_file = next(d / f["path"] for f in meta["files"] if f["role"] == "model")
         mmproj = next((d / f["path"] for f in meta["files"] if f["role"] == "mmproj"), None)
@@ -247,8 +253,8 @@ class Engine:
         free = free_vram_mb()
         try:
             self._launch(name, meta, model_file, mmproj, backend, on_gpu=True)
-        except OutOfMemory:
-            raise                                          # on the CPU it would need even more
+        except (OutOfMemory, CantBegin):
+            raise                                          # on the CPU it would need even more, or can't start either
         except EngineError as e:
             # One honest retry on the CPU: slower, but it answers. The failure is remembered for this model, unless something else (a game, another
             # model) had taken the graphics memory: that passes.
@@ -328,11 +334,13 @@ class Engine:
         deadline, least = time.monotonic() + START_TIMEOUT_S, free_ram_mb()
         while time.monotonic() < deadline:
             least = min(least, free_ram_mb())
-            if self.proc.poll() is not None:
+            if (ended := self.proc.poll()) is not None:
                 err = "\n".join(list(self.errors)[-8:])
                 self.proc, self.model = None, None
                 if self.ended or least < low_ram_mb() or any(w in err.lower() for w in _NO_RAM):
                     raise OutOfMemory(f"this PC ran out of memory while loading {name} ({least} MB were free)")
+                if why := msvc.explain(ended):
+                    raise (CantBegin(why) if msvc.missing() else EngineError(f"llama-server can't start: {why}"))
                 raise EngineError(f"llama-server stopped while loading {name}:\n{err}")
             try:
                 if httpx.get(f"{self.url}/health", timeout=2).status_code == 200:

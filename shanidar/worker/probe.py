@@ -203,8 +203,8 @@ def runner_caps(caps: dict) -> None:
     """Add what Shanidar's own runner offers: the models downloaded with `shanidar pull` (and their abilities
     from the catalogue). A PC without Ollama can still answer chats this way."""
     try:
-        from shanidar.runner import catalog, sources, store
-        if (store.host_key(), store.pick_backend(driver=None)) not in catalog.LLAMA_BUILDS:
+        from shanidar.runner import catalog, msvc, sources, store
+        if (store.host_key(), store.pick_backend(driver=None)) not in catalog.LLAMA_BUILDS or msvc.missing():     # no model could start here
             return
         mine = store.list_models()
     except Exception:

@@ -53,6 +53,13 @@ else { Say "  Docker: not running. That's fine: it's optional, and only for othe
 try { Invoke-WebRequest "$($Url.TrimEnd('/'))/health" -UseBasicParsing -TimeoutSec 10 | Out-Null; Say "  Your group: reachable" 'Green' }
 catch { Say "Cannot reach $Url ($($_.Exception.Message)). Check the address (and Tailscale, if your group uses it)." 'Red'; exit 1 }
 
+# llama.cpp needs Microsoft's C++ runtime. Most PCs have it; a fresh Windows may not. We only say it: installing it needs administrator rights
+$system = if (Test-Path "$env:SystemRoot\Sysnative") { "$env:SystemRoot\Sysnative" } else { "$env:SystemRoot\System32" }
+if (@('MSVCP140.dll', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll') | Where-Object { -not (Test-Path (Join-Path $system $_)) }) {
+    Say "  A free part of Windows is missing, the Microsoft Visual C++ Redistributable. Without it, AI models can't run on this PC." 'Yellow'
+    Say '  Get it from Microsoft: https://aka.ms/vs/17/release/vc_redist.x64.exe (it asks for administrator rights). You can do that later too.' 'Yellow'
+}
+
 # 2. Install into its own folder ----------------------------------------------------------------------------
 $start = Join-Path $InstallDir 'start-worker.cmd'
 $short = Join-Path $InstallDir 'shanidar.cmd'

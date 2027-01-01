@@ -12,6 +12,8 @@ and how to stop at any time.
 - **uv**, a small tool that installs Python programs. On Windows: `winget install --id astral-sh.uv -e`, then
   open a **new** terminal. The installer tells you if it's missing.
 - **Free space:** about 0.3 GB for Shanidar and its engine. To answer AI questions, also 3.3 GB for the usual model.
+- On Windows: the **Microsoft Visual C++ Redistributable**. Most PCs have it. If yours doesn't, the installer and `worker status` say so; without it, no AI model can
+  run. Get it from Microsoft: https://aka.ms/vs/17/release/vc_redist.x64.exe. It asks for administrator rights; Shanidar never does, and doesn't start it for you.
 - Optional: **Docker**. You don't need it for AI questions. If it's running, other people's training jobs can run
   on your PC too (read "What runs on your PC" first).
 

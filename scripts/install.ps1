@@ -24,4 +24,11 @@ Write-Host ''
 Write-Host "Shanidar is installed in $bin" -ForegroundColor Green
 Write-Host 'Open a NEW terminal, go to a project''s folder and type:'
 Write-Host '  shanidar'
+$system = if (Test-Path "$env:SystemRoot\Sysnative") { "$env:SystemRoot\Sysnative" } else { "$env:SystemRoot\System32" }
+if (@('MSVCP140.dll', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll') | Where-Object { -not (Test-Path (Join-Path $system $_)) }) {
+    Write-Host ''
+    Write-Host 'One thing first: a free part of Windows is missing, the Microsoft Visual C++ Redistributable. Without it, AI models can''t run on this PC.' -ForegroundColor Yellow
+    Write-Host 'Get it from Microsoft: https://aka.ms/vs/17/release/vc_redist.x64.exe (it asks for administrator rights).' -ForegroundColor Yellow
+    Write-Host ''
+}
 Write-Host 'It asks before it downloads a model or changes a file. All commands: shanidar help all'

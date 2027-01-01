@@ -17,7 +17,7 @@ from pathlib import Path
 
 import httpx
 
-from shanidar.runner import catalog
+from shanidar.runner import catalog, msvc
 
 HOME = Path(os.environ.get("SHANIDAR_RUNNER_HOME", Path.home() / ".shanidar"))
 CHUNK = 1 << 20
@@ -228,6 +228,8 @@ def server_binary(backend: str | None = None, progress=None) -> Path:
     found = next(iter(root.rglob(exe)), None) if root.exists() else None
     if found and (root / ".complete").exists():
         return found
+    if host == "windows" and (why := msvc.problem()):        # said before hundreds of megabytes are downloaded
+        raise StoreError(why)
     dl = HOME / "llama" / "downloads"
     for name, size, sha in builds:
         a = fetch(catalog.LLAMA_URL + name, dl / name, size, sha, progress)

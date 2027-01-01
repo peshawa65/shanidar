@@ -46,8 +46,10 @@ def agent_args(action: str, home: Path, url: str, code: str | None, account: str
 def ai_jobs_line(cfg: dict, docker="probe") -> str:
     """Whether this PC can take AI jobs from other people, and why not if it can't."""
     try:
-        from shanidar.runner import ossandbox, sandbox, store
+        from shanidar.runner import msvc, ossandbox, sandbox, store
         from shanidar.worker import probe
+        if why := msvc.problem():
+            return f"AI jobs from others: no - {why}"
         d = probe.docker_info() if docker == "probe" else docker
         os_sb = ossandbox.status(run_if_stale=False)
         if not os_sb.get("ok") and ossandbox.SYSTEM == "linux":

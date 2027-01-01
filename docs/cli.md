@@ -15,6 +15,9 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/pes
 curl -fsSL https://raw.githubusercontent.com/peshawa65/shanidar/master/scripts/install.sh | sh
 ```
 
+On a fresh Windows, a free part may be missing that the AI engine needs: the **Microsoft Visual C++ Redistributable**. Shanidar tells you before it downloads a model.
+Get it from Microsoft: https://aka.ms/vs/17/release/vc_redist.x64.exe. It asks for administrator rights; Shanidar itself never does, and never starts that installer.
+
 Then open a **new** terminal. Run the same command again to update. Remove it with `uv tool uninstall shanidar`; your models stay in
 the folder `.shanidar` in your user folder until you delete it.
 

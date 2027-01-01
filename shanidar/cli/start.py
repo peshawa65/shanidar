@@ -169,6 +169,10 @@ def download(ui, name: str) -> bool:
 
 def choose_download(ui, tools: bool, chat: str | None = None) -> str | None:
     """`chat`: a model that is here already, but can only chat."""
+    from shanidar.runner import msvc
+    if why := msvc.problem():
+        ui.write(f"\n{why}\n")
+        return None
     names = offers(tools)
     if chat:
         if names:

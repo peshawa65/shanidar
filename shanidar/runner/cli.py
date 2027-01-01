@@ -12,7 +12,7 @@ import time
 import httpx
 
 from shanidar import plain
-from shanidar.runner import catalog, engine, sources, store
+from shanidar.runner import catalog, engine, msvc, sources, store
 
 
 def _bar(prefix: str):
@@ -66,6 +66,8 @@ def describe(found: dict) -> str:
 
 def pull(model: str, sha256: str | None = None, yes: bool = False, move: bool = False, ask=_ask) -> str:
     """From our catalogue: straight away. From anywhere else: show what it is first, and ask."""
+    if why := msvc.problem():
+        raise store.StoreError(why)
     found = None
     if catalog.canonical(model.strip().lower()) not in catalog.MODELS:
         try:
