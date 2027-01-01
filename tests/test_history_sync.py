@@ -65,7 +65,7 @@ def test_sync_is_incremental_and_picks_up_changes(env, tmp_path):
     rid = add_run(app, 2, "long task", steps=("step 1",), state="running")
     out = tmp_path / "copy"
     assert history_cmd.sync(AsUser(c, bob), out, "test")["agents"] == 1
-    assert history_cmd.sync(AsUser(c, bob), out, "test") == {"to": out, "agents": 0, "chats": 0}     # nothing new: nothing written
+    assert history_cmd.sync(AsUser(c, bob), out, "test") == {"to": out, "agents": 0, "saved-chats": 0, "chats": 0}     # nothing new: nothing written
     agents._add_step(app.state.db.conn, rid, "answer", content="done")                  # the run moved on
     second = add_run(app, 2, "another")
     r = history_cmd.sync(AsUser(c, bob), out, "test")

@@ -1,12 +1,15 @@
 """Backup and restore of the coordinator's data. Temp folders only: never the real data/."""
+import atexit
 import gc
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import zipfile
 from pathlib import Path
@@ -30,8 +33,22 @@ def never_the_real_data(tmp_path, monkeypatch):
     monkeypatch.setattr(backup, "DEFAULT_DIR", tmp_path / "default-backups")
 
 
+_SEEDS: list = []                        # [(folder, what is in it)]
+
+
 def seed(data: Path) -> dict:
-    """A small but real coordinator data folder, made through the app itself in a separate process that then
+    """A copy of one small but real coordinator data folder. Making it takes 4 seconds, so that happens once."""
+    if not _SEEDS:
+        made = Path(tempfile.mkdtemp(prefix="shanidar-test-seed-"))
+        atexit.register(shutil.rmtree, made, ignore_errors=True)
+        _SEEDS.append((made / "data", fresh(made / "data")))
+    folder, out = _SEEDS[0]
+    shutil.copytree(folder, data, dirs_exist_ok=True)
+    return dict(out)
+
+
+def fresh(data: Path) -> dict:
+    """Another coordinator, with keys of its own. Made through the app itself in a separate process that then
     exits, like a coordinator that was stopped (in this process, pool threads would keep connections open)."""
     code = ("import json, runpy, sys; from pathlib import Path; "
             "print(json.dumps(runpy.run_path(sys.argv[1])['_seed'](Path(sys.argv[2]))))")
@@ -321,7 +338,7 @@ def test_unsafe_targets_are_refused(tmp_path):
 def test_keep_only_deletes_archives_this_command_made_for_this_coordinator(tmp_path):
     data, other, out = tmp_path / "data", tmp_path / "other", tmp_path / "out"
     seed(data)
-    seed(other)
+    fresh(other)
     theirs = backup.create(other, out)["path"]                             # another coordinator, same folder
     bystanders = [out / "holiday.zip", out / "shanidar-backup-20200101-000000.zip", out / "notes.txt"]
     for p in bystanders:

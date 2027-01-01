@@ -40,15 +40,16 @@ def create_job(conn, user: dict, type_: str, spec: dict, requirements: dict, cla
     return row(conn.execute("SELECT * FROM jobs WHERE id = ?", (cur.lastrowid,)).fetchone())
 
 
-def clear_content(conn, storage, job_id: int) -> None:
+def clear_content(conn, storage, job_id: int, keep_turn: bool = False) -> None:
     """Remove what was in an ended job: its input, result, log, checkpoint and messages. The bare row stays (type, model, times, PC),
-    because credits and usage refer to it."""
+    because credits and usage refer to it. `keep_turn`: its text lives on in a saved chat, and with it the mark "shared for training"."""
     with tx(conn):
         j = row(conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone())
         spec = {"cleared": True, **({"model": j["spec"]["model"]} if (j["spec"] or {}).get("model") else {})}
         conn.execute("UPDATE jobs SET spec = ?, error = CASE WHEN error IS NULL THEN NULL ELSE 'removed' END WHERE id = ?", (json.dumps(spec), job_id))
         conn.execute("UPDATE events SET detail = NULL WHERE job_id = ? AND kind != 'submitted'", (job_id,))
-        conn.execute("DELETE FROM chat_turns WHERE job_id = ?", (job_id,))        # and with it the mark "shared for training"
+        if not keep_turn:
+            conn.execute("DELETE FROM chat_turns WHERE job_id = ?", (job_id,))    # and with it the mark "shared for training"
         storage.clear_job(job_id)
 
 

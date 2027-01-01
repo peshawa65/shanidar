@@ -17,7 +17,7 @@ import httpx
 
 from shanidar.coordinator import (agents, auth, files, gateway, groups, jobs, leases, ledger, plugins, providers,
                                   history, knowledge, onboarding, pilot, pulls)
-from shanidar.coordinator import access, bodylimit, contexts, logins, names, scheduler, shown, training, waiting
+from shanidar.coordinator import access, bodylimit, chats, contexts, logins, names, scheduler, shown, training, waiting
 from shanidar.coordinator.db import Database, log_event, now, row, tx
 from shanidar.coordinator.storage import Storage
 
@@ -142,15 +142,17 @@ def create_app(data_dir: Path | None = None, sweep: bool = True) -> FastAPI:
     async def lifespan(app: FastAPI):
         app.state.db = Database(data_dir / "shanidar.db")
         training.init(app.state.db.conn)
+        chats.init(app.state.db.conn)
         app.state.storage = Storage(data_dir)
         app.state.streams = {}  # job_id -> {"run", "text"}: live partial output, memory only
+        app.state.writers = {}  # chat id -> the task that reads a provider's answer for a saved chat (chats.follow)
         app.state.progress = {}  # job_id -> {"status", "completed", "total", "at"}: e.g. model download progress
         app.state.keybox = providers.KeyBox(data_dir)
         if not hasattr(app.state, "http"):  # tests may inject a mock transport before startup
             app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10))
         _bootstrap_admin(app.state.db.conn, data_dir)
         stop = threading.Event()
-        sweeper = threading.Thread(target=_sweeper, args=(app.state.db, app.state.storage, stop), daemon=True) if sweep else None
+        sweeper = threading.Thread(target=_sweeper, args=(app.state.db, app.state.storage, stop, app.state.streams), daemon=True) if sweep else None
         if sweeper:
             sweeper.start()
         yield
@@ -172,6 +174,7 @@ def create_app(data_dir: Path | None = None, sweep: bool = True) -> FastAPI:
     agents.register(app)  # autonomous agents; resumes running agents after a restart
     files.register(app)   # workspaces and files on trusted storage
     training.register(app)  # sharing chats for training: the notice, the marks, taking back (nothing is exported)
+    chats.register(app)     # saved chats
     return app
 
 
@@ -187,13 +190,14 @@ def _bootstrap_admin(conn, data_dir: Path) -> None:
 WAL_EMPTY_S = 60.0
 
 
-def _sweeper(db: Database, storage: Storage, stop: threading.Event) -> None:
+def _sweeper(db: Database, storage: Storage, stop: threading.Event, streams: dict) -> None:
     agents.init(db.conn)
     empty_at = 0.0
     while not stop.is_set():
         try:
             agents.clear_jobs(db.conn, storage)      # of deleted agent runs, once they have ended
             training.clear_deleted(db.conn, storage)  # the same for deleted chats
+            chats.sweep(db.conn, storage, streams)    # finished answers go into their chat, and out of their job
             requeued = leases.expire(db.conn, now())
             if requeued:
                 print(f"[sweeper] lease expired -> requeued/failed jobs {requeued}")
@@ -559,16 +563,17 @@ def _routes(app: FastAPI) -> None:
     @app.post("/worker/jobs/{job_id}/complete")
     def job_complete(job_id: int, body: Result, request: Request, w=Depends(auth.current_worker), conn=Depends(db),
                      st=Depends(storage)):
-        request.app.state.streams.pop(job_id, None)  # final text now lives in the stored result
         if not conn.execute("SELECT 1 FROM leases WHERE job_id = ? AND worker_id = ? AND status = 'active'",
                             (job_id, w["id"])).fetchone():
             raise HTTPException(409, "lease no longer held (expired or reassigned); result discarded")
         if bodylimit.too_deep(body.result):
             raise HTTPException(422, "the result is nested too deeply")
+        request.app.state.streams.pop(job_id, None)  # final text now lives in the stored result
         st.save_result(job_id, body.result)  # store before marking succeeded, so readers never see a gap
         out = leases.complete(conn, w, job_id, body.result, now(), st)
         if out is None:
             raise HTTPException(409, "lease no longer held (expired or reassigned); result discarded")
+        chats.settle(conn, st, request.app.state.streams, job_id=job_id)
         if body.result.get("ctx"):
             spec = row(conn.execute("SELECT type, spec FROM jobs WHERE id = ?", (job_id,)).fetchone())
             if spec["type"] == "chat":

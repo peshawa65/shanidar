@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from shanidar import config
-from shanidar.coordinator import access, anthropic_api, auth, groups, jobs, providers, scheduler, waiting
+from shanidar.coordinator import access, anthropic_api, auth, chats, groups, jobs, providers, scheduler, training, waiting
 from shanidar.coordinator.db import now, row, tx
 
 # Generation options passed through to Ollama on local/community routes (OpenAI name -> Ollama name).
@@ -444,6 +444,26 @@ def register(app: FastAPI) -> None:
             chain, wait_s = fallback_chain(conn, user, model_id, body)
         except ValueError as e:
             return _oai_error(400, str(e))
+        st, turn = request.app.state, None
+        if cid := training.named_chat(conn, request, user["id"]):
+            try:
+                turn = chats.begin(conn, st.storage, st.streams, cid, request.headers.get(chats.LENGTH_HEADER), messages)
+            except chats.Refused as e:
+                return _oai_error(e.status, str(e), e.kind)
+        request.state.turn = turn
+        try:
+            res = await _first_that_answers(request, user, body, chain, wait_s)
+        except chats.Refused as e:               # the chat was deleted at this moment: nothing was asked
+            return _oai_error(e.status, str(e), e.kind)
+        except BaseException:
+            if turn:
+                chats.drop(conn, turn)
+            raise
+        if turn and res.status_code >= 400:
+            chats.drop(conn, turn)               # only if no job was made; what a job couldn't do stays in the chat as failed
+        return res
+
+    async def _first_that_answers(request: Request, user: dict, body: dict, chain: list, wait_s: float):
         skipped: list[dict] = []
         for i, mid in enumerate(chain):
             r = providers.route(mid)
@@ -585,6 +605,9 @@ def register(app: FastAPI) -> None:
                     return Skip(f"{r.provider} returned {resp.status_code}")
                 return _oai_error(resp.status_code, f"{r.provider}: {detail[:500]}", "upstream_error")
 
+            if turn := _asked(request, r):
+                return StreamingResponse(chats.follow(request.app.state, turn, resp), media_type="text/event-stream", headers=route_headers)
+
             async def passthrough():
                 try:
                     async for chunk in resp.aiter_bytes():  # decoded (gzip etc.) — we don't forward content-encoding
@@ -608,10 +631,27 @@ def register(app: FastAPI) -> None:
         u = data.get("usage") or {}
         log_usage(conn, user["id"], "provider", r.provider, r.model, None,
                   u.get("prompt_tokens"), u.get("completion_tokens"), resp.status_code)
+        if resp.status_code < 400 and (turn := _asked(request, r)):
+            try:
+                said = data["choices"][0]["message"]
+                chats.heard_all(conn, turn, said.get("content") if isinstance(said.get("content"), str) else None, bool(said.get("tool_calls")))
+            except (KeyError, IndexError, TypeError, AttributeError):
+                chats.heard_all(conn, turn, None, False)
         if skipped and isinstance(data, dict):
             data["shanidar"] = {"route": "provider", "provider": r.provider, "model": f"{r.provider}/{r.model}",
                                 "skipped": skipped}
         return JSONResponse(data, status_code=resp.status_code, headers=route_headers)
+
+    def _asked(request: Request, r: providers.Route):
+        """A provider has begun to answer. In a saved chat: the turn, with the question stored."""
+        if turn := getattr(request.state, "turn", None):
+            conn = request.app.state.db.conn
+            try:
+                with tx(conn):
+                    chats.attach(conn, turn, None, f"{r.provider}/{r.model}", r.kind)
+            except chats.Refused:                # the chat was deleted at this moment. The provider is answering already: pass it on, save nothing
+                return None
+        return turn
 
     async def _run_on_workers(request: Request, user: dict, r: providers.Route, model_id: str, body: dict,
                               wait_s: float | None = None, skipped: list | None = None):
@@ -686,12 +726,18 @@ def register(app: FastAPI) -> None:
         tools = body.get("tools")
         if tools and body.get("tool_choice") != "none":
             spec["tools"] = tools  # Ollama takes the OpenAI function-tool schema as-is
-        from shanidar.coordinator import training
-        chat = training.named_chat(conn, request, user["id"])
+        turn, st = getattr(request.state, "turn", None), request.app.state
+        chat = turn.chat if turn else None
         may_share = chat is not None and training.candidate(conn, request.app.state.storage, chat, r, spec)
-        job = jobs.create_job(conn, user, "chat", spec, req, "private" if private else "public")
-        if chat:
-            training.note(conn, chat, job["id"], may_share)
+        def belongs(job_id: int) -> None:
+            chats.attach(conn, turn, job_id, model_id, r.kind)
+            training.note(conn, chat, job_id, may_share)
+        linked = jobs.on_created.set(belongs) if turn else None
+        try:
+            job = jobs.create_job(conn, user, "chat", spec, req, "private" if private else "public")
+        finally:
+            if linked:
+                jobs.on_created.reset(linked)
         cid, route_tag = f"chatcmpl-{job['id']}", f"{r.kind}:job-{job['id']}"
         if can_skip:
             deadline = time.monotonic() + wait_s
@@ -709,7 +755,17 @@ def register(app: FastAPI) -> None:
                 **(low_memory_warning(conn, user["id"], r.model, "chat") if r.kind == providers.LOCAL else {})}
 
         def shared(final: dict) -> dict:
-            return {"shared_for_training": training.settle(conn, final)} if chat else {}
+            if not chat:
+                return {}
+            chats.settle(conn, st.storage, st.streams, chat)
+            return {"shared_for_training": training.is_shared(conn, job["id"]), "chat": {"id": chat, "length": chats.length(conn, chat)}}
+
+        def gone() -> None:
+            """Nobody waits for this answer any more. In a saved chat it is finished anyway, unless the page is too old to say Stop in another way."""
+            if not (turn and turn.goes_on):
+                if turn:
+                    chats.stop(conn, st.streams, job["id"], "cancelled: the client disconnected")
+                cancel_abandoned(conn, job["id"])
 
         page = request.headers.get("x-shanidar-status") == "1"        # our web page: it is told why an answer waits, and can start it again
 
@@ -719,7 +775,7 @@ def register(app: FastAPI) -> None:
                     async for piece in _sse_body():
                         yield piece
                 finally:  # client closed the stream (or follow saw it disconnect): free the worker
-                    cancel_abandoned(conn, job["id"])
+                    gone()
 
             async def _sse_body():
                 sent_any = restarted = False
@@ -769,7 +825,7 @@ def register(app: FastAPI) -> None:
             if kind == "done":
                 final = data
         if final is None:
-            cancel_abandoned(conn, job["id"])
+            gone()
             return _oai_error(499, "client disconnected")
         _finish_usage(conn, user, r, job["id"], final)
         if final["state"] != "succeeded":

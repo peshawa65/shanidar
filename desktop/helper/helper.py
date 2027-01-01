@@ -73,6 +73,7 @@ class Gateway:
     def start(self, port: int | None = None, timeout: float = 30) -> int:
         import uvicorn
         from shanidar.coordinator.app import create_app
+        os.environ["SHANIDAR_PLACE"] = "this_pc"        # the page then says "Saved on this PC", not "on this group's server"
         app = create_app(self.home)
 
         @app.middleware("http")

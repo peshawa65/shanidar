@@ -15,7 +15,6 @@ A message is shared only if ALL of this is true (candidate() and settle()). When
   GET    /training               the notice, your own state and counts
   POST   /training/choice        {version, sharing}
   GET    /training/chats         your own shared chats; DELETE takes all back, DELETE /training/chats/{id} one
-  POST   /chats                  {share}: open a chat. DELETE /chats/{id} removes what was in it
   GET    /admin/training         counts only; PUT {on} is the switch for the whole group
 """
 import secrets
@@ -64,7 +63,7 @@ CREATE TABLE IF NOT EXISTS training_group (      -- one row: the host's switch
     after_choice INTEGER NOT NULL                -- choices up to this one were made before it was last switched off: ask again
 );
 INSERT OR IGNORE INTO training_group VALUES (1, 1, 0);
-CREATE TABLE IF NOT EXISTS chats (               -- chats opened on the web page. What was said stays in the jobs, not here
+CREATE TABLE IF NOT EXISTS chats (               -- chats opened on the web page. What was said is in chat_messages (chats.py)
     id TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id),
     created_at REAL NOT NULL,
@@ -124,7 +123,10 @@ def named_chat(conn, request: Request, user_id: int) -> str | None:
     from shanidar.coordinator import gateway
     if request.scope.get("path") != "/v1/chat/completions" or gateway.PRIVATE_SCOPE_KEY in request.scope:
         return None                                  # the Anthropic-style route; an agent or Knowledge, inside the server
-    cid = request.headers.get(CHAT_HEADER)
+    return own_chat(conn, request.headers.get(CHAT_HEADER), user_id)
+
+
+def own_chat(conn, cid: str | None, user_id: int) -> str | None:
     ok = cid and conn.execute("SELECT 1 FROM chats WHERE id = ? AND user_id = ? AND deleted = 0", (cid, user_id)).fetchone()
     return cid if ok else None
 
@@ -139,21 +141,18 @@ def candidate(conn, storage, cid: str, route: providers.Route, spec: dict) -> bo
     msgs = spec["messages"]
     if c is None or c["share_version"] != VERSION or route.kind != providers.COMMUNITY or spec.get("tools") or not _plain(msgs[-1], "user"):
         return False
-    last = conn.execute("SELECT t.job_id, j.spec FROM chat_turns t JOIN jobs j ON j.id = t.job_id WHERE t.chat_id = ? AND t.shared_at IS NOT NULL"
-                        " ORDER BY t.job_id DESC LIMIT 1", (cid,)).fetchone()
-    if last is None:
-        return len(msgs) == 1
-    asked = (row(last)["spec"] or {}).get("messages")
-    answer = ((storage.load_result(last["job_id"]) or {}).get("message") or {}).get("content")
-    return (isinstance(asked, list) and isinstance(answer, str) and len(msgs) == len(asked) + 2 and msgs[:len(asked)] == asked
-            and _plain(msgs[-2], "assistant") and msgs[-2]["content"].strip() == answer.strip())
+    shared = conn.execute("SELECT q.text AS question, a.text AS answer FROM chat_turns t LEFT JOIN chat_messages a ON a.job_id = t.job_id AND a.chat_id = t.chat_id "
+                          "LEFT JOIN chat_messages q ON q.chat_id = a.chat_id AND q.n = a.n - 1 WHERE t.chat_id = ? AND t.shared_at IS NOT NULL ORDER BY t.job_id", (cid,)).fetchall()
+    if len(msgs) != 2 * len(shared) + 1:
+        return False
+    return all(isinstance(s["question"], str) and isinstance(s["answer"], str) and _plain(q, "user") and q["content"] == s["question"]
+               and _plain(a, "assistant") and a["content"].strip() == s["answer"].strip() for s, q, a in zip(shared, msgs[::2], msgs[1::2]))
 
 
 def note(conn, cid: str, job_id: int, is_candidate: bool) -> None:
-    """Every job of a chat is noted, shared or not, so that deleting the chat finds them all."""
-    if not conn.execute("INSERT OR IGNORE INTO chat_turns(job_id, chat_id, candidate) SELECT ?, id, ? FROM chats WHERE id = ? AND deleted = 0",
-                        (job_id, int(is_candidate), cid)).rowcount:
-        groups.cancel(conn, job_id, "its chat was deleted")               # in the same moment, in another tab
+    """Every job of a chat is noted, shared or not, so that deleting the chat finds them all. Inside the transaction that makes the job, after
+    chats.attach has found the chat still there."""
+    conn.execute("INSERT OR IGNORE INTO chat_turns(job_id, chat_id, candidate) VALUES (?,?,?)", (job_id, cid, int(is_candidate)))
 
 
 def settle(conn, job: dict) -> bool:
@@ -164,6 +163,17 @@ def settle(conn, job: dict) -> bool:
     return conn.execute("UPDATE chat_turns SET shared_at = ?, shared_version = ? WHERE job_id = ? AND candidate = 1 AND shared_at IS NULL AND EXISTS "
                         "(SELECT 1 FROM chats WHERE id = chat_id AND share_version = ? AND deleted = 0)",
                         (now(), VERSION, job["id"], VERSION)).rowcount == 1
+
+
+def goes_on_shared(conn, chat) -> bool:
+    """Could the next message of this chat be shared? Every request repeats what was said before, so only if all of that is shared."""
+    from shanidar.coordinator import chats
+    marked = conn.execute("SELECT COUNT(*) FROM chat_turns WHERE chat_id = ? AND shared_at IS NOT NULL", (chat["id"],)).fetchone()[0]
+    return enabled(conn) and chat["share_version"] == VERSION and state(conn, chat["user_id"]) == "on" and chats.length(conn, chat["id"]) == 2 * marked
+
+
+def is_shared(conn, job_id: int) -> bool:
+    return conn.execute("SELECT 1 FROM chat_turns WHERE job_id = ? AND shared_at IS NOT NULL", (job_id,)).fetchone() is not None
 
 
 # ---------- taking back, deleting ----------
@@ -187,6 +197,7 @@ def delete_chat(conn, storage, user_id: int, cid: str) -> dict:
                             (cid, user_id)).rowcount:
             raise HTTPException(404, "chat not found")
         conn.execute("UPDATE chat_turns SET shared_at = NULL, shared_version = NULL WHERE chat_id = ?", (cid,))
+        conn.execute("DELETE FROM chat_messages WHERE chat_id = ?", (cid,))
     for t in conn.execute("SELECT job_id FROM chat_turns WHERE chat_id = ?", (cid,)).fetchall():
         groups.cancel(conn, t["job_id"], "its chat was deleted")          # does nothing if it has ended
     cleared = clear_deleted(conn, storage, cid)
@@ -213,6 +224,7 @@ def clear_deleted(conn, storage, cid: str | None = None) -> int:
 def forget_user(conn, user_id: int) -> None:
     """For deleting an account (not built yet). Call it inside that transaction. The jobs themselves are the caller's to clear."""
     conn.execute("DELETE FROM chat_turns WHERE chat_id IN (SELECT id FROM chats WHERE user_id = ?)", (user_id,))
+    conn.execute("DELETE FROM chat_messages WHERE chat_id IN (SELECT id FROM chats WHERE user_id = ?)", (user_id,))
     conn.execute("DELETE FROM chats WHERE user_id = ?", (user_id,))
     conn.execute("DELETE FROM training_choices WHERE user_id = ?", (user_id,))
 
@@ -244,10 +256,6 @@ def switch_group(conn, on: bool, remove_marks: bool) -> None:
 class Choice(BaseModel):
     version: int
     sharing: bool
-
-
-class NewChat(BaseModel):
-    share: bool = True
 
 
 class GroupSwitch(BaseModel):
@@ -293,8 +301,9 @@ def register(app: FastAPI) -> None:
                 "SELECT c.id, c.created_at, COUNT(*) AS messages, MIN(t.job_id) AS first FROM chats c JOIN chat_turns t ON t.chat_id = c.id "
                 "WHERE c.user_id = ? AND t.shared_at IS NOT NULL GROUP BY c.id ORDER BY c.created_at DESC LIMIT 500", (user["id"],)).fetchall():
             spec = row(conn_of(request).execute("SELECT spec FROM jobs WHERE id = ?", (r["first"],)).fetchone())["spec"]
+            asked = conn_of(request).execute("SELECT text FROM chat_messages WHERE chat_id = ? AND role = 'user' ORDER BY n LIMIT 1", (r["id"],)).fetchone()
             out.append({"id": r["id"], "created_at": r["created_at"], "messages": r["messages"], "model": spec.get("model"),
-                        "starts": ((spec.get("messages") or [{}])[0].get("content") or "")[:120]})
+                        "starts": ((asked and asked["text"]) or (spec.get("messages") or [{}])[0].get("content") or "")[:120]})
         return out
 
     @app.delete("/training/chats")
@@ -304,14 +313,6 @@ def register(app: FastAPI) -> None:
     @app.delete("/training/chats/{cid}")
     def take_one_back(cid: str, request: Request, user=user_dep):
         return {"taken_back": take_back(conn_of(request), user["id"], cid)}
-
-    @app.post("/chats")
-    def new_chat(body: NewChat, request: Request, user=user_dep):
-        return open_chat(conn_of(request), user["id"], body.share)
-
-    @app.delete("/chats/{cid}")
-    def remove_chat(cid: str, request: Request, user=user_dep):
-        return delete_chat(conn_of(request), request.app.state.storage, user["id"], cid)
 
     @app.get("/admin/training")
     def group_counts(request: Request, user=user_dep):

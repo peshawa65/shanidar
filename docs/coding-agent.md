@@ -87,7 +87,8 @@ shanidar code --no-save         # don't save this one
 
 ## Where things run
 
-- **The model** runs where the model name says: `local/…` on your own PC (free, private; the default),
+- **The model** runs where the model name says: `local/…` on your own PC (free; the default. With plain `shanidar` the
+  text stays on this PC; if you work through a group's server, it passes through that server and is stored there),
   `community/…` on other people's PCs, `<provider>/…` with your own API key.
 - **The tools always run here, in the CLI, on your PC.** The coordinator and workers only ever see the
   conversation text (what the model asked for and what the tools returned), never your disk.

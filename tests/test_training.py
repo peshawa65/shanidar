@@ -282,7 +282,7 @@ def test_deleting_a_chat_removes_its_marks_and_what_was_said(e):
     e.talk(other, [], "stays")
     r = e.c.delete(f"/chats/{chat}", headers=e.dana).json()
     assert r == {"id": chat, "deleted": True, "cleared_jobs": 2, "jobs_cleared_when_they_end": 0}
-    left = json.dumps(e.c.get("/jobs", headers=e.dana).json()) + json.dumps(e.c.get("/history/chats", headers=e.dana).json())
+    left = "".join(e.c.get(p, headers=e.dana).text for p in ("/jobs", "/history/chats", "/history/saved-chats"))
     assert "a secret" not in left and "on my own PC" not in left and "stays" in left
     assert e.marks() == 1 and e.c.delete(f"/chats/{chat}", headers=e.dana).status_code == 404
     assert "shared_for_training" not in e.say(Q, chat)["shanidar"]
@@ -333,7 +333,7 @@ def test_the_group_switch_removes_every_mark_and_everyone_is_asked_again(e):
     assert e.c.put("/admin/training", json={"on": False, "remove_marks": True}, headers=e.admin).json()["on"] is False
     assert e.marks() == 0 and e.mine() == {"enabled": False} and e.agree().status_code == 409
     assert not e.talk(chat, h, "two") and not e.talk(e.open(), [], "new")
-    assert "one" in json.dumps(e.c.get("/history/chats", headers=e.dana).json())                    # the chat itself stays
+    assert "one" in json.dumps(e.c.get("/history/saved-chats", headers=e.dana).json())                    # the chat itself stays
     e.c.put("/admin/training", json={"on": True}, headers=e.admin)
     assert e.mine()["state"] == "not_asked" and not e.talk(e.open(), [], "still not")
     e.agree()

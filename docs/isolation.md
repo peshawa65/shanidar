@@ -191,6 +191,16 @@ What this does **not** cover:
 - Operating-system features outside our control (swap/page file, crash dumps, backup software) could keep
   fragments of memory.
 
+## Your saved chats
+
+Chats on the web page are saved on the group's server, in its database, so you can open them on any device: chats with community models, with models on
+your own PC, and with your own API key. Pictures and answers about your documents aren't saved there; the chat shows that something is missing. Only you can
+open your chats in Shanidar, not the person who runs the group either. But whoever runs the server could read its database, and its backups contain the chats too.
+
+To answer, a job needs the whole conversation. Its text is removed from the job about half a minute after the answer, and then only the chat has it. You can delete
+one chat or all of them at any time. Backups made before that keep them until they are deleted. The computer that answers has the text in memory while it works,
+and a provider you use with your own key has rules of its own.
+
 ## Your own copy of your history
 
 Chats and agent runs are kept on the coordinator. To keep your own copy on your PC as well:
@@ -200,8 +210,8 @@ shanidar agents sync                 # into ~/.shanidar/history (Windows: C:\Use
 shanidar agents sync --to D:\my-ai-history
 ```
 
-It downloads every agent run, with all its steps, and every finished chat, as one JSON file each
-(`agents/run-<id>.json`, `chats/chat-<id>.json`). Run it again any time: it only fetches what is new or has
+It downloads every agent run, with all its steps, and every chat, as one JSON file each (`agents/run-<id>.json`, `saved-chats/chat-<id>.json`).
+Requests from programs that belong to no chat go into `chats/chat-<id>.json`. Run it again any time: it only fetches what is new or has
 changed since last time, including runs that were still going. The files are readable by your account only.
-You only ever get **your own** history (an admin's sync is also just their own). Chats sent straight to a
-provider with your own key go from the coordinator to the provider and aren't stored, so they aren't in it.
+You only ever get **your own** history (an admin's sync is also just their own). What a program
+sends to a provider with your own key, outside a chat, isn't stored, so it isn't in it. A chat you delete in the group stays in your copy.

@@ -508,7 +508,22 @@ def register(app: FastAPI) -> None:
         if c["state"] in ("new",) or not conn.execute("SELECT 1 FROM knowledge_chunks WHERE collection_id = ? LIMIT 1",
                                                        (cid,)).fetchone():
             raise HTTPException(409, "this collection has nothing indexed yet: index it first")
+        from shanidar.coordinator import chats, training
+        st, turn = request.app.state, None
+        if chat := training.own_chat(conn, request.headers.get(training.CHAT_HEADER), user["id"]):
+            try:
+                turn = chats.begin(conn, st.storage, st.streams, chat, request.headers.get(chats.LENGTH_HEADER), [{"role": "user", "content": body.question}])
+            except chats.Refused as e:
+                raise HTTPException(e.status, str(e), headers={"X-Shanidar-Error": e.kind})
         try:
-            return await ask(request.app, user, cid, body.question, body.top_k, body.model)
-        except KnowledgeError as e:
-            raise HTTPException(502, str(e))
+            out = await ask(request.app, user, cid, body.question, body.top_k, body.model)
+        except BaseException as e:
+            if turn:
+                chats.drop(conn, turn)
+            if isinstance(e, KnowledgeError):
+                raise HTTPException(502, str(e))
+            raise
+        if turn:
+            chats.not_saved(conn, turn, out.get("model"), "documents")
+            out["chat"] = {"id": chat, "length": chats.length(conn, chat)}
+        return out

@@ -205,12 +205,39 @@ details.adv .dlg-sub { display: grid; grid-template-columns: repeat(2, minmax(0,
 
 /* ===== chat ===== */
 #view-chat.on { display: flex; flex-direction: column; height: 100vh; height: 100dvh; max-width: none; padding-top: var(--s4); padding-bottom: var(--s4); }
-#view-chat > .chat-col { flex: none; }
+.chat-main { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; }
+.chat-main > .chat-col { flex: none; }
+#chats { display: flex; flex-direction: column; gap: var(--s3); min-height: 0; }
+#chats .ch-find { display: flex; gap: var(--s2); } #chats .ch-find input { min-width: 0; }
+#ch-rows { overflow-y: auto; overscroll-behavior: contain; min-height: 0; flex: 1 1 auto; }
+#ch-rows h3 { font: 500 var(--t-xs)/1 var(--f-body); color: var(--muted); padding: var(--s3) var(--s2) var(--s2); }
+#ch-rows ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+#ch-rows a { display: grid; gap: 2px; padding: 7px var(--s2); border-radius: var(--r-sm); color: var(--fg); text-decoration: none; }
+#ch-rows a:hover { background: var(--sunk); } #ch-rows a[aria-current] { background: var(--sunk); font-weight: 600; }
+#ch-rows a b { font-weight: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#ch-rows a span { font-size: var(--t-xs); font-weight: 400; color: var(--muted); }
+#ch-rows li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; border-radius: var(--r-sm); }
+#ch-rows .ch-more { border: 0; background: none; color: var(--muted); width: 30px; height: 34px; border-radius: var(--r-sm); font: 600 16px/1 var(--f-body); cursor: pointer; } #ch-rows .ch-more:hover, #ch-rows .ch-more[aria-expanded="true"] { background: var(--sunk); color: var(--fg); }
+#ch-rows .ch-do { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--s2); padding: var(--s1) var(--s2) var(--s2); } #ch-rows .ch-do .btn { margin: 0; } #ch-rows .ch-do input { flex: 1 1 100%; min-width: 0; }
+#ch-all { align-self: flex-start; }
+#ch-rows > p { font-size: var(--t-sm); color: var(--muted); padding: var(--s3) var(--s2); } #ch-rows .btn { margin: var(--s2); }
+#chats-dialog #chats { padding: var(--s4) var(--s5) var(--s5); } #chats-dialog #ch-rows { overflow: visible; }
+@media (max-width: 1199px) {
+  #ch-rows a { min-height: 44px; align-content: center; } #ch-rows .ch-more { width: 44px; height: 44px; } #ch-rows .ch-do .btn, #ch-all, #chats-dialog [data-close], .chat-top .btn { min-height: 40px; }
+}
+@media (max-width: 520px) { #chats-dialog { width: 100vw; max-width: none; height: 100dvh; max-height: none; border-radius: 0; } #chats-dialog #chats { padding-inline: var(--s4); padding-bottom: max(var(--s5), env(safe-area-inset-bottom, 0px)); } }
+.chat-note .linkish { font-weight: 500; }
+@media (max-width: 520px) { .calm #tr-list { display: none; } .calm .tr-line { gap: 0 var(--s3); } .chat-note .linkish { min-height: 32px; } }
+@media (min-width: 1200px) {
+  #view-chat.on.with-list { flex-direction: row; gap: var(--s5); padding-inline-start: 0; }
+  #view-chat > #chats { flex: none; width: 260px; border-inline-end: 1px solid var(--line); padding-inline: var(--s3); margin-block: calc(-1 * var(--s4)); padding-block: var(--s4); }
+}
 .main:has(#view-chat.on) { display: flex; flex-direction: column; height: 100dvh; }      /* a notice above takes its room from the chat, not from the box to type in */
 .main:has(#view-chat.on) > :not(#view-chat) { flex: none; }
 .main:has(#view-chat.on) > #view-chat.on { flex: 1 1 0; min-height: 0; height: auto; }
 .chat-col { width: 100%; max-width: 760px; margin-inline: auto; }
-.chat-top { display: flex; justify-content: flex-end; min-height: 30px; }
+.chat-top { display: flex; justify-content: flex-end; gap: var(--s1); min-height: 30px; }
+.chat-top #ch-open { margin-inline-end: auto; }
 .log { flex: 1 1 0; min-height: 0; overflow-y: auto; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 28px); mask-image: linear-gradient(to bottom, transparent 0, #000 28px); }
 .log-inner { display: flex; flex-direction: column; gap: var(--s6); padding-block: var(--s5) var(--s6); min-height: 100%; }
 .welcome { margin: auto; text-align: center; display: grid; gap: var(--s3); justify-items: center; padding-block: var(--s6); }
@@ -869,7 +896,13 @@ td.what { min-width: 10rem; }
     <div class="note-warn" id="acct-note" role="status" hidden></div>
 
     <section class="view" id="view-chat" aria-label="Chat">
-      <div class="chat-col chat-top"><button class="btn ghost sm" type="button" id="delchat" hidden><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg>Delete this chat</button><button class="btn ghost sm" type="button" id="newchat" hidden><svg class="ico" aria-hidden="true"><use href="#i-new"/></svg>New chat</button></div>
+      <nav id="chats" aria-label="Your chats" hidden>
+        <div class="ch-find"><input type="search" id="ch-q" placeholder="Search titles" aria-label="Search the titles of your chats" autocomplete="off" spellcheck="false" maxlength="120"></div>
+        <div id="ch-rows"></div>
+        <button class="btn ghost sm" type="button" id="ch-all" hidden>Delete all chats…</button>
+      </nav>
+      <div class="chat-main">
+      <div class="chat-col chat-top"><button class="btn ghost sm" type="button" id="ch-open" hidden><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg>Your chats</button><button class="btn ghost sm" type="button" id="delchat" hidden><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg>Delete this chat</button><button class="btn ghost sm" type="button" id="newchat" hidden><svg class="ico" aria-hidden="true"><use href="#i-new"/></svg>New chat</button></div>
       <div class="log" id="log"><div class="chat-col log-inner" id="log-inner" aria-live="polite"></div></div>
       <div class="chat-col">
         <div class="composer">
@@ -887,7 +920,8 @@ td.what { min-width: 10rem; }
           <button class="linkish" type="button" id="tr-one" hidden></button>
           <button class="linkish" type="button" id="tr-list" hidden>Your shared chats</button>
         </div>
-        <p class="chat-note">Answers can be wrong. Community models run on members' computers, so don't share private information with them.</p>
+        <p class="chat-note"><span id="facts">Answers can be wrong. Community models run on members' computers, so don't share private information with them.</span> <button class="linkish" type="button" id="facts-more" aria-controls="facts" hidden>More</button></p>
+      </div>
       </div>
     </section>
 
@@ -1122,6 +1156,9 @@ td.what { min-width: 10rem; }
   </form>
 </dialog>
 
+<dialog id="chats-dialog" aria-labelledby="chats-title">
+  <div class="dlg-head"><h2 id="chats-title" tabindex="-1">Your chats</h2><button class="btn ghost" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+</dialog>
 <dialog id="tr-dialog" aria-labelledby="tr-d-title">
   <div class="dlg-head"><div><h2 id="tr-d-title" tabindex="-1">Your shared chats</h2><p>“Stop sharing” removes the mark at once. The chat itself stays. Nothing shared is used for training yet.</p></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div id="tr-list-rows"></div>
@@ -1452,8 +1489,9 @@ const VIEWS = ['chat', 'labs', 'agents', 'files', 'knowledge', 'plugins', 'jobs'
 const TITLES = { labs: 'Labs', agents: 'Agents', files: 'Files', knowledge: 'Knowledge', plugins: 'Plugins', jobs: 'Jobs', network: 'Computers', credits: 'Credits', connections: 'Connections' };
 let view = 'chat';
 function route() {
-  const h = location.hash.slice(1);
+  const h = location.hash.slice(1), one = /^chat\/([\w-]{1,80})$/.exec(h);
   view = VIEWS.includes(h) ? h : 'chat';
+  if (one || h === 'chat') goToChat(one?.[1] || '');
   $$('.view').forEach(v => v.classList.toggle('on', v.id === 'view-' + view));
   $$('[data-view]').forEach(a => a.dataset.view === view ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   document.title = (TITLES[view] ? TITLES[view] + ' · ' : '') + 'Shanidar';
@@ -1560,7 +1598,7 @@ $('#authform').addEventListener('submit', async e => {
 /* The sign-in ends on the server too. If it can't be reached, it ends here, and there by itself after a long time without use. */
 const logout = () => {
   if (KEY) fetch('/auth/logout', { method: 'POST', keepalive: true, headers: { Authorization: 'Bearer ' + KEY } }).catch(() => {});
-  setKey(''); $$('dialog[open]').forEach(d => d.close()); $('#acct-note').hidden = true; newChat(); setMode('login'); showAuth();
+  setKey(''); $$('dialog[open]').forEach(d => d.close()); $('#acct-note').hidden = true; newChat(); forgetChats(); setMode('login'); showAuth();
 };
 $('#logout').onclick = logout; $('#logout-sm').onclick = logout;
 
@@ -1662,7 +1700,7 @@ let noModels = false;
 const MARK_NOTE = 'Volunteers’ computers are only for students and researchers for now.';
 /* Sharing chats for training. The server decides what is shared (training.py); the page only shows what it says. */
 let TR;                      // GET /training. undefined: not loaded yet
-let CHAT = null;             // this chat on the server: {id, may, shared: how many messages}
+let CHAT = null;             // this chat on the server: {id, may (undefined: the server didn't say), shared: how many messages, length: how many it has saved}
 let keepOut = false;         // "Don't share this one", before the first message
 /* Every message sends the whole chat. So what came from someone's own PC, own key or documents would go along when another model answers next. */
 const KEPT = new Set();      // where private parts of this chat came from: 'pc', 'documents' or the name of a provider
@@ -1680,6 +1718,246 @@ function askToLeave(model, parts, given) {
     html: `<p>The model you chose gets the <b>whole chat so far</b>, also the parts with ${esc(names.join(' and '))}.</p><p>${to === 'community' ? 'It runs on a computer in the group, which may be a volunteer’s. The owner of that computer could see the text while it works on it.' : `It runs at ${esc(to)}, with your own key.`}</p><p class="faint" style="font-size:var(--t-sm)">In a new chat, only your next message is sent.</p>`,
     onNo: () => { newChat(); if (given) $('#prompt').focus(); else send(); },
     run: async () => { AGREED.add(to); setTimeout(() => send(given), 0); } });
+}
+/* Saved chats. The server saves them (chats.py); the page lists, opens and continues them. */
+let SAVES = null;            // GET /chats/info. null: this server doesn't save chats, and then nothing here shows
+let TURN = null;             // the answer being written: {ctl, chat, saved, left: the person went to another chat, stopped}
+let WANT = null;             // the chat in the address that isn't open yet. '': a new one
+const kindOf = m => m.startsWith('local/') ? 'local' : m.startsWith('community/') ? 'community' : m.startsWith('knowledge:') ? 'documents' : 'provider';
+/* The one place that says whether this text is saved. What is saved is the server's answer, not the page's. */
+const isSaved = m => !!SAVES?.saved_kinds.includes(kindOf(m));
+const notSavedWhy = kind => kind === 'provider' ? 'they used your own API key' : kind === 'documents' ? 'they were about your documents' : 'the server doesn’t keep them';
+/* What happens with the text. In full before the first message and behind "More"; short while a chat goes on. */
+let factsOpen = false;
+function renderSaving() {
+  const m = $('#model').value, kind = kindOf(m), here = SAVES?.place === 'this_pc', who = iso(m.split('/')[0]), chat = $('.chat-main'), started = !!history.length || !!TURN || !!inner.querySelector('.msg-user');
+  const known = SAVES && m && !trAsks(), saved = isSaved(m) && CHAT !== false, short = known && started && !factsOpen;
+  const full = !known ? '' : CHAT === false ? 'This chat isn’t saved: the server couldn’t open one.'
+    : !saved ? (kind === 'provider' ? 'Not saved: this model uses your own API key.' : kind === 'documents' ? 'Not saved: questions about your documents.' : 'Not saved.')
+    : (here ? 'Saved on this PC.' : kind === 'local' ? 'Saved on this group’s server, although the model runs on your own PC. Whoever runs the group could read it.' : 'Saved on this group’s server. Whoever runs the group could read it.')
+      + (kind === 'provider' ? ` ${who} gets the text too and has its own rules.` : '');
+  const brief = !saved ? 'Not saved.' : (here ? 'Saved on this PC' : 'Saved on this group’s server (its host could read it)') + (kind === 'provider' ? `. ${who} gets it too.` : '.');
+  const others = !known || (kind === 'community' && !here) ? ' Community models run on members’ computers, so don’t share private information with them.' : '';
+  const t = (short ? brief + ' Answers can be wrong.' : `${full} Answers can be wrong.${others}`).trim(), f = $('#facts'), b = $('#facts-more');
+  if (f.textContent !== t) f.textContent = t;
+  b.hidden = !known || !started; b.textContent = factsOpen ? 'Less' : 'More'; b.setAttribute('aria-expanded', factsOpen); b.setAttribute('aria-label', factsOpen ? 'Less about what happens with your text' : 'More about what happens with your text');
+  chat.classList.toggle('calm', !!short); sayOnce('saving', known ? brief : '', !known || !modelsLoaded);
+}
+$('#facts-more').onclick = () => { factsOpen = !factsOpen; renderSaving(); };
+const chDlg = $('#chats-dialog'), wide = matchMedia('(min-width: 1200px)');
+let CH = { rows: null, next: null, bad: false }, chSeen = '', chAsk = 0, chMenu = null, chEdit = false;      // chMenu: the row whose "…" is open. chEdit: its title is being changed
+chDlg.querySelector('[data-close]').onclick = () => chDlg.close();
+function placeList() {
+  const box = $('#chats'), open = !!SAVES && store.get('shanidar_chats_closed') !== '1';
+  if (wide.matches) { if (chDlg.open) chDlg.close(); if (box.parentElement !== $('#view-chat')) $('#view-chat').prepend(box); box.hidden = !open; }
+  else { if (box.parentElement !== chDlg) chDlg.append(box); box.hidden = false; }
+  $('#view-chat').classList.toggle('with-list', wide.matches && open);
+  const b = $('#ch-open'); b.hidden = !SAVES;
+  if (wide.matches) { b.setAttribute('aria-expanded', open); b.removeAttribute('aria-haspopup'); } else { b.removeAttribute('aria-expanded'); b.setAttribute('aria-haspopup', 'dialog'); }
+}
+wide.addEventListener('change', placeList);
+$('#ch-open').onclick = () => {
+  if (wide.matches) { store.set('shanidar_chats_closed', $('#chats').hidden ? '' : '1'); placeList(); return; }
+  placeList(); chDlg.showModal(); $('#chats-title').focus(); loadChats().catch(() => {});
+};
+async function loadSaving() {
+  if (SAVES === null) { const r = await fetch('/chats/info', { headers: { Authorization: 'Bearer ' + KEY } }).catch(noAnswer); if (r.ok) SAVES = await r.json(); else if ([404, 405].includes(r.status)) SAVES = undefined; }      // undefined: an older server, not asked again
+  placeList(); renderSaving(); if (inner.querySelector('.welcome:not(.start)') && SAVES?.place === 'this_pc' && !history.length) welcome(); if (SAVES) await loadChats();
+}
+async function loadChats(more) {
+  if (!SAVES) return;
+  const n = ++chAsk, q = $('#ch-q').value.trim();
+  try {
+    const d = await api('/chats?' + new URLSearchParams({ ...(q ? { q } : {}), ...(more && CH.next ? { before: CH.next } : {}) }));
+    if (n !== chAsk) return;
+    CH = { rows: more ? [...CH.rows, ...d.chats] : d.chats, next: d.next, bad: false, q };
+  } catch (e) { if (n !== chAsk) return; CH.bad = true; if (e.message === 'Please sign in') throw e; }
+  drawChats();
+}
+function drawChats() {
+  if (chEdit && CH.rows?.some(c => c.id === chMenu)) return;      // not under someone's fingers; it is drawn when they are done
+  chEdit = false; $('#ch-all').hidden = !(CH.rows?.length || SAVES?.jobs_without_chat);
+  const sig = JSON.stringify([CH, CHAT && CHAT.id, chMenu, new Date().toDateString()]); if (sig === chSeen) return; chSeen = sig;
+  const box = $('#ch-rows'), at = box.scrollTop, act = document.activeElement, on = act?.closest?.('#ch-rows li')?.dataset.chat, cls = act?.matches?.('.ch-more') ? '.ch-more' : act?.dataset?.do ? `[data-do=${act.dataset.do}]` : 'a';
+  const day = t => { const d = new Date(t * 1000), now = new Date(), y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1); return d.toDateString() === now.toDateString() ? 'Today' : d.toDateString() === y.toDateString() ? 'Yesterday' : 'Earlier'; };
+  const groups = new Map(); for (const c of CH.rows || []) { const d = day(c.updated_at); if (!groups.has(d)) groups.set(d, []); groups.get(d).push(c); }
+  box.innerHTML = (CH.bad ? '<p role="alert">Your chats couldn’t be loaded.</p><button class="btn sm" type="button" id="ch-again">Try again</button>' : '')
+    + [...groups].map(([d, cs]) => `<h3>${d}</h3><ul>${cs.map(c => `<li data-chat="${esc(c.id)}"><a href="#chat/${esc(c.id)}" ${CHAT && c.id === CHAT.id ? 'aria-current="page"' : ''}><b dir="auto">${esc(c.title)}</b>${c.writing ? '<span>Answering…</span>' : c.shared ? '<span>Shared</span>' : ''}</a><button class="ch-more" type="button" aria-expanded="${c.id === chMenu}" aria-label="Rename or delete: ${esc(iso(c.title))}" title="Rename or delete">…</button>${c.id === chMenu ? `<div class="ch-do"><button class="btn sm" type="button" data-do="rename">Rename</button><button class="btn sm danger" type="button" data-do="delete">Delete</button></div>` : ''}</li>`).join('')}</ul>`).join('')
+    + (!CH.bad && CH.rows && !CH.rows.length ? `<p>${CH.q ? 'No chat has this in its title.' : 'Your chats will appear here.'}</p>` : '') + (CH.next ? '<button class="btn sm" type="button" id="ch-more">Show more</button>' : '');
+  box.scrollTop = at; if (on) { const li = chRow(on); (li?.querySelector(cls) || li?.querySelector('.ch-more'))?.focus({ preventScroll: true }); }
+  $('#ch-again')?.addEventListener('click', () => loadChats().catch(() => {}));
+  $('#ch-more')?.addEventListener('click', async e => { e.currentTarget.disabled = true; const n = CH.rows.length; await loadChats(true).catch(() => {}); $$('#ch-rows a')[n]?.focus(); });
+}
+const chRow = id => $$('#ch-rows li').find(l => l.dataset.chat === id);
+$('#ch-rows').addEventListener('click', e => {
+  const li = e.target.closest('li'), b = e.target.closest('button'); if (!li || !b) return;
+  const c = CH.rows.find(x => x.id === li.dataset.chat); if (!c) return;
+  if (b.matches('.ch-more')) { chEdit = false; chMenu = chMenu === c.id ? null : c.id; drawChats(); if (chMenu) chRow(c.id).querySelector('[data-do=rename]').focus(); }
+  if (b.dataset.do === 'rename') renameChat(c, li);
+  if (b.dataset.do === 'delete') openDeleteChat(c.id, c.title);
+});
+$('#ch-rows').addEventListener('keydown', e => {      // Esc closes the smaller thing first, not the whole dialog
+  if (e.key !== 'Escape' || !chMenu) return;
+  const id = chMenu; e.preventDefault(); e.stopPropagation(); chEdit = false; chMenu = null; chSeen = ''; drawChats(); chRow(id)?.querySelector('.ch-more').focus();
+});
+function renameChat(c, li) {
+  chEdit = true; const box = li.querySelector('.ch-do');
+  box.innerHTML = `<input type="text" maxlength="120" dir="auto" aria-label="New title. Leave it empty for the automatic one." autocomplete="off"><button class="btn sm primary" type="button" data-save>Save</button><button class="btn sm" type="button" data-no>Cancel</button>`;
+  const i = box.querySelector('input'), save = box.querySelector('[data-save]'); i.value = c.title; i.focus(); i.select();
+  const end = () => { chEdit = false; chMenu = null; chSeen = ''; drawChats(); chRow(c.id)?.querySelector('a').focus(); };
+  const go = async () => {
+    if (save.disabled) return; save.disabled = true;
+    try { const d = await api('/chats/' + c.id, { method: 'PATCH', body: JSON.stringify({ title: i.value }) }); const x = CH.rows.find(y => y.id === c.id); if (x) x.title = d.title; end(); toast('Renamed'); }
+    catch (ex) { save.disabled = false; toast(sentence(ex.message), true); }
+  };
+  save.onclick = go; box.querySelector('[data-no]').onclick = end;
+  i.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); go(); } };
+}
+$('#ch-all').onclick = async () => {
+  try { const r = await api('/chats/info'); SAVES = r; } catch (e) { toast(sentence(e.message), true); return; }
+  const known = SAVES.chats ?? (!CH.next && !CH.q && !CH.bad && CH.rows ? CH.rows.length : null), more = SAVES.jobs_without_chat, here = SAVES.place === 'this_pc' ? 'this PC' : 'this group’s server', n = (k, a, b) => k === 1 ? `1 ${a}` : `${k} ${b}`;
+  askFirst({ title: known === null ? 'Delete all your chats?' : known ? `Delete ${n(known, 'chat', 'chats')}?` : 'Delete earlier questions?', no: 'Keep them', yes: known === null ? 'Delete all chats' : known ? `Delete ${n(known, 'chat', 'chats')}` : 'Delete them', first: 'no',
+    html: `${known === 0 ? '' : `<p>This removes all your saved chats from ${here}, also those the search doesn’t show now. What was shared for training is taken back. They can’t be brought back.</p>`}
+      ${more ? `<label class="show-pw" ${known === 0 ? 'hidden' : ''}><input type="checkbox" id="ch-old" ${known === 0 ? 'checked' : ''}> Also remove the text of ${n(more, 'earlier question', 'earlier questions')} and the answers</label><p class="faint" style="font-size:var(--t-sm)">${more === 1 ? 'It belongs' : 'They belong'} to no saved chat: asked before chats were saved, or by a program with your key.</p>` : ''}
+      <p class="faint" style="font-size:var(--t-sm)">These stay: a line for each message in Jobs with its model and times, and any copy you saved on your own PC. Backups made before now still contain the text. If you used your own API key, that company has its own copy.</p>`,
+    run: async () => {
+      const d = await api('/chats?' + new URLSearchParams({ confirm: 'all', jobs_without_chat: String(!!$('#ch-old')?.checked) }), { method: 'DELETE' });
+      if (CHAT && CHAT.id) newChat();
+      SAVES.jobs_without_chat = $('#ch-old')?.checked ? 0 : SAVES.jobs_without_chat; chMenu = null; $('#ch-q').value = ''; await loadChats(); await loadTraining().catch(() => {});
+      toast([d.deleted ? n(d.deleted, 'chat deleted', 'chats deleted') : '', d.deleted_jobs ? n(d.deleted_jobs, 'earlier question removed', 'earlier questions removed') : ''].filter(Boolean).join(', ') || 'Nothing was left to delete');
+      setTimeout(() => (chDlg.open ? $('#chats-title') : $('#prompt')).focus(), 0);
+    } });
+};
+let chTimer = null;
+$('#ch-q').addEventListener('input', () => { clearTimeout(chTimer); chTimer = setTimeout(() => loadChats().catch(() => {}), 250); });
+$('#chats').addEventListener('click', e => { if (e.target.closest('#ch-rows a') && chDlg.open) chDlg.close(); });
+setInterval(() => { if (KEY && view === 'chat' && !document.hidden && CH.rows?.some(c => c.writing) && CH.rows.length <= 50) loadChats().catch(() => {}); }, 3000);
+// "Chat" in the menu goes back to the chat that is open, not to a new one
+document.addEventListener('click', e => { if (CHAT && CHAT.id && SAVES && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.target.closest?.('a[href="#chat"]')) { e.preventDefault(); location.hash = 'chat/' + CHAT.id; } });
+function forgetChats() { SAVES = null; chAsk++; chMenu = null; chEdit = false; CH = { rows: null, next: null, bad: false }; $('#ch-q').value = ''; drawChats(); placeList(); }
+const nameChat = id => { if (view === 'chat' && SAVES) window.history.replaceState(null, '', '#chat' + (id ? '/' + id : '')); };
+/* To another chat, or to a new one (''). An answer in a saved chat is finished by the server; any other would be lost, so ask. */
+function goToChat(id) {
+  if (!SAVES && !id) return;
+  if ((CHAT && CHAT.id || '') === id) { WANT = null; return; }
+  if (TURN && !TURN.saved) {
+    const back = CHAT && CHAT.id; nameChat(back);
+    askFirst({ title: 'Stop this answer?', no: 'Stay here', yes: 'Stop and leave', first: 'no', html: '<p>This answer isn’t saved. If you leave now, it ends and can’t be opened again.</p>', run: async () => { leaveTurn(); setTimeout(() => { location.hash = 'chat' + (id ? '/' + id : ''); }, 0); } });
+    return;
+  }
+  WANT = id; openWanted();
+}
+function leaveTurn() { const t = TURN; if (!t) return; t.left = true; TURN = null; controller = null; t.ctl.abort(); setSending(false); }
+async function openWanted() {
+  if (WANT === null || !KEY || !$('#auth').hidden) return;      // after signing in, refresh() asks again
+  const id = WANT; if (!id) { WANT = null; newChat(); return; }
+  if (SAVES === null) { setTimeout(() => { if (WANT === id && SAVES === null) refresh(true); }, 600); return; }      // the models and what is saved come first
+  if (!SAVES) { WANT = null; return; }
+  let d;
+  try { d = await api('/chats/' + encodeURIComponent(id)); }
+  catch (e) {
+    if (WANT !== id || e.message === 'Please sign in') return;
+    WANT = null; nameChat(CHAT && CHAT.id);
+    toast(/chat not found/i.test(e.message) ? 'This chat isn’t there any more.' : sentence(e.message), true); loadChats().catch(() => {}); return;
+  }
+  if (WANT !== id) return;
+  WANT = null; nameChat(id); drawSaved(d);
+}
+function takeMessages(d) {       // what the next question sends along: only questions whose answer is there too
+  history.length = 0; KEPT.clear(); AGREED.clear();
+  for (let i = 0; i + 1 < d.messages.length; i += 2) {
+    const [q, a] = [d.messages[i], d.messages[i + 1]]; if (!q.text || !a.text || !['done', 'stopped'].includes(a.state)) continue;
+    history.push({ role: 'user', content: q.text }, { role: 'assistant', content: a.text });
+    keptFrom(a.where?.route === 'documents' ? 'documents' : goesTo(a.model || 'community/'));
+  }
+  CHAT = { id: d.id, may: d.may_be_shared ?? (d.shared ? true : undefined), shared: d.shared ? 1 : 0, length: d.length };
+}
+function drawSaved(d) {
+  leaveTurn(); inner.setAttribute('aria-live', 'off');            // an old chat isn't read out from the top
+  inner.innerHTML = ''; keepOut = false; $('#tr-ask').hidden = true; takeMessages(d);
+  let last = null, text = '';
+  for (let i = 0; i < d.messages.length; i += 2) { const q = d.messages[i], a = d.messages[i + 1]; text = q.text || ''; last = drawPair(q, a); }
+  if (!d.messages.length) welcome();
+  $('#newchat').hidden = !d.messages.length;
+  const sel = $('#model'), last1 = d.messages.at(-1)?.model || d.model;
+  if (last1 && [...sel.options].some(o => o.value === last1)) sel.value = last1;
+  else if (last1 && sel.options.length && !d.writing) inner.insertAdjacentHTML('beforeend', `<p class="note-warn">${ICON('info')}<span>The model of this chat, ${nm(shortModel(last1))}, isn’t available now. Choose another to go on.</span></p>`);
+  renderTraining(); drawChats(); scrollDown(true); setTimeout(() => inner.setAttribute('aria-live', 'polite'), 300);
+  if (d.messages.at(-1)?.state === 'writing' && last) followSaved(d, last, text); else if (wide.matches) $('#prompt').focus();
+}
+const shortModel = m => String(m || '').split('/').slice(1).join('/') || String(m || '');
+const LEFT = { picture: 'a picture', file: 'a file', 'tool call': 'a call to a tool', 'tool result': 'the result of a tool', message: 'another message' };
+const leftOut = parts => `Not saved: ${[...new Set(parts)].map(x => LEFT[x] || 'something else').join(', ')}.`;
+function drawPair(q, a) {
+  if (q.text == null && a?.text == null && a?.state === 'not_saved') {
+    inner.insertAdjacentHTML('beforeend', `<p class="note-warn">${ICON('info')}<span>A question and its answer are missing here. They weren’t saved, because ${esc(notSavedWhy(a.where?.route || 'provider'))} (${nm(shortModel(a.model))}).</span></p>`); return null;
+  }
+  const u = document.createElement('div'); u.className = 'msg-user';
+  if (q.text != null) u.textContent = q.text; else u.innerHTML = '<i>This question wasn’t saved.</i>';
+  if (q.left_out?.length) u.insertAdjacentHTML('beforeend', `${q.text != null ? '<br>' : ' '}<i>${esc(leftOut(q.left_out))}</i>`);
+  inner.appendChild(u);
+  const m = document.createElement('div'); m.className = 'msg-ai'; m.innerHTML = `${MARK()}<div><div class="answer"></div><div class="msg-meta"><span class="where"></span></div></div>`; inner.appendChild(m);
+  drawAnswer(m, a, q.text); return m;
+}
+function drawAnswer(m, a, question) {
+  const ans = m.querySelector('.answer'), w = a?.where, loc = !w ? '' : w.route === 'local' ? 'your PC' : w.worker_id ? `community computer ${w.worker_id}` : '';
+  ans.hidden = false; ans.classList.remove('typing');
+  ans.innerHTML = a?.text ? md(a.text) : a?.state === 'failed' ? `<p class="err">${esc(sentence(a.error || 'No answer came'))}</p>` : a?.state === 'writing' ? '' : `<p class="faint">${a?.state === 'stopped' ? 'Stopped before the first word.' : 'This answer wasn’t saved.'}</p>`;
+  const also = [a?.text && a.error ? 'The answer ends here: ' + sentence(a.error) : '', a?.left_out?.length ? leftOut(a.left_out) : ''].filter(Boolean).join(' ');
+  m.querySelector('.ended')?.remove(); if (also) ans.insertAdjacentHTML('afterend', `<p class="note-warn ended">${ICON('info')}<span>${esc(also)}</span></p>`);
+  m.querySelector('.msg-meta').innerHTML = `<span class="where">${esc([shortModel(a?.model), loc, a?.state === 'stopped' ? 'stopped' : ''].filter(Boolean).join(' · '))}</span>${a?.text && a.state !== 'writing' ? `<button class="btn ghost" type="button" data-copy-msg>${ICON('copy')}Copy</button>` : ''}`;
+  m.querySelector('[data-copy-msg]')?.addEventListener('click', e => copyText(a.text, e.currentTarget));
+  if (question && (a?.state === 'failed' || (a?.state === 'stopped' && !a.text))) offerBack(m, question);
+}
+/* An answer that is still being written, in a chat that was opened again */
+async function followSaved(d, m, question) {
+  const t = TURN = { ctl: new AbortController(), chat: d.id, saved: true }, ans = m.querySelector('.answer'), where = m.querySelector('.where'); controller = t.ctl; setSending(true);
+  let acc = '', raf = 0; const paint = () => { raf = 0; if (!t.left) { ans.innerHTML = md(acc); scrollDown(); } };
+  ans.classList.add('typing'); where.textContent = 'Writing…';
+  try {
+    while (!d.writing && !t.left && !t.stopped) {      // no job to follow (an outside provider writes it): look now and then
+      await new Promise(r => setTimeout(r, 1500)); const x = (await api('/chats/' + d.id)).messages.at(-1); if (x?.state !== 'writing') break; if (x.text && x.text !== acc) { acc = x.text; paint(); }
+    }
+    const r = d.writing && await fetch(`/jobs/${d.writing.job_id}/stream`, { signal: t.ctl.signal, headers: { Authorization: 'Bearer ' + KEY } }), rd = r?.ok && r.body.pipeThrough(new TextDecoderStream()).getReader();
+    for (let buf = '', ev = ''; rd;) {
+      const { value, done } = await rd.read(); if (done) break; buf += value;
+      for (let i; (i = buf.indexOf('\n')) >= 0;) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (l.startsWith('event:')) ev = l.slice(6).trim(); else if (l.startsWith('data:')) { if (ev === 'delta') acc += JSON.parse(l.slice(5)).text; else if (ev === 'reset') acc = ''; else continue; if (!raf) raf = requestAnimationFrame(paint); } }
+    }
+  } catch (e) { if (e.name !== 'AbortError') console.warn(e); }
+  if (raf) cancelAnimationFrame(raf);
+  if (t.left) return;
+  const now = await asSaved(t); if (t.left) return;
+  const a = now?.messages.at(-1); if (a && a.state !== 'writing') { drawAnswer(m, a, question); if (a.text && question) { history.push({ role: 'user', content: question }, { role: 'assistant', content: a.text }); keptFrom(goesTo(a.model)); } } else { ans.classList.remove('typing'); where.textContent = ''; offerLoad(m, 'The connection ended before the answer was finished.'); }
+  TURN = null; controller = null; setSending(false); refreshMe().then(loadTraining).catch(() => {}); loadChats().catch(() => {}); scrollDown();
+}
+/* What the server has of this chat now. After Stop an answer may just be starting: then stop it again. */
+async function asSaved(t) {
+  for (let i = 0; i < 6; i++) {
+    const d = await api('/chats/' + t.chat).catch(() => null); if (t.left || !d) return null;
+    if (!d.writing && d.messages.at(-1)?.state !== 'writing') { if (CHAT) CHAT.length = d.length; renderTraining(); return d; }
+    if (!t.stopped && i > 1) return d;
+    if (t.stopped) await api(`/chats/${t.chat}/stop`, { method: 'POST' }).catch(() => {});
+    await new Promise(r => setTimeout(r, 300));
+  }
+  return null;
+}
+/* Nothing was asked or saved, because the chat went on elsewhere: the question goes back into the box, unless something new is there. */
+function wentOn(e, m, text) {
+  const why = { chat_changed: 'This chat went on in another window.', chat_busy: 'An answer is being written in this chat in another window.', chat_gone: 'This chat was deleted.' }[e.kind]; if (!why) return false;
+  history.pop(); m.previousElementSibling?.remove(); m.remove(); if (!$('#prompt').value.trim()) { $('#prompt').value = text; autosize(); }
+  if (e.kind === 'chat_gone') { newChat(); toast('This chat was deleted. Your question is still in the box; sending it starts a new chat.', true); } else offerLoad(null, why);
+  return true;
+}
+function offerLoad(m, text) {
+  const p = document.createElement('div'); p.className = 'note-warn cut'; p.setAttribute('role', 'alert'); p.innerHTML = `${ICON('info')}<span>${esc(text)}</span><button class="btn sm" type="button">Load it</button>`;
+  const id = CHAT && CHAT.id; p.querySelector('button').onclick = () => { WANT = id; openWanted(); }; m ? m.after(p) : inner.append(p); scrollDown();
+}
+async function stopAnswer() {
+  const t = TURN; if (!t || t.stopped) return;
+  t.stopped = true;
+  if (SAVES && t.chat) { try { await api(`/chats/${t.chat}/stop`, { method: 'POST' }); } catch (e) { t.stopped = false; if (!t.left) toast('The answer couldn’t be stopped. ' + sentence(e.message), true); return; } }
+  if (!t.left) t.ctl.abort();
 }
 const trAsks = () => !!TR?.enabled && TR.state === 'not_asked';
 async function loadTraining() {
@@ -1713,13 +1991,15 @@ function trNow() {
     : m && !m.startsWith('community/') ? 'Not shared: this model uses your own API key.' : '';
   if (never) return never;
   if (CHAT?.may && CHAT.shared) return 'This chat is shared.';
+  if (CHAT && CHAT.may === undefined) return CHAT.shared ? 'This chat is shared.' : '';      // opened again, and the server didn't say
   if (!CHAT && !keepOut) return 'This chat will be shared.';
   if (CHAT?.may) return 'This chat will be shared.';
   return !history.length ? 'This chat won’t be shared.' : (CHAT?.shared ? 'The rest of this chat isn’t shared.' : 'This chat isn’t shared.') + ' Start a new chat to share again.';
 }
 function renderTraining() {
+  renderSaving();
   const on = TR?.state === 'on', show = !!TR?.enabled && TR.state !== 'not_asked' && !noModels;
-  $('#delchat').hidden = !CHAT || !history.length;
+  $('#delchat').hidden = !!SAVES || !CHAT || !history.length;      // with saved chats, "…" in the list does it
   $('#tr-line').hidden = !show;
   if (!show || on) $('#tr-ask').hidden = true;
   if (!show) return;
@@ -1774,8 +2054,9 @@ function askFirst({ title, sub = '', html, no, yes, run, onNo, first }) {
   adDlg.showModal(); $('#ad-no').focus();
 }
 function openDeleteChat(id, starts) {
+  const rows = CH.rows || [], at = rows.findIndex(c => c.id === id), next = (rows[at + 1] || rows[at - 1])?.id;
   askFirst({ title: 'Delete this chat?', sub: starts.length > 140 ? starts.slice(0, 140) + '…' : starts, no: 'Keep it', yes: 'Delete chat',
-    html: `<p>This removes what you wrote and the answers from this group’s server. If the chat was shared, that ends too. It can’t be brought back.</p>
+    html: `<p>This removes what you wrote and the answers from ${SAVES?.place === 'this_pc' ? 'this PC' : 'this group’s server'}. If the chat was shared, that ends too. It can’t be brought back.</p>
       <p class="faint" style="font-size:var(--t-sm)">These stay: a line for each message in Jobs with its model and times, and any copy you saved on your own PC. Backups made before now still contain the chat. If you used your own API key, that company has its own copy.</p>`,
     run: async () => {
       if (CHAT?.id === id && controller) controller.abort();
@@ -1783,17 +2064,18 @@ function openDeleteChat(id, starts) {
       if (CHAT?.id === id) newChat();
       toast(d.jobs_cleared_when_they_end ? 'Chat deleted. A second computer is still checking an answer; that copy is removed when it ends.' : 'Chat deleted');
       await loadTraining().catch(() => {});
+      if (SAVES && at >= 0) { chMenu = null; await loadChats().catch(() => {}); setTimeout(() => (next && chRow(next)?.querySelector('a') || (chDlg.open ? $('#chats-title') : $('#prompt'))).focus(), 0); }
     } });
 }
 $('#delchat').onclick = () => CHAT && openDeleteChat(CHAT.id, history[0]?.content || '');
-function newChat() { if (controller) controller.abort(); history.length = 0; KEPT.clear(); AGREED.clear(); CHAT = null; keepOut = false; $('#tr-ask').hidden = true; welcome(); renderTraining(); }
+function newChat() { leaveTurn(); WANT = null; factsOpen = false; nameChat(''); history.length = 0; KEPT.clear(); AGREED.clear(); CHAT = null; keepOut = false; $('#tr-ask').hidden = true; welcome(); renderTraining(); drawChats(); }
 function welcome() {
   if (trAsks() && !noModels) { showNotice(); $('#newchat').hidden = true; return; }
   if (noModels) {
     inner.innerHTML = `<div class="welcome start">${MARK()}<h1>No AI model is available to you yet</h1>
       <p>${ME?.may_use_volunteers === false ? MARK_NOTE + ' If you are one, ask the person who runs this group to mark your account. You can also start in one of these ways:' : 'Free chat runs on community computers, and none with a model is online right now. You can start in one of these ways:'}</p>
       <div class="start-opts">
-        <button type="button" data-start="share">${ICON('pc')}<b>Share your PC</b><span>Run free, private models on your own computer, and help others while you're away.</span></button>
+        <button type="button" data-start="share">${ICON('pc')}<b>Share your PC</b><span>Run free models on your own computer, and help others while you're away.</span></button>
         <button type="button" data-start="connections">${ICON('link')}<b>Use your own API key</b><span>OpenAI, Anthropic, Google, OpenRouter and more. The provider bills you.</span></button>
         <button type="button" data-start="network">${ICON('gpu')}<b>See who's online</b><span>Community computers come and go. Chat works again when one with a model is online.</span></button>
       </div></div>`;
@@ -1802,7 +2084,7 @@ function welcome() {
     inner.querySelector('[data-start="network"]').onclick = () => { location.hash = 'network'; };
     return;
   }
-  inner.innerHTML = `<div class="welcome">${MARK()}<h1>What can I help with?</h1><p>Run a model on <b>your own PC</b>, free and private, or on ${ME?.may_use_volunteers === false ? 'the group’s <b>trusted computers</b>. ' + MARK_NOTE : '<b>community computers</b> shared by Shanidar members.'}</p><div class="suggest">${SUGGEST.map(s => `<button type="button">${esc(s)}</button>`).join('')}</div></div>`;
+  inner.innerHTML = `<div class="welcome">${MARK()}<h1>What can I help with?</h1><p>Run a model on <b>your own PC</b>, ${SAVES?.place === 'this_pc' ? 'free and private' : 'free'}, or on ${ME?.may_use_volunteers === false ? 'the group’s <b>trusted computers</b>. ' + MARK_NOTE : '<b>community computers</b> shared by Shanidar members.'}</p><div class="suggest">${SUGGEST.map(s => `<button type="button">${esc(s)}</button>`).join('')}</div></div>`;
   inner.querySelectorAll('.suggest button').forEach(b => b.onclick = () => { $('#prompt').value = b.textContent; autosize(); send(); });
   $('#newchat').hidden = true;
 }
@@ -1817,14 +2099,15 @@ function setSending(on) {
 function syncSend() { $('#send').classList.toggle('idle', !controller && (noModels || !$('#prompt').value.trim())); }
 /* given: a message from a button (Continue). What is typed in the box then stays there. */
 async function send(given) {
-  if (controller) { if (!given) controller.abort(); return; }
+  if (controller) { if (!given) stopAnswer(); return; }
+  if (WANT) return;                                 // another chat is just being opened
   const text = given || $('#prompt').value.trim(); if (!text) { $('#prompt').focus(); return; }
   if (!$('#model').value) { toast('No AI model is available yet. Share your PC or add an API key in Connections to start.', true); return; }
   if (TR === undefined) await loadTraining().catch(() => {});
   if (trAsks()) { if (!$('#tr-notice')) showNotice(); $('#tr-notice').scrollIntoView({ block: 'nearest' }); $('#tr-h').focus(); return; }   // what was typed stays
   const parts = history.length && !$('#model').value.startsWith('knowledge:') ? leavesWith($('#model').value) : [];
   if (parts.length) { askToLeave($('#model').value, parts, given); return; }
-  inner.querySelector('.welcome')?.remove(); $('#newchat').hidden = false;
+  inner.querySelector('.welcome')?.remove(); $('#newchat').hidden = false; renderSaving();
   inner.querySelectorAll('[data-go-on]').forEach(x => x.remove());      // it belongs to the last answer only
   if (!given) { $('#prompt').value = ''; autosize(); }
   history.push({ role: 'user', content: text });
@@ -1847,17 +2130,43 @@ async function send(given) {
     if (note) note.replaceWith(p); else ans.after(p);
     note = p; ans.hidden = !acc; where.textContent = ''; scrollDown();
   };
-  controller = new AbortController(); setSending(true);
+  const turn = TURN = { ctl: new AbortController(), chat: CHAT ? CHAT.id : null, saved: false };
+  controller = turn.ctl; setSending(true);
   try {
-    if (!CHAT) { const c = await api('/chats', { method: 'POST', body: JSON.stringify({ share: !keepOut }) }).catch(() => null); if (c) CHAT = { id: c.id, may: c.may_be_shared, shared: 0 }; }
-    const chat = CHAT;
-    const out = await gatewayChat(model, history, piece => { if (note) onStatus({}); acc += piece; if (where.textContent !== 'Writing…') where.textContent = 'Writing…'; if (!raf) raf = requestAnimationFrame(paint); }, controller.signal, chat?.id, onStatus);
+    if (!CHAT) {
+      const c = await api('/chats', { method: 'POST', body: JSON.stringify({ share: !keepOut, ...(SAVES ? { mode: 'saved' } : {}) }) }).catch(() => null);
+      if (turn.left) return;
+      CHAT = c ? { id: c.id, may: c.may_be_shared, shared: 0, length: c.length ?? 0 } : SAVES ? false : null; if (c) { turn.chat = c.id; nameChat(c.id); } renderSaving();
+      if (turn.stopped) throw new DOMException('', 'AbortError');
+    }
+    const chat = CHAT || null; turn.saved = !!chat && isSaved(model);
+    const out = await gatewayChat(model, history, piece => { if (note) onStatus({}); acc += piece; if (where.textContent !== 'Writing…') where.textContent = 'Writing…'; if (!raf) raf = requestAnimationFrame(paint); }, turn.ctl.signal, chat, onStatus);
+    if (turn.left) return;
+    if (chat && SAVES) { if (out?.shanidar?.chat) chat.length = out.shanidar.chat.length; else { const d = await api('/chats/' + chat.id).catch(() => null); if (turn.left) return; if (d) chat.length = d.length; } }
     if (chat) { if (out?.shanidar?.shared_for_training) chat.shared++; else chat.may = false; }       // the rest repeats this answer, so it isn't shared either
     finish(out);
   } catch (e) {
-    if (e.name === 'AbortError') { stopped = true; if (acc && CHAT) CHAT.may = false; finish(null); if (!acc) offerBack(m, text); }
-    else { if (raf) cancelAnimationFrame(raf); ans.classList.remove('typing'); note?.remove(); ans.hidden = false; ans.innerHTML = `<p class="err">${esc(memFailed(e) ? memFailText(e, 'model', e.on_your_pc === true || model.startsWith('local/')) : /^worker changed mid-answer/i.test(e.message) ? 'The computer stopped in the middle of the answer. Please ask again.' : /exceeds the available context size/i.test(e.message) ? 'This chat has become too long for this model. Start a new chat, or choose a model that can handle longer ones.' : sentence(e.message))}</p>`; where.textContent = model.split('/').slice(1).join('/') || model; history.pop(); offerBack(m, text); }
-  } finally { controller = null; setSending(false); refreshMe().then(loadTraining).then(() => scrollDown()).catch(() => {}); }      // the line about sharing may have grown and taken room
+    if (turn.left) return;
+    if (wentOn(e, m, text)) note?.remove();
+    else if (e instanceof TypeError && turn.saved) await brokeOff();
+    else if (e.name === 'AbortError') {
+      stopped = true; if (acc && CHAT) CHAT.may = false;
+      finish(null); if (!acc) offerBack(m, text);
+      if (SAVES && turn.chat) { const d = await asSaved(turn), a = d?.messages.at(-1); if (turn.left) return; if (a?.text && a.state === 'stopped') { if (acc) history[history.length - 1].content = a.text; else { history.push({ role: 'user', content: text }, { role: 'assistant', content: a.text }); keptFrom(goesTo(model)); } drawAnswer(m, a); } }      // the server may have a few words more
+    }
+    else { if (raf) cancelAnimationFrame(raf); ans.classList.remove('typing'); note?.remove(); ans.hidden = false; ans.innerHTML = `<p class="err">${esc(memFailed(e) ? memFailText(e, 'model', e.on_your_pc === true || model.startsWith('local/')) : /^worker changed mid-answer/i.test(e.message) ? 'The computer stopped in the middle of the answer. Please ask again.' : /exceeds the available context size/i.test(e.message) ? 'This chat has become too long for this model. Start a new chat, or choose a model that can handle longer ones.' : sentence(e.message))}</p>`; where.textContent = model.split('/').slice(1).join('/') || model; history.pop(); offerBack(m, text);
+      if (SAVES && turn.chat) await asSaved(turn); }
+  } finally { if (TURN === turn) { TURN = null; controller = null; setSending(false); } loadChats().catch(() => {}); refreshMe().then(loadTraining).then(() => scrollDown()).catch(() => {}); }      // the line about sharing may have grown and taken room
+  /* The line broke, but the server has the question and goes on. What is here stays; the rest comes from there. */
+  async function brokeOff() {
+    if (raf) cancelAnimationFrame(raf);
+    note?.remove(); ans.hidden = false; if (acc) ans.innerHTML = md(acc); where.textContent = 'The connection was lost. Looking for the rest…'; history.pop();
+    const d = await asSaved(turn); if (turn.left) return;
+    const a = d?.messages.at(-1), mine = d?.messages.at(-2)?.text === text;
+    if (mine && a.state === 'writing') { leaveTurn(); followSaved(d, m, text); return; }
+    if (mine) { drawAnswer(m, a, text); if (a.text) { history.push({ role: 'user', content: text }, { role: 'assistant', content: a.text }); keptFrom(goesTo(a.model || model)); } return; }
+    ans.classList.remove('typing'); where.textContent = ''; offerLoad(m, 'The connection was lost. The server may have the whole answer.');
+  }
   function finish(out) {
     const end = nearBottom();                       // asked before anything is added: someone reading further up isn't moved
     if (raf) cancelAnimationFrame(raf);
@@ -1865,7 +2174,7 @@ async function send(given) {
     if (acc) { history.push({ role: 'assistant', content: acc }); keptFrom(goesTo(model), goesTo(out?.shanidar?.model || out?.model || model)); } else history.pop();
     if (out?.cut) ans.after(cutNote(out, model, !!acc));
     const s = out?.shanidar, usage = out?.usage;
-    const loc = s ? (s.route === 'local' ? 'your PC' : s.worker_id ? `community computer ${s.worker_id}` : s.route) : (out?.route || '');
+    const loc = s ? (s.route === 'local' ? 'your PC' : s.worker_id ? `community computer ${s.worker_id}` : s.route) : (out?.route || '').replace(/^provider:/, '');
     const parts = [model.split('/').slice(1).join('/') || model, loc, usage ? usage.completion_tokens + ' tokens' : '', ((performance.now() - t0) / 1000).toFixed(1) + ' s', stopped ? 'stopped' : ''].filter(Boolean);
     const skipped = s?.skipped?.length ? s.skipped : parseSkipped(out?.fallback);
     const answeredBy = s?.model || out?.model || r2model(out?.route);
@@ -1905,12 +2214,13 @@ let knChatN = 0;
 async function sendKnowledge(id, text, m, ans, where, t0) {
   const name = ($('#model').selectedOptions[0]?.textContent || '').replace(/^Knowledge: /, '') || 'your documents';
   where.textContent = 'Looking through your documents…';
-  controller = new AbortController(); setSending(true);
+  const turn = TURN = { ctl: new AbortController(), chat: CHAT ? CHAT.id : null, saved: false }, chat = CHAT || null; controller = turn.ctl; setSending(true);
   try {
-    const r = await fetch(`/knowledge/${id}/ask`, { method: 'POST', signal: controller.signal, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY }, body: JSON.stringify({ question: text }) });
+    const r = await fetch(`/knowledge/${id}/ask`, { method: 'POST', signal: turn.ctl.signal, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY, ...(SAVES ? chatHeaders(chat) : {}) }, body: JSON.stringify({ question: text }) });
     if (r.status === 401) { showAuth(true); throw new Error('Please sign in'); }
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'Request failed (' + r.status + ')');
+    const d = await r.json().catch(() => ({})); if (turn.left) return;
+    if (!r.ok) throw Object.assign(new Error(d.error?.message || (typeof d.detail === 'string' ? d.detail : 'Request failed (' + r.status + ')')), { kind: r.headers.get('X-Shanidar-Error') });
+    if (chat && d.chat) chat.length = d.chat.length;
     ans.classList.remove('typing'); ans.innerHTML = knAnswerHTML(d, 'c' + (++knChatN));
     history.push({ role: 'assistant', content: d.answer || '' }); keptFrom('documents');
     if (CHAT) CHAT.may = false; else keepOut = true;
@@ -1918,18 +2228,20 @@ async function sendKnowledge(id, text, m, ans, where, t0) {
     const by = d.model ? (d.model.split('/').slice(1).join('/') || d.model) : '';
     m.querySelector('.msg-meta').innerHTML = `<span>${esc(['Knowledge: ' + name, by, ((performance.now() - t0) / 1000).toFixed(1) + ' s'].filter(Boolean).join(' · '))}</span><span class="faint">Answers come only from your documents. Each question is answered on its own.</span>`;
   } catch (e) {
+    if (turn.left || wentOn(e, m, text)) return;
     ans.classList.remove('typing');
     ans.innerHTML = e.name === 'AbortError' ? '<p class="faint">Stopped.</p>' : `<p class="err">${esc(/nothing indexed/i.test(e.message) ? 'Shanidar hasn’t read any of these files yet. Open Knowledge and read the files first.' : sentence(e.message))}</p>`;
     history.pop(); where.textContent = 'Knowledge: ' + name; offerBack(m, text);
-  } finally { controller = null; setSending(false); scrollDown(); refreshMe().catch(() => {}); }
+  } finally { if (TURN === turn) { TURN = null; controller = null; setSending(false); } scrollDown(); refreshMe().catch(() => {}); }
 }
 inner.addEventListener('click', e => { const b = e.target.closest('[data-copy-code]'); if (b) copyText(b.closest('pre').querySelector('code').textContent, b); });
+const chatHeaders = chat => chat ? { 'X-Shanidar-Chat': chat.id, ...(SAVES ? { 'X-Shanidar-Chat-Length': String(chat.length ?? 0) } : {}) } : {};
 async function gatewayChat(model, messages, onText, signal, chat, onStatus) {
   const r = await fetch('/v1/chat/completions', { method: 'POST', signal,
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY, 'X-Shanidar-Status': '1', ...(chat ? { 'X-Shanidar-Chat': chat } : {}) },
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY, 'X-Shanidar-Status': '1', ...chatHeaders(chat) },
     body: JSON.stringify({ model, messages, stream: true }) }).catch(noAnswer);
   if (r.status === 401) { showAuth(true); throw new Error('Please sign in'); }
-  if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error?.message || (typeof d.detail === 'string' ? d.detail : '') || 'Request failed (' + r.status + ')'); }
+  if (!r.ok) { const d = await r.json().catch(() => ({})); throw Object.assign(new Error(d.error?.message || (typeof d.detail === 'string' ? d.detail : '') || 'Request failed (' + r.status + ')'), { kind: d.error?.type }); }
   const out = { route: r.headers.get('X-Shanidar-Route'), fallback: r.headers.get('X-Shanidar-Fallback'), model: r.headers.get('X-Shanidar-Model') };
   const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
   let buf = '';
@@ -1963,7 +2275,7 @@ async function loadModels(force) {
   const groups = {};
   for (const id of ms) {
     const p = id.split('/')[0];
-    const g = p === 'local' ? 'Your PC · free, private' : p === 'community' ? 'Community computers' : p;
+    const g = p === 'local' ? SAVES?.place === 'this_pc' ? 'Your PC · free, private' : 'Your PC · free' : p === 'community' ? 'Community computers' : p;
     (groups[g] ||= []).push(id);
   }
   window.knModels = ms;
@@ -1984,7 +2296,7 @@ addEventListener('resize', () => { if (view === 'chat') autosize(); });
 $('#prompt').addEventListener('input', autosize);
 $('#prompt').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!controller) send(); } });
 $('#send').onclick = () => send();
-$('#newchat').onclick = () => { newChat(); $('#prompt').focus(); };
+$('#newchat').onclick = () => { if (CHAT && CHAT.id && SAVES) location.hash = 'chat'; else if (TURN && SAVES) askFirst({ title: 'Stop this answer?', no: 'Stay here', yes: 'Stop and leave', first: 'no', html: '<p>This answer isn’t saved. If you leave now, it ends and can’t be opened again.</p>', run: async () => newChat() }); else newChat(); $('#prompt').focus(); };
 welcome();
 
 /* knowledge: ask questions about your own documents, answers with sources */
@@ -3776,7 +4088,7 @@ const anyDialogOpen = () => $$('dialog').some(d => d.open);
 /* refresh */
 async function refreshMe() {
   const me = await api('/me'), fc = me.free_chats, may = ME?.may_use_volunteers, other = ME && ME.id !== me.id; ME = me;
-  if (other) { TR = undefined; newChat(); }                 // someone else signed in here: nothing of the last person's chat goes on
+  if (other) { TR = undefined; const w = WANT; newChat(); forgetChats(); WANT = w; }                 // someone else signed in here: nothing of the last person's chat goes on
   if (may !== me.may_use_volunteers && inner.querySelector('.welcome')) welcome();
   keyTyped = false; drawAccount();
   $('#who').textContent = iso(me.name) + (me.is_admin && me.name.toLowerCase() !== 'admin' ? ' · admin' : ''); $('#avatar').textContent = [...me.name][0] || '';
@@ -3794,7 +4106,7 @@ async function refresh(first) {
     await refreshMe();
     if (RESET) return;
     $('#auth').hidden = true;
-    if (view === 'chat') { await loadModels(first); await loadTraining(); }
+    if (view === 'chat') { await loadSaving(); await loadModels(first); await loadTraining(); await openWanted(); }
     if (view === 'labs' && !dlg.open) await renderLabs(first);
     if (view === 'agents' && !anyDialogOpen()) await renderAgents(first);
     if (view === 'files' && !anyDialogOpen()) await renderFiles(first);
