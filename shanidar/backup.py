@@ -189,10 +189,31 @@ def _instance(data: Path) -> str:
     return hashlib.sha256(b"shanidar-instance:" + key.read_bytes()).hexdigest()[:16] if key.exists() else "no-key"
 
 
-def _snapshot_with_files(data: Path, stage: Path) -> list[str]:
+def _forget_unkept(out: sqlite3.Connection) -> set[int]:
+    """In the copy: chats the server promised not to keep (coordinator/brief.py), if one is being answered at this moment. Returns their jobs, whose files stay
+    out as well. After a restore these jobs are over."""
+    try:
+        ids = {r[0] for r in out.execute("SELECT t.job_id FROM chat_turns t JOIN chats c ON c.id = t.chat_id WHERE c.kind != 'saved'")}
+    except sqlite3.OperationalError:                       # a database from before these chats
+        return set()
+    for i in list(ids):
+        ids |= {r[0] for r in out.execute("SELECT id FROM jobs WHERE verifies_job_id = ? OR speculative_of = ?", (i, i))}
+    for i in ids:
+        out.execute("UPDATE jobs SET spec = '{\"cleared\": true}', error = NULL, finished_at = COALESCE(finished_at, created_at), "
+                    f"state = CASE WHEN state IN ({','.join('?' * len(TERMINAL))}) THEN state ELSE 'cancelled' END WHERE id = ?", (*TERMINAL, i))
+        out.execute("UPDATE events SET detail = NULL WHERE job_id = ? AND kind != 'submitted'", (i,))
+        out.execute("UPDATE leases SET status = 'cancelled' WHERE job_id = ? AND status = 'active'", (i,))
+        out.execute("DELETE FROM chat_turns WHERE job_id = ?", (i,))
+    out.execute("DELETE FROM chats WHERE kind != 'saved'")
+    out.commit()
+    return ids
+
+
+def _snapshot_with_files(data: Path, stage: Path) -> tuple[list[str], set[int]]:
     """Database snapshot and user-file links taken at ONE moment. The server replaces a user file while it
     holds the database's write lock (files.store), so holding that lock ourselves for these few milliseconds
-    means no file can change between the two. Writers just wait; nobody's request fails. Returns warnings."""
+    means no file can change between the two. Writers just wait; nobody's request fails.
+    Returns warnings, and the jobs whose files don't belong in a backup."""
     uri = (data / DB).resolve().as_uri()
     # Two connections: SQLite can't back up through the connection that holds a write transaction, so `lock`
     # only holds the lock and `src` reads (in WAL mode it sees the last committed state: the one on disk).
@@ -208,14 +229,14 @@ def _snapshot_with_files(data: Path, stage: Path) -> list[str]:
             lock.execute("ROLLBACK")            # we wrote nothing; this just lets the writers go
         out.execute("PRAGMA journal_mode=DELETE")  # a single self-contained file
         out.execute("PRAGMA secure_delete=ON")
-        warnings = []
+        warnings, unkept = [], _forget_unkept(out)
         try:
             out.execute("VACUUM")                  # the copy has the free space too, and in it what was deleted before secure_delete was on
         except sqlite3.OperationalError as e:      # no room for it: a backup with old traces is better than none
             warnings.append(f"text deleted earlier may still be in this backup's database ({e})")
         if out.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise BackupError("the database failed its integrity check, so no backup was made")
-        return warnings
+        return warnings, unkept
     finally:
         out.close()
         src.close()
@@ -254,7 +275,7 @@ def _link_all_user_files(data: Path, stage: Path) -> None:
 
 def _stage(data: Path, stage: Path) -> tuple[list[str], list[str]]:
     """Collect one consistent set of files in `stage`. Returns (names, warnings)."""
-    old_text = _snapshot_with_files(data, stage)
+    old_text, unkept = _snapshot_with_files(data, stage)
     names, missing = [DB], []
     for fid, uid, sha in _rows(stage / DB, "SELECT id, user_id, sha256 FROM files"):
         name = f"files/{int(uid)}/{int(fid)}"
@@ -271,6 +292,8 @@ def _stage(data: Path, stage: Path) -> tuple[list[str], list[str]]:
     # Only jobs in the snapshot: ids are reused after going back in time, and a new job must never find another
     # job's leftovers. Only finished jobs' results: an unfinished one may be half written.
     for jid, state in _rows(stage / DB, "SELECT id, state FROM jobs"):
+        if jid in unkept:
+            continue
         for part in ("result.json", "log.txt", "checkpoint.bin"):
             name = f"jobs/{int(jid)}/{part}"
             if part == "result.json" and state not in TERMINAL:

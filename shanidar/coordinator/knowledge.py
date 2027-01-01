@@ -508,13 +508,17 @@ def register(app: FastAPI) -> None:
         if c["state"] in ("new",) or not conn.execute("SELECT 1 FROM knowledge_chunks WHERE collection_id = ? LIMIT 1",
                                                        (cid,)).fetchone():
             raise HTTPException(409, "this collection has nothing indexed yet: index it first")
-        from shanidar.coordinator import chats, training
+        from shanidar.coordinator import brief, chats, jobs, training
         st, turn = request.app.state, None
         if chat := training.own_chat(conn, request.headers.get(training.CHAT_HEADER), user["id"]):
             try:
-                turn = chats.begin(conn, st.storage, st.streams, chat, request.headers.get(chats.LENGTH_HEADER), [{"role": "user", "content": body.question}])
+                turn = chats.begin(conn, st.storage, st.streams, chat, request.headers.get(chats.LENGTH_HEADER), [{"role": "user", "content": body.question}], st)
             except chats.Refused as e:
                 raise HTTPException(e.status, str(e), headers={"X-Shanidar-Error": e.kind})
+        elif request.headers.get(training.CHAT_HEADER):
+            raise HTTPException(404, "this chat is gone: open a new one", headers={"X-Shanidar-Error": "chat_gone"})
+        if turn and turn.brief:                          # the jobs it makes belong to this chat, and lose their text with it
+            jobs.on_created.set(lambda job_id: brief.attach(conn, chat, job_id))
         try:
             out = await ask(request.app, user, cid, body.question, body.top_k, body.model)
         except BaseException as e:
@@ -525,5 +529,5 @@ def register(app: FastAPI) -> None:
             raise
         if turn:
             chats.not_saved(conn, turn, out.get("model"), "documents")
-            out["chat"] = {"id": chat, "length": chats.length(conn, chat)}
+            out["chat"] = {"id": chat, **({} if turn.brief else {"length": chats.length(conn, chat)})}
         return out

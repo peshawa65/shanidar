@@ -126,6 +126,12 @@ def named_chat(conn, request: Request, user_id: int) -> str | None:
     return own_chat(conn, request.headers.get(CHAT_HEADER), user_id)
 
 
+def names_a_chat(request: Request) -> bool:
+    """Does a request on the web page's own route say that it belongs to a chat?"""
+    from shanidar.coordinator import gateway
+    return request.scope.get("path") == "/v1/chat/completions" and gateway.PRIVATE_SCOPE_KEY not in request.scope and bool(request.headers.get(CHAT_HEADER))
+
+
 def own_chat(conn, cid: str | None, user_id: int) -> str | None:
     ok = cid and conn.execute("SELECT 1 FROM chats WHERE id = ? AND user_id = ? AND deleted = 0", (cid, user_id)).fetchone()
     return cid if ok else None

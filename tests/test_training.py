@@ -220,7 +220,7 @@ def test_another_persons_chat_is_nobodys_business(e):
     chat, bob = e.open(), e.join("bob")
     e.talk(chat, [], "mine")
     e.agree(bob)
-    assert "shared_for_training" not in e.say(Q, chat, who=bob)["shanidar"]
+    assert e.c.post("/v1/chat/completions", json={"model": "community/gemma3:4b", "messages": Q}, headers={**bob, "X-Shanidar-Chat": chat}).status_code == 404
     assert e.c.delete(f"/training/chats/{chat}", headers=bob).status_code == 404 and e.c.delete(f"/chats/{chat}", headers=bob).status_code == 404
     assert e.c.get("/training/chats", headers=bob).json() == [] and e.mine(bob)["shared"]["chats"] == 0 and e.marks() == 1
     assert e.c.get("/training/chats", headers=e.admin).json() == []            # the host has no way in here either
@@ -285,7 +285,7 @@ def test_deleting_a_chat_removes_its_marks_and_what_was_said(e):
     left = "".join(e.c.get(p, headers=e.dana).text for p in ("/jobs", "/history/chats", "/history/saved-chats"))
     assert "a secret" not in left and "on my own PC" not in left and "stays" in left
     assert e.marks() == 1 and e.c.delete(f"/chats/{chat}", headers=e.dana).status_code == 404
-    assert "shared_for_training" not in e.say(Q, chat)["shanidar"]
+    assert e.c.post("/v1/chat/completions", json={"model": "community/gemma3:4b", "messages": Q}, headers={**e.dana, "X-Shanidar-Chat": chat}).status_code == 404
 
 
 def test_a_second_check_of_a_volunteers_answer_is_cleared_when_it_ends(e):

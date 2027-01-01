@@ -205,6 +205,11 @@ To answer, a job needs the whole conversation. Its text is removed from the job 
 one chat or all of them at any time. Backups made before that keep them until they are deleted. The computer that answers has the text in memory while it works,
 and a provider you use with your own key has rules of its own.
 
+**Chats that aren't saved there.** You can also keep a chat only in this browser, or nowhere. The server still passes the text on, and a job needs it while it runs. When the
+answer has ended, the server removes the question and the answer after half a minute; after about a minute more they are out of all its files. If your connection breaks, it waits half
+a minute for you, then it ends the answer. If it is restarted in the middle, it removes the text at the next start. A backup made in that time leaves the text out. What stays is a
+line in Jobs with the model, the time and the computer. Such chats are never shared for training. Overwritten text can leave traces on a disk, above all on an SSD.
+
 ## Your own copy of your history
 
 Chats and agent runs are kept on the coordinator. To keep your own copy on your PC as well:

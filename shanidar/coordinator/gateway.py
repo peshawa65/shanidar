@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from shanidar import config
-from shanidar.coordinator import access, anthropic_api, auth, chats, groups, jobs, providers, scheduler, training, waiting
+from shanidar.coordinator import access, anthropic_api, auth, brief, chats, groups, jobs, providers, scheduler, training, waiting
 from shanidar.coordinator.db import now, row, tx
 
 # Generation options passed through to Ollama on local/community routes (OpenAI name -> Ollama name).
@@ -447,9 +447,11 @@ def register(app: FastAPI) -> None:
         st, turn = request.app.state, None
         if cid := training.named_chat(conn, request, user["id"]):
             try:
-                turn = chats.begin(conn, st.storage, st.streams, cid, request.headers.get(chats.LENGTH_HEADER), messages)
+                turn = chats.begin(conn, st.storage, st.streams, cid, request.headers.get(chats.LENGTH_HEADER), messages, st)
             except chats.Refused as e:
                 return _oai_error(e.status, str(e), e.kind)
+        elif training.names_a_chat(request):     # one that is deleted, or not theirs. Answered as a request without a chat, its text would stay
+            return _oai_error(404, "this chat is gone: open a new one", "chat_gone")
         request.state.turn = turn
         try:
             res = await _first_that_answers(request, user, body, chain, wait_s)
@@ -648,7 +650,9 @@ def register(app: FastAPI) -> None:
     def _asked(request: Request, r: providers.Route):
         """A provider has begun to answer. In a saved chat: the turn, with the question stored."""
         if turn := getattr(request.state, "turn", None):
-            conn = request.app.state.db.conn
+            conn, turn.model = request.app.state.db.conn, f"{r.provider}/{r.model}"
+            if turn.brief:
+                return turn
             try:
                 with tx(conn):
                     chats.attach(conn, turn, None, f"{r.provider}/{r.model}", r.kind)
@@ -733,6 +737,9 @@ def register(app: FastAPI) -> None:
         chat = turn.chat if turn else None
         may_share = chat is not None and training.candidate(conn, request.app.state.storage, chat, r, spec)
         def belongs(job_id: int) -> None:
+            if turn.brief:
+                brief.attach(conn, chat, job_id)
+                return
             chats.attach(conn, turn, job_id, model_id, r.kind)
             training.note(conn, chat, job_id, may_share)
         linked = jobs.on_created.set(belongs) if turn else None
@@ -760,12 +767,16 @@ def register(app: FastAPI) -> None:
         def shared(final: dict) -> dict:
             if not chat:
                 return {}
+            if turn.brief:
+                return {"shared_for_training": False, "chat": {"id": chat}}
             chats.settle(conn, st.storage, st.streams, chat)
             return {"shared_for_training": training.is_shared(conn, job["id"]), "chat": {"id": chat, "length": chats.length(conn, chat)}}
 
         def gone() -> None:
             """Nobody waits for this answer any more. In a saved chat it is finished anyway, unless the page is too old to say Stop in another way."""
-            if not (turn and turn.goes_on):
+            if turn and turn.brief:
+                brief.left(st, chat)                          # it may come back: then it finds the answer
+            elif not (turn and turn.goes_on):
                 if turn:
                     chats.stop(conn, st.streams, job["id"], "cancelled: the client disconnected")
                 cancel_abandoned(conn, job["id"])

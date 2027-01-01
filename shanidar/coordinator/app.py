@@ -17,7 +17,7 @@ import httpx
 
 from shanidar.coordinator import (agents, auth, files, gateway, groups, jobs, leases, ledger, plugins, providers,
                                   history, knowledge, onboarding, pilot, pulls)
-from shanidar.coordinator import access, bodylimit, chats, contexts, logins, names, scheduler, shown, training, waiting
+from shanidar.coordinator import access, bodylimit, brief, chats, contexts, logins, names, scheduler, shown, training, waiting
 from shanidar.coordinator.db import Database, log_event, now, row, tx
 from shanidar.coordinator.storage import Storage
 
@@ -146,13 +146,15 @@ def create_app(data_dir: Path | None = None, sweep: bool = True) -> FastAPI:
         app.state.storage = Storage(data_dir)
         app.state.streams = {}  # job_id -> {"run", "text"}: live partial output, memory only
         app.state.writers = {}  # chat id -> the task that reads a provider's answer for a saved chat (chats.follow)
+        app.state.left = {}  # chat id -> until when we wait for a page that lost its connection (brief.py)
+        brief.start(app.state.db.conn, app.state.storage)
         app.state.progress = {}  # job_id -> {"status", "completed", "total", "at"}: e.g. model download progress
         app.state.keybox = providers.KeyBox(data_dir)
         if not hasattr(app.state, "http"):  # tests may inject a mock transport before startup
             app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10))
         _bootstrap_admin(app.state.db.conn, data_dir)
         stop = threading.Event()
-        sweeper = threading.Thread(target=_sweeper, args=(app.state.db, app.state.storage, stop, app.state.streams), daemon=True) if sweep else None
+        sweeper = threading.Thread(target=_sweeper, args=(app.state.db, app.state.storage, stop, app.state), daemon=True) if sweep else None
         if sweeper:
             sweeper.start()
         yield
@@ -190,14 +192,14 @@ def _bootstrap_admin(conn, data_dir: Path) -> None:
 WAL_EMPTY_S = 60.0
 
 
-def _sweeper(db: Database, storage: Storage, stop: threading.Event, streams: dict) -> None:
+def _sweeper(db: Database, storage: Storage, stop: threading.Event, state) -> None:
     agents.init(db.conn)
     empty_at = 0.0
     while not stop.is_set():
         try:
             agents.clear_jobs(db.conn, storage)      # of deleted agent runs, once they have ended
             training.clear_deleted(db.conn, storage)  # the same for deleted chats
-            chats.sweep(db.conn, storage, streams)    # finished answers go into their chat, and out of their job
+            chats.sweep(db.conn, storage, state.streams, state)    # finished answers go into their chat, and out of their job
             requeued = leases.expire(db.conn, now())
             if requeued:
                 print(f"[sweeper] lease expired -> requeued/failed jobs {requeued}")

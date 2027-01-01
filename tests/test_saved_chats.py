@@ -61,7 +61,7 @@ def waits_for(test, seconds=10):
 # ---- from the first word to the last ---------------------------------------------------------------------------------------
 def test_a_chat_from_beginning_to_end(e):
     info = e.c.get("/chats/info", headers=e.dana).json()
-    assert info == {"place": "server", "saved_kinds": ["community", "local", "provider"], "modes": ["saved"], "chats": 0, "jobs_without_chat": 0}
+    assert info == {"place": "server", "saved_kinds": ["community", "local", "provider"], "modes": ["saved", "browser", "unsaved"], "chats": 0, "jobs_without_chat": 0}
     cid, h = open_chat(e), []
     assert e.c.get("/chats", headers=e.dana).json() == {"chats": [], "next": None}                     # opened, but nothing said
     assert e.talk(cid, h, "What  is a\ncave? " + "Zimtstern " * 20) is False
@@ -90,7 +90,8 @@ def test_nobody_elses_chat(e):
         assert e.c.get("/chats", headers=who).json()["chats"] == []
         for r in (get(e, cid, who), e.c.patch(f"/chats/{cid}", json={"title": "x"}, headers=who), e.c.post(f"/chats/{cid}/stop", headers=who), e.c.delete(f"/chats/{cid}", headers=who)):
             assert r.status_code == 404 and "secret" not in r.text
-        assert ask(e, cid, [u("mine")], who=who).status_code == 200                                     # answered, but not in someone else's chat
+        r = ask(e, cid, [u("MINE")], who=who)
+        assert r.status_code == 404 and r.json()["error"]["type"] == "chat_gone" and in_jobs(e, "MINE") == []
         assert e.c.delete("/chats?confirm=all&jobs_without_chat=true", headers=who).json()["deleted"] == 0
         assert "secret" not in e.c.get("/history/saved-chats", headers=who).text
     assert texts(get(e, cid).json())[0][1] == "secret" and get(e, cid).json()["length"] == 2
@@ -323,7 +324,8 @@ def test_the_page_can_tell_that_it_broke_off(e, capsys, saved):
     """A last line with an error and a clean end, not half a line and not a traceback. The same for programs without a chat."""
     s = provider(e, broken=True)
     s.go.set()
-    r = ask(e, open_chat(e) if saved else "none", [u("PRIVATEWORDS")], model="openai/gpt-4o-mini", stream=True)
+    r = (ask(e, open_chat(e), [u("PRIVATEWORDS")], model="openai/gpt-4o-mini", stream=True) if saved else
+         e.c.post("/v1/chat/completions", json={"model": "openai/gpt-4o-mini", "messages": [u("PRIVATEWORDS")], "stream": True}, headers=e.dana))
     lines = [json.loads(ln[5:]) for ln in r.text.splitlines() if ln.startswith("data:")]                  # every line can be read
     assert r.status_code == 200 and lines[0]["choices"][0]["delta"]["content"] == "Half" and "[DONE]" not in r.text and len(lines) == 2
     assert lines[1] == {"choices": [], "error": {"message": "the connection to the provider broke off, so this answer is not complete", "type": "upstream_error", "code": "provider_broke_off"}}
@@ -623,7 +625,7 @@ def test_marks_are_the_same_when_the_text_has_moved(e):
 def test_delete_all(e):
     for i in range(3):
         e.talk(open_chat(e), [], f"chat {i}")
-    assert ask(e, "none", [u("FROM THE API")]).status_code == 200
+    e.say([u("FROM THE API")], None)
     e.say([u("THE HOSTS")], None, who=e.admin)
     info = e.c.get("/chats/info", headers=e.dana).json()
     assert info["jobs_without_chat"] == 1 and info["chats"] == 3
@@ -631,6 +633,19 @@ def test_delete_all(e):
     assert e.c.delete("/chats?confirm=all", headers=e.dana).json() == {"deleted": 3, "deleted_jobs": 0} and in_jobs(e, "FROM THE API") and not in_jobs(e, "chat 1")
     assert e.c.delete("/chats?confirm=all&jobs_without_chat=true", headers=e.dana).json() == {"deleted": 0, "deleted_jobs": 1}
     assert in_jobs(e, "FROM THE API") == [] and in_jobs(e, "THE HOSTS") and e.c.get("/chats/info", headers=e.dana).json()["jobs_without_chat"] == 0
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_deleted_here_and_going_on_there(e, stream):
+    """Someone deletes a chat in one window and goes on writing in another. What they write then must not stay behind in a job that belongs to no chat."""
+    cid, h = open_chat(e), []
+    e.talk(cid, h, "first")
+    e.c.delete(f"/chats/{cid}", headers=e.dana)
+    for model in (M, "local/gemma3:4b", "openai/gpt-4o-mini"):
+        r = ask(e, cid, [*h, u("GOINGON")], 2, model, stream=stream)
+        assert r.status_code == 404 and r.json()["error"]["type"] == "chat_gone"
+    assert e.c.post("/knowledge/1/ask", json={"question": "GOINGON"}, headers={**e.dana, "X-Shanidar-Chat": cid}).status_code == 404
+    assert in_jobs(e, "GOINGON") == [] and e.c.get("/chats/info", headers=e.dana).json()["jobs_without_chat"] == 0
 
 
 def test_deleted_while_it_is_written(e):

@@ -29,7 +29,7 @@ from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from shanidar.coordinator import auth, groups, jobs, shown, training
+from shanidar.coordinator import auth, brief, groups, jobs, shown, training
 from shanidar.coordinator.db import TERMINAL, add_column, now, row, tx
 
 SAVED_KINDS = ("community", "local", "provider")        # whose text is saved ("provider": your own API key). Not here: "documents" (Knowledge)
@@ -64,10 +64,12 @@ def init(conn) -> None:
     """After training.init, which makes the table `chats`."""
     conn.executescript(SCHEMA)
     for col, decl in {"title": "TEXT", "auto_title": "TEXT", "model": "TEXT", "updated_at": "REAL",
+                      "kind": "TEXT NOT NULL DEFAULT 'saved'",               # saved | browser | unsaved (brief.py)
                       "goes_on": "INTEGER NOT NULL DEFAULT 0"}.items():      # 1: the answer is finished also when the page is closed
         add_column(conn, "chats", col, decl)
     add_column(conn, "chat_turns", "moved", "INTEGER NOT NULL DEFAULT 0")    # 1: the chat has the text, the job may be cleared. 2: it is
     conn.execute("CREATE INDEX IF NOT EXISTS chat_turns_moved ON chat_turns(moved) WHERE moved < 2")
+    conn.execute("CREATE INDEX IF NOT EXISTS chats_not_kept ON chats(id) WHERE kind != 'saved'")
     with tx(conn):                          # left by such a version
         conn.execute("DELETE FROM chat_messages WHERE chat_id NOT IN (SELECT id FROM chats)")
     with tx(conn):                          # cut off by a crash: requests nobody was asked yet, and answers of a provider (nothing can bring those back)
@@ -87,6 +89,7 @@ class Turn:
 
     def __init__(self, chat: str, n: int, question: str | None, left_out: list[str], goes_on: bool):
         self.chat, self.n, self.question, self.left_out, self.goes_on, self.job = chat, n, question, left_out, goes_on, None
+        self.brief, self.model = False, None                 # brief: this chat isn't kept (brief.py)
 
 
 # ---------- one turn ----------
@@ -112,12 +115,17 @@ def length(conn, cid: str) -> int:
     return 0 if last is None else last["n"] - 1 if last["state"] == "writing" or _unanswered(last) else last["n"] + 1
 
 
-def begin(conn, storage, streams: dict, cid: str, known: str | None, messages: list) -> Turn:
+def begin(conn, storage, streams: dict, cid: str, known: str | None, messages: list, state=None) -> Turn:
     """`known`: how many messages the page has. None: an older page, nothing is checked."""
     settle(conn, storage, streams, cid)
     question, left_out = _typed(messages[-1])
     if question is not None and len(question) > MAX_QUESTION:
         raise Refused(413, "too_long", f"one message can have at most {MAX_QUESTION:,} characters")
+    if conn.execute("SELECT 1 FROM chats WHERE id = ? AND kind != 'saved'", (cid,)).fetchone():
+        brief.begin(conn, state, cid)
+        turn = Turn(cid, 0, None, [], True)
+        turn.brief = True
+        return turn
     t = now()
     with tx(conn):
         chat = conn.execute("SELECT * FROM chats WHERE id = ? AND deleted = 0", (cid,)).fetchone()
@@ -153,6 +161,8 @@ def attach(conn, turn: Turn, job_id: int | None, model: str, kind: str) -> None:
 
 def not_saved(conn, turn: Turn, model: str, kind: str) -> None:
     """It was answered by something whose text isn't saved. The chat shows that there was something."""
+    if turn.brief:
+        return
     with tx(conn):
         conn.execute("UPDATE chat_messages SET text = NULL, left_out = NULL, state = 'not_saved', model = ?, route = ?, job_id = NULL WHERE chat_id = ? AND n IN (?, ?)",
                      (model, kind, turn.chat, turn.n, turn.n + 1))
@@ -247,10 +257,24 @@ def heard_all(conn, turn: Turn, text: str | None, called: bool, state: str = "do
 async def follow(state, turn: Turn, resp):
     """Pass a provider's stream on and store the answer. In a chat that goes on, it is read to the end also when nobody listens any more."""
     conn, pieces, heard, key = state.db.conn, asyncio.Queue(), Heard(), (turn.chat, turn.n)
-    live = state.streams[key] = {"run": 0, "text": ""}
+    live = state.streams[key] = {"run": 0, "text": "", "state": "writing", "model": turn.model, "at": now(), "error": None, "left_out": []}
     left: list[float] = []
 
     began = False
+
+    def end(text: str | None, called: bool, how: str = "done", error: str | None = None) -> None:
+        if state.writers.get(turn.chat) is task:
+            del state.writers[turn.chat]
+        if not turn.brief:
+            state.streams.pop(key, None)
+            heard_all(conn, turn, text, called, how, error)
+            return
+        if how == "failed" and text:
+            how = "stopped"                                  # as in heard_all: what came counts
+        elif how == "done" and not text and not called:
+            how, error = "failed", "the model gave no answer"
+        live.update(text=text or "", state=how, error=error, left_out=["tool call"] if called else [], at=now())      # only in memory, and not for long
+        asyncio.get_running_loop().call_later(brief.WAIT_S, lambda: state.streams.get(key) is live and state.streams.pop(key))
 
     async def read():
         nonlocal began
@@ -272,21 +296,15 @@ async def follow(state, turn: Turn, resp):
             note_break(e)
             pieces.put_nowait(BROKE_LINE)
         finally:
-            state.streams.pop(key, None)
-            if state.writers.get(turn.chat) is task:
-                del state.writers[turn.chat]
             pieces.put_nowait(None)
-            heard_all(conn, turn, "".join(heard.text), heard.called, *how)
+            end("".join(heard.text), heard.called, *how)
             with contextlib.suppress(Exception):
                 await resp.aclose()
 
     def never_began(_):                                      # cancelled before its first step: then nothing in read() has run
         if not began:
-            state.streams.pop(key, None)
-            if state.writers.get(turn.chat) is task:
-                del state.writers[turn.chat]
             pieces.put_nowait(None)
-            heard_all(conn, turn, None, False, "stopped")
+            end(None, False, "stopped")
             asyncio.ensure_future(resp.aclose())
     task = asyncio.ensure_future(read())
     task.add_done_callback(never_began)
@@ -298,6 +316,16 @@ async def follow(state, turn: Turn, resp):
         left.append(asyncio.get_running_loop().time())
         if not turn.goes_on and not task.done():
             task.cancel()
+        elif turn.brief and not task.done():
+            brief.left(state, turn.chat)
+            watch = asyncio.ensure_future(_until_it_waited_enough(state, turn.chat, task))
+            task.add_done_callback(lambda _: watch.cancel())
+
+
+async def _until_it_waited_enough(state, cid: str, task) -> None:
+    while not brief.waited_enough(state, cid):
+        await asyncio.sleep(0.5)
+    task.cancel()
 
 
 def cut(state, cid: str) -> None:
@@ -413,9 +441,17 @@ def _without_chat(conn, user_id: int) -> str:
             "AND id NOT IN (SELECT job_id FROM chat_turns)" + (" AND id NOT IN (SELECT job_id FROM agent_jobs)" if agents else ""))
 
 
+def place() -> str:
+    return "this_pc" if os.environ.get("SHANIDAR_PLACE") == "this_pc" else "server"
+
+
+def modes() -> list[str]:
+    return ["saved", "unsaved"] if place() == "this_pc" else ["saved", *brief.KINDS]       # on one's own PC "browser" would say the same as "saved"
+
+
 class NewChat(BaseModel):
     share: bool = True
-    mode: Literal["saved"] | None = None     # None: a page from before saved chats
+    mode: Literal["saved", "browser", "unsaved"] | None = None     # None: a page from before saved chats
 
 
 class Change(BaseModel):
@@ -432,7 +468,7 @@ def register(app: FastAPI) -> None:
     @app.get("/chats/info")
     def info(request: Request, user=user_dep):
         conn, *_ = parts(request)
-        return {"place": "this_pc" if os.environ.get("SHANIDAR_PLACE") == "this_pc" else "server", "saved_kinds": list(SAVED_KINDS), "modes": ["saved"],
+        return {"place": place(), "saved_kinds": list(SAVED_KINDS), "modes": modes(),
                 "chats": conn.execute("SELECT COUNT(*) FROM chats WHERE user_id = ? AND deleted = 0 AND id IN (SELECT chat_id FROM chat_messages)", (user["id"],)).fetchone()[0],
                 "jobs_without_chat": conn.execute(f"SELECT COUNT(*) {_without_chat(conn, user['id'])}").fetchone()[0]}
 
@@ -450,13 +486,18 @@ def register(app: FastAPI) -> None:
     @app.get("/chats/{cid}")
     def one_chat(cid: str, request: Request, user=user_dep):
         conn, storage, streams = parts(request)
-        own(conn, user["id"], cid)
+        if (c := own(conn, user["id"], cid))["kind"] != "saved":
+            return brief.view(conn, storage, request.app.state, c)
         settle(conn, storage, streams, cid)
         return whole(conn, own(conn, user["id"], cid), streams)
 
     @app.post("/chats")
     def new_chat(body: NewChat, request: Request, user=user_dep):
         conn, *_ = parts(request)
+        if body.mode and body.mode not in modes():
+            raise HTTPException(422, "this kind of chat doesn't exist here")
+        if body.mode in brief.KINDS:
+            return brief.new(conn, user["id"], body.mode)
         out = training.open_chat(conn, user["id"], body.share)
         conn.execute("UPDATE chats SET goes_on = ? WHERE id = ?", (int(body.mode is not None), out["id"]))
         return {**out, "mode": "saved", "length": 0}
@@ -464,8 +505,8 @@ def register(app: FastAPI) -> None:
     @app.post("/chats/{cid}/stop")
     async def stop_answer(cid: str, request: Request, user=user_dep):
         conn, storage, streams = parts(request)
-        own(conn, user["id"], cid)
-        stopped = [stop(conn, streams, m["job_id"], "stopped by you") for m in conn.execute(
+        c = own(conn, user["id"], cid)
+        stopped = [brief.end(conn, cid, "stopped by you")] if c["kind"] != "saved" else [stop(conn, streams, m["job_id"], "stopped by you") for m in conn.execute(
             "SELECT job_id FROM chat_messages WHERE chat_id = ? AND state = 'writing' AND job_id IS NOT NULL", (cid,)).fetchall()]
         settle(conn, storage, streams, cid)
         if task := request.app.state.writers.get(cid):
@@ -476,7 +517,8 @@ def register(app: FastAPI) -> None:
     @app.patch("/chats/{cid}")
     def rename(cid: str, body: Change, request: Request, user=user_dep):
         conn, *_ = parts(request)
-        own(conn, user["id"], cid)
+        if own(conn, user["id"], cid)["kind"] != "saved":
+            raise HTTPException(409, "this chat isn't kept here, so it has no title")
         conn.execute("UPDATE chats SET title = ? WHERE id = ?", (" ".join(body.title.split()) or None, cid))
         return _line(conn, own(conn, user["id"], cid))
 
@@ -485,6 +527,7 @@ def register(app: FastAPI) -> None:
         conn, storage, _ = parts(request)
         out = training.delete_chat(conn, storage, user["id"], cid)
         cut(request.app.state, cid)
+        request.app.state.streams.pop((cid, 0), None)
         return out
 
     @app.delete("/chats")
@@ -493,7 +536,7 @@ def register(app: FastAPI) -> None:
         if confirm != "all":
             raise HTTPException(422, "this deletes all your chats: repeat it with confirm=all")
         n = shown = 0
-        for c in conn.execute("SELECT id, id IN (SELECT chat_id FROM chat_messages) AS listed FROM chats WHERE user_id = ? AND deleted = 0", (user["id"],)).fetchall():
+        for c in conn.execute("SELECT id, id IN (SELECT chat_id FROM chat_messages) AS listed FROM chats WHERE user_id = ? AND deleted = 0 AND kind = 'saved'", (user["id"],)).fetchall():
             try:
                 training.delete_chat(conn, storage, user["id"], c["id"])
             except HTTPException:
@@ -508,7 +551,9 @@ def register(app: FastAPI) -> None:
         return {"deleted": shown, "deleted_jobs": n}
 
 
-def sweep(conn, storage, streams: dict) -> None:
+def sweep(conn, storage, streams: dict, state=None) -> None:
+    if state is not None:
+        brief.sweep(conn, storage, state)
     for m in conn.execute("SELECT m.job_id FROM chat_messages m JOIN jobs j ON j.id = m.job_id WHERE m.state = 'writing' AND j.state = 'queued' AND j.queued_at < ?",
                           (now() - WAIT_MAX_S,)).fetchall():
         stop(conn, streams, m["job_id"], "no computer was free for an hour")
