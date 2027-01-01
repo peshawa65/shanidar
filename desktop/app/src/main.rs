@@ -120,7 +120,7 @@ fn join(w: WebviewWindow, h: AppHandle, app: tauri::State<App>, address: String,
     if r["error"].is_string() || r["ask"].is_string() {
         return Ok(r);
     }
-    app.save(json!({"mode": "group", "url": r["url"], "key": r["key"], "account": name.trim()}))?;
+    app.save(json!({"mode": "group", "url": r["url"], "key": r["key"], "page_key": r["page_key"], "account": name.trim()}))?;
     begin(&h);
     view(&app)
 }
@@ -295,11 +295,12 @@ fn start_mode(h: &AppHandle, app: &App) -> Result<(), String> {
         }
         return show_main(h, url, key, false);
     }
-    let (url, key) = (app.setting("url"), app.setting("key"));
+    let url = app.setting("url");
     if app.helper.call("reachable", json!({"url": url}))? != json!(true) {
         return Err(format!("Nothing answers at {url} right now. Check your network, then try again."));
     }
-    show_main(h, &url, &key, true)?;
+    // The page has a login of its own, given to it once. After that it keeps it itself, so signing out there stays, and the app stays in the group.
+    show_main(h, &url, &app.setting("page_key"), true)?;
     if app.session().settings["own_use"] == json!(true) {
         set_use(app, "own", "", "")?;
     }
@@ -316,7 +317,8 @@ fn show_main(h: &AppHandle, url: &str, key: &str, group: bool) -> Result<(), Str
         "((k, at) => {{ if (location.origin === at && localStorage.getItem('shanidar_key') !== k) {{ localStorage.setItem('shanidar_key', k); location.reload(); }} }})({}, {})",
         json!(key), json!(origin.ascii_serialization())
     );
-    let signed_in = std::sync::atomic::AtomicBool::new(false);
+    let signed_in = std::sync::atomic::AtomicBool::new(key.is_empty());
+    let opened = std::sync::atomic::AtomicBool::new(false);
     let (stay, here) = (origin.clone(), origin);
     let app_menu = menu(h, group).map_err(|e| e.to_string())?;
     WebviewWindowBuilder::new(h, MAIN, WebviewUrl::External(home))
@@ -338,8 +340,17 @@ fn show_main(h: &AppHandle, url: &str, key: &str, group: bool) -> Result<(), Str
             NewWindowResponse::Deny
         })
         .on_page_load(move |w, load| {
-            if load.event() == PageLoadEvent::Finished && load.url().origin() == here && !signed_in.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                let _ = w.eval(&sign_in);
+            use std::sync::atomic::Ordering::SeqCst;
+            if load.event() != PageLoadEvent::Finished || load.url().origin() != here {
+                return;
+            }
+            if !signed_in.swap(true, SeqCst) && w.eval(&sign_in).is_ok() && group {
+                let app = w.app_handle().state::<App>();
+                let mut kept = app.session().settings.clone();
+                kept["page_key"] = json!("");
+                let _ = app.save(kept);
+            }
+            if !opened.swap(true, SeqCst) {
                 note(w.app_handle(), "Shanidar open");
             }
         })

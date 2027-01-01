@@ -108,9 +108,9 @@ def test_a_pc_in_a_group_is_off_then_its_owners_then_shared_with_a_code(tmp_path
     me = ask(url, admin, "/users", {"name": "maya"})["api_key"]
     app = App(tmp_path / "app")
 
-    def mine(want):
+    def mine(want, name="maya-pc"):
         for _ in range(100):
-            pcs = [w for w in ask(url, admin, "/workers") if w["name"] == "maya-pc" and w["state"] != "left"]
+            pcs = [w for w in ask(url, admin, "/workers") if w["name"] == name and w["state"] != "left"]
             if pcs and want(pcs[0]):
                 assert len(pcs) == 1
                 return pcs[0]
@@ -119,15 +119,17 @@ def test_a_pc_in_a_group_is_off_then_its_owners_then_shared_with_a_code(tmp_path
     try:
         assert app.call("state", url=url)["ok"]["pc"] is None
         assert app.call("use_pc", url=url, key=me, use="own", name="maya-pc")["ok"] == {}
-        pc = mine(lambda w: True)
+        # every member can read the list of computers: for own use it holds no name this PC or its owner has
+        pc = mine(lambda w: True, helper.PERSONAL)
         assert pc["shares"] is False and not pc["trusted"]
         # a broken limits.json must not turn "only mine" into sharing
         (tmp_path / "app/worker/group/limits.json").write_text("{ broken")
         time.sleep(7)
-        assert mine(lambda w: True)["shares"] is False
+        assert mine(lambda w: True, helper.PERSONAL)["shares"] is False
         (tmp_path / "app/worker/group/limits.json").unlink()
         # without a code it asks to share, but works only for its owner until the host agrees
-        assert app.call("use_pc", url=url, key=me, use="share")["ok"] == {}
+        assert app.call("state", url=url)["ok"]["pc_name"] == helper.platform.node()[:64]       # suggested, and shown before it's sent
+        assert app.call("use_pc", url=url, key=me, use="share", name="maya-pc")["ok"] == {}
         waits = mine(lambda w: not w["caps"].get("only_my_jobs"))
         assert waits["approved"] is False and waits["shares"] is False
         for _ in range(50):
@@ -145,6 +147,9 @@ def test_a_pc_in_a_group_is_off_then_its_owners_then_shared_with_a_code(tmp_path
                 break
             time.sleep(0.2)
         assert app.call("state", url=url)["ok"]["pc"]["said_no"] is True
+        # another name must not turn the host's no into a new question; the settings show the name the group sees
+        assert "maya-pc" in app.call("use_pc", url=url, key=me, use="share", name="other")["ok"]["error"]
+        assert app.call("state", url=url)["ok"]["pc_name"] == "maya-pc" and mine(lambda w: True)
         code = ask(url, admin, "/admin/join-codes", {"note": "maya", "uses": 1, "expires_in_hours": 1})["code"]
         assert app.call("use_pc", url=url, key=me, use="share", code=code, name="maya-pc")["ok"] == {}
         assert mine(lambda w: w["shares"])["shares"] is True
@@ -161,19 +166,51 @@ def test_a_pc_in_a_group_is_off_then_its_owners_then_shared_with_a_code(tmp_path
         assert app.leave() == 0
 
 
+def test_the_page_opens_only_when_the_model_is_known(tmp_path, monkeypatch):
+    """Right after a download the gateway doesn't know the model yet, and its page would say there is none."""
+    import httpx
+    h, asked = helper.Helper(tmp_path), []
+    h._pc = helper.PC(tmp_path / "pc")
+    h._gateway.url = "http://127.0.0.1:1"
+
+    def answer(*a, **k):
+        asked.append(1)
+        return httpx.Response(200, json={"data": [{"id": "local/m"}] if len(asked) > 2 else [{"id": "community/m"}]})
+    monkeypatch.setattr(httpx, "get", answer)
+    h._wait_for_model("key", 5)
+    assert len(asked) == 3
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: httpx.Response(500, json=[]))
+    began = time.monotonic()
+    h._wait_for_model("key", 0.5)                                        # never for ever
+    assert time.monotonic() - began < 3
+
+
 def test_a_password_is_never_sent_unprotected_without_a_yes(tmp_path, monkeypatch):
     sent = []
-    monkeypatch.setattr(helper, "sign_in", lambda url, *a: (sent.append(url), ("key", None))[1])
+    monkeypatch.setattr(helper, "sign_in", lambda url, *a, client="program": (sent.append(url), (client, None))[1])
     monkeypatch.setattr(helper, "_through_tailscale", lambda to: False)
     h = helper.Helper(tmp_path)
     for address in ("http://192.0.2.7:8000", "http://100.100.1.2:8000", "http://no-such-host.invalid"):
         assert "unprotected" in h.sign_in(address, "maya", "secret-word")["ask"]
     assert sent == []
-    assert h.sign_in("http://192.0.2.7:8000", "maya", "secret-word", accept_http=True)["key"] == "key"
-    assert h.sign_in("https://lab.example.org", "maya", "secret-word")["key"] == "key"
-    assert h.sign_in("http://127.0.0.1:8010", "maya", "secret-word")["key"] == "key"
+    assert h.sign_in("http://192.0.2.7:8000", "maya", "secret-word", accept_http=True)["key"] == "program"
+    assert h.sign_in("https://lab.example.org", "maya", "secret-word")["key"] == "program"
+    assert h.sign_in("http://127.0.0.1:8010", "maya", "secret-word")["key"] == "program"
     monkeypatch.setattr(helper, "_through_tailscale", lambda to: str(to) == "100.100.1.2")
     assert helper.private_way("http://100.100.1.2:8000") and not helper.private_way("http://192.0.2.7:8000")
+
+
+def test_signing_out_in_the_page_leaves_the_app_in_the_group(tmp_path, group):
+    url, admin = group
+    made = ask(url, admin, "/admin/invites", {"count": 1, "pilot": "p"})["codes"][0]
+    h = helper.Helper(tmp_path / "app")
+    r = h.sign_in(url, "maya", "secret-word", made, new=True)
+    assert r["url"] == url and r["key"] != r["page_key"] and ask(url, r["key"], "/me")["name"] == ask(url, r["page_key"], "/me")["name"] == "maya"
+    assert {x["kind"] for x in ask(url, r["key"], "/me/logins")} == {"program", "browser"}
+    ask(url, r["page_key"], "/auth/logout", {})                             # what the page does
+    assert ask(url, r["key"], "/me")["name"] == "maya"
+    with pytest.raises(urllib.error.HTTPError):
+        ask(url, r["page_key"], "/me")
 
 
 def test_an_address_that_only_looks_like_tailscale_is_not_trusted(monkeypatch):

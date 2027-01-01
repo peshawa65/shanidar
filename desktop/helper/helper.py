@@ -171,6 +171,9 @@ class MemoryStops:
             return {"memory_stops_24h": len(self.list), "last_memory_stop_at": at, "last_memory_stop_model": model}
 
 
+PERSONAL = "Personal PC"      # every member can read the list of computers, and a PC's own name often holds a person's name
+
+
 class PC:
     """This PC as a worker. In a group it works for its owner alone ("own") until they choose to share it ("share")."""
 
@@ -236,6 +239,7 @@ class PC:
             if cancelled.is_set():
                 return                      # "stop" was pressed while it was starting: it never asks for work
             self.worker = w
+            self._remember_name(w.id, name)
         except SystemExit as e:             # e.g. a wrong or used join code
             self.error = str(e)
         except httpx.HTTPError as e:
@@ -262,6 +266,32 @@ class PC:
         except (OSError, ValueError):
             return {}
         return cfg if cfg.get("token") and cfg.get("url") == url.rstrip("/") else {}
+
+    def _remember_name(self, worker_id: int, name: str) -> None:
+        """The group learns a PC's name once, when it joins. Kept here, so the settings show what the group really sees."""
+        file = self.home / "name.json"
+        try:
+            if json.loads(file.read_text(encoding="utf-8"))["id"] == worker_id:
+                return
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        try:
+            file.write_text(json.dumps({"id": worker_id, "name": name}), encoding="utf-8")
+        except OSError as e:
+            print(f"[name] not saved: {e}")
+
+    def name(self, url: str) -> str | None:
+        """What the group calls this PC. None: it hasn't joined."""
+        cfg = self._registered(url)
+        if not cfg:
+            return None
+        try:
+            kept = json.loads((self.home / "name.json").read_text(encoding="utf-8"))
+            if kept["id"] == cfg.get("worker_id"):
+                return str(kept["name"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return platform.node()[:64]
 
     def joined(self, url: str) -> bool:
         """With a join code, so the person who runs the group agreed to it. (Own use needs only an account.)"""
@@ -291,7 +321,7 @@ class PC:
                 httpx.post(f"{url}/worker/leave", headers={"Authorization": f"Bearer {cfg['token']}"}, timeout=10)
             except httpx.HTTPError:
                 pass
-            for name in ("worker.json", "approval.json"):
+            for name in ("worker.json", "approval.json", "name.json"):
                 (self.home / name).unlink(missing_ok=True)
         self.memory_stops.forget()
 
@@ -469,10 +499,10 @@ def group_url(text: str) -> tuple[str | None, str | None]:
     return f"{u.scheme}://{host.lower()}{port}", None
 
 
-def sign_in(url: str, name: str, password: str, invite: str | None = None, new: bool = False) -> tuple[str | None, str | None]:
+def sign_in(url: str, name: str, password: str, invite: str | None = None, new: bool = False, client: str = "program") -> tuple[str | None, str | None]:
     """(key, problem). The password goes to the group's gateway only, and is never stored."""
     import httpx
-    body = {"name": name, "password": password, **({"invite": invite} if new and invite else {})}
+    body = {"name": name, "password": password, "client": client, "label": f"Shanidar app on {platform.node()[:40]}", **({"invite": invite} if new and invite else {})}
     try:
         r = httpx.post(f"{url}/auth/{'signup' if new else 'login'}", json=body, timeout=20)
     except httpx.HTTPError:
@@ -564,7 +594,22 @@ class Helper:
         self._pc.pause(False)
         self._pc.start(self._gateway.url, "This PC", key)
         self._check_sandbox()
+        if self._models.can_chat():
+            self._wait_for_model(key)
         return {"url": self._gateway.url, "key": key, "can_chat": self._models.can_chat()}
+
+    def _wait_for_model(self, key: str, timeout: float = 12) -> None:
+        """This PC tells its gateway about a new model some seconds after the download. Opened before that, the page says there is none."""
+        import httpx
+        until = time.monotonic() + timeout
+        while time.monotonic() < until and not self._pc.error:
+            try:
+                r = httpx.get(f"{self._gateway.url}/v1/models", headers={"Authorization": f"Bearer {key}"}, timeout=3).json()
+                if any(m["id"].startswith("local/") for m in r["data"]):
+                    return
+            except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+                pass
+            time.sleep(0.2)
 
     @staticmethod
     def _check_sandbox() -> None:
@@ -580,7 +625,11 @@ class Helper:
             return {"ask": HTTP_WARNING}               # nothing has been sent yet
         if not problem:
             key, problem = sign_in(url, name.strip(), password, invite.strip(), new)
-        return {"error": problem} if problem else {"url": url, "key": key}
+        if problem:
+            return {"error": problem}
+        # The page gets a login of its own, so "Sign out" there ends only the page and not this PC's place in the group.
+        # Without one (the server is slow, say) the page simply asks for name and password.
+        return {"url": url, "key": key, "page_key": sign_in(url, name.strip(), password, client="browser")[0] or ""}
 
     def reachable(self, url: str) -> bool:
         return reachable(url)
@@ -589,18 +638,22 @@ class Helper:
         """In a group: "off", "own" (only the owner's jobs) or "share"."""
         self._need_shanidar()
         pc = self._pc or PC(self._home / "worker" / "group")
-        code = code.strip()
-        if pc.use == use and not code and (pc.running or pc.starting):
+        code, name = code.strip(), name.strip()[:64]
+        called = pc.name(url)
+        rename = use == "share" and bool(name) and called not in (None, name)
+        if pc.use == use and not code and not rename and (pc.running or pc.starting):
             return {}
+        if rename and not code and pc.approved() is False and pc._answer()[1]:       # joining again would ask the host a second time
+            return {"error": f"The host said no to this PC, so its name in the group stays {called}."}
         self._pc = pc
         pc.stop()                                       # at once: someone else's question must not go on after "own" or "off"
         if use not in ("own", "share"):
             pc.use = None
             return {}
-        if use == "share" and code and not pc.joined(url):
-            pc.leave(url)                               # it joins again, with the code. Without one, the host has to approve it
+        if rename or use == "share" and code and not pc.joined(url):
+            pc.leave(url)                               # it joins again, with the name or code. Without a code, the host has to approve it
         pc.pause(False)
-        pc.start(url, name.strip()[:64] or platform.node()[:64] or "my-pc", key, code or None if use == "share" else None, use)
+        pc.start(url, name if use == "share" and name else PERSONAL, key, code or None if use == "share" else None, use)
         self._check_sandbox()
         return {}
 
@@ -610,10 +663,12 @@ class Helper:
 
     def state(self, url: str = "") -> dict:
         self._need_shanidar()
+        group = PC(self._home / "worker" / "group")
+        called, joined = (group.name(url), group.joined(url)) if url else (None, False)
         return {"models": self._models.list(), "engine_size": self._models.engine_size(),
-                "free_disk": self._models.free_disk(), "download": self._models.job, "pc_name": platform.node()[:64],
+                "free_disk": self._models.free_disk(), "download": self._models.job, "pc_name": platform.node()[:64] if called is None or called == PERSONAL and not joined else called,
                 "pc": self._pc.view() if self._pc else None, "can_chat": self._models.can_chat(),
-                "joined": bool(url) and PC(self._home / "worker" / "group").joined(url)}
+                "joined": joined}
 
     def look_up(self, text: str) -> dict:
         self._need_shanidar()
