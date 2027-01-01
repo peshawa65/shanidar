@@ -66,7 +66,7 @@ def ai_jobs_line(cfg: dict, docker="probe") -> str:
 
 
 def gpu_code_line(cfg: dict, lim, docker="probe") -> str | None:
-    """One plain line when other people's Docker jobs can use this PC's GPU (user decision 2026-12-22)."""
+    """Whether programs from the group may use this PC's graphics card. Only said where they could (user decision 2027-01-01: the owner chooses)."""
     if cfg.get("trusted") or lim.use_gpu is False or cfg.get("use_gpu") is False:
         return None
     try:
@@ -76,9 +76,38 @@ def gpu_code_line(cfg: dict, lim, docker="probe") -> str | None:
         return None
     if not (d or {}).get("docker_gpu"):
         return None
-    return ("GPU: other people's Docker training jobs can use your NVIDIA GPU. Their code then reaches your graphics "
-            "driver, which is not a documented security boundary (docs/isolation.md). To stop it, set "
-            "\"use_gpu\": false in your limits file (this PC then uses no graphics card for anyone's work).")
+    if lim.gpu_for_programs:
+        return ("Graphics card: programs from the group may use it, because you allowed it. They reach your graphics driver. "
+                f"To stop that: {window.command('worker stop-gpu-programs')}")
+    return f"Graphics card: for AI questions, not for programs from the group (your own ones neither). To allow them: {window.command('worker allow-gpu-programs')}"
+
+
+GPU_QUESTION = """May programs that come through the group use this PC's graphics card?
+  What it's good for: students and researchers can train their models on it.
+  The risk: their program runs in a closed container, but it reaches your graphics driver. A fault in the driver could let it out of the container,
+  to your files and programs. Nobody has proven that wall.
+AI questions use the card either way. Programs need this yes, also your own if you send them through the group. You can change it at any time."""
+
+
+def gpu_programs(home: Path, allow: bool, yes: bool = False, ask=input) -> str:
+    """`shanidar worker allow-gpu-programs` and `stop-gpu-programs`."""
+    from shanidar.worker.limits import change
+    if allow and not yes:
+        try:
+            said = ask(f"{GPU_QUESTION}\nAllow it? [y/N] ")
+        except EOFError:
+            said = ""
+        if said.strip().lower() not in ("y", "yes"):
+            return "Nothing was changed."
+    try:
+        change(home, gpu_for_programs=allow)
+    except (OSError, ValueError) as e:
+        return f"Nothing was changed: {home / FILE_NAME} can't be read or written ({e}). While that is so, programs from the group can't use the graphics card."
+    if not allow:
+        return "Programs from the group can't use this PC's graphics card any more. One that runs now saves its work and ends within seconds."
+    lim = load(home)[0]
+    return "Allowed: programs from the group may use this PC's graphics card." + ("" if lim.use_gpu else " But \"use_gpu\" is false in your limits file, so nobody's work uses it.") \
+        + f" To stop that: {window.command('worker stop-gpu-programs')}"
 
 
 def sharing_now(home: Path, blocked: bool, own_only: bool) -> str:

@@ -5,6 +5,7 @@ a restart. Everything is optional; no file means "no extra limits". A mistake in
   "max_cpus": 2,             // CPU cores a job may use (batch jobs needing more are not offered here)
   "max_ram_gb": 4,           // memory a job may use
   "use_gpu": true,           // false: this PC never runs work on its graphics card
+  "gpu_for_programs": false, // true: programs that come through the group (training jobs in Docker) may use the graphics card. Off until the owner says yes
   "hours": "22:00-07:00",    // only take new work in this local-time window (may wrap past midnight); null = any time
   "min_free_ram_mb": 1500,   // don't start other people's AI jobs when less RAM than this is free
   "share_while_in_use": false,       // true: keep helping others even while you use the keyboard or mouse
@@ -35,6 +36,7 @@ class Limits:
     share_while_in_use: bool = False
     only_my_jobs: bool = False
     manage_models_from_group: bool = False
+    gpu_for_programs: bool = False
 
     def problems(self) -> list[str]:
         out = []
@@ -44,7 +46,7 @@ class Limits:
             out.append("max_ram_gb must be a positive number")
         if not isinstance(self.use_gpu, bool):
             out.append("use_gpu must be true or false")
-        for name in ("share_while_in_use", "only_my_jobs", "manage_models_from_group"):
+        for name in ("share_while_in_use", "only_my_jobs", "manage_models_from_group", "gpu_for_programs"):
             if not isinstance(getattr(self, name), bool):
                 out.append(f"{name} must be true or false")
         if self.hours is not None and parse_hours(self.hours) is None:
@@ -100,7 +102,8 @@ def _parse(p: Path) -> tuple[dict, dict[str, str], list[str]]:
 
 def load(home: Path) -> tuple[Limits, list[str]]:
     """(limits, problems). No file: no extra limits. A mistake in the file never means "share": what can't be understood keeps
-    its last good value (the worker saves those in LAST_GOOD), and if there is none, this PC works for its owner alone."""
+    its last good value (the worker saves those in LAST_GOOD), and if there is none, this PC works for its owner alone. `gpu_for_programs` is always
+    off then: only a yes that can be read now counts."""
     p = Path(home) / FILE_NAME
     if not p.exists():
         return Limits(), []
@@ -113,12 +116,12 @@ def load(home: Path) -> tuple[Limits, list[str]]:
         good, bad, remarks = _parse(p)
     except (OSError, ValueError) as e:
         if before is not None:
-            return Limits(**before), [f"{p} can't be read ({e}): the last good settings stay in use"]
+            return Limits(**{**before, "gpu_for_programs": False}), [f"{p} can't be read ({e}): the last good settings stay in use"]
         return Limits(only_my_jobs=True), [f"{p} can't be read ({e}): {alone}"]
     if not bad:
         return Limits(**good), remarks
     if before is not None:
-        kept = {k: before[k] for k in bad if k in before}
+        kept = {k: before[k] for k in bad if k in before and k != "gpu_for_programs"}
         return Limits(**{**kept, **good}), remarks + [f"{why} (the last good value stays in use)" for why in bad.values()]
     return Limits(**{**good, "only_my_jobs": True}), remarks + [f"{why} ({alone})" for why in bad.values()]
 
@@ -134,6 +137,18 @@ def remember(home: Path, lim: Limits) -> None:
             tmp.replace(p)
     except OSError as e:
         print(f"[limits] could not save the last good settings: {e}")
+
+
+def change(home: Path, **settings) -> None:
+    """Change settings in the file and keep everything else in it. Raises ValueError if the file can't be understood: it is the owner's to repair."""
+    p = Path(home) / FILE_NAME
+    data = json.loads(p.read_text(encoding="utf-8-sig")) if p.exists() else {}
+    if not isinstance(data, dict):
+        raise ValueError("it must contain a JSON object: { ... }")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps({**data, **settings}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(p)
 
 
 def write_default(home: Path, cpu_cores: int, ram_gb: float) -> Path:
@@ -156,8 +171,9 @@ def apply_to_caps(caps: dict, lim: Limits) -> dict:
         caps["ram_gb"] = min(caps.get("ram_gb", 0), lim.max_ram_gb)
     if not lim.use_gpu:
         caps.update(gpu_name=None, vram_gb=0, accelerator="none", docker_gpu=False)
+    caps["gpu_for_programs"] = bool(lim.gpu_for_programs and lim.use_gpu)
     caps["owner_limits"] = {k: v for k, v in asdict(lim).items()
-                            if v is not None and not (k in ("share_while_in_use", "only_my_jobs", "manage_models_from_group") and v is False)}
+                            if v is not None and not (k in ("share_while_in_use", "only_my_jobs", "manage_models_from_group", "gpu_for_programs") and v is False)}
     caps["only_my_jobs"] = lim.only_my_jobs
     return caps
 

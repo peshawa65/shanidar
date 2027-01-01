@@ -83,8 +83,8 @@ shanidar admin join-code --uses 5 --pilot "Club pilot"         # one code for th
 >
 > **What this does to your PC.** Other members' AI questions run in a sandbox that was tested on your PC: no internet,
 > none of your files, nothing kept. While you use your PC, only your own requests run. If Docker is running, other
-> members' training jobs can run too and can use an NVIDIA card; their code then reaches your graphics driver, which
-> isn't a proven security boundary. Close Docker if you don't want that.
+> members' training jobs can run too, in closed containers. They use your graphics card only if you allow it: the installer
+> asks, and Enter means no. Close Docker if you want none of these jobs.
 >
 > **Stop any time:** close the start-worker window. To leave for good: `cd $env:LOCALAPPDATA\Shanidar`, then
 > `.\shanidar worker leave`.

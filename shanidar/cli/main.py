@@ -18,7 +18,6 @@ import argparse
 import difflib
 import errno
 import json
-import os
 import re
 import sys
 
@@ -26,6 +25,11 @@ import httpx
 
 from shanidar import config, plain
 from shanidar.cli import account, helptext
+
+
+WAITS_FOR_A_CARD = {
+    "no_gpu_pc": "It needs a graphics card, and waits for a computer whose owner allows programs to use it.",
+    "allow_gpu_on_your_pc": "It needs a graphics card. Your own PC has one: allow it there with: shanidar worker allow-gpu-programs"}
 
 
 def _key(a) -> str:
@@ -302,13 +306,14 @@ def _main(argv: list[str] | None = None, client: httpx.Client | None = None) -> 
     tr.add_argument("--lr", type=float, default=0.02); tr.add_argument("--cpus", type=float, default=2)
     tr.add_argument("--private", action="store_true")
     w = sub.add_parser("worker", help="this PC as part of a group: join, start, status, pause, resume, leave")
-    w.add_argument("action", choices=["join", "start", "status", "pause", "resume", "leave"],
-                   help="join: with --code, and --url before 'worker' | start: work until Ctrl+C | leave: deregister, delete local data")
+    w.add_argument("action", choices=["join", "start", "status", "pause", "resume", "leave", "allow-gpu-programs", "stop-gpu-programs"], metavar="ACTION",
+                   help="join: with --code, and --url before 'worker' | start: work until Ctrl+C | status | pause | resume | leave: deregister, delete "
+                        "local data | allow-gpu-programs, stop-gpu-programs: may programs from the group use this PC's graphics card?")
     w.add_argument("--code", help="join: the join code from the person who runs the group")
     w.add_argument("--account", help="join: the name you signed up with on the group's web page (asks for the password)")
     w.add_argument("--name", help="join: what this PC is called in the group")
     w.add_argument("--home", help="worker home dir, if not the default")
-    w.add_argument("--yes", action="store_true", help="leave without asking for confirmation")
+    w.add_argument("--yes", action="store_true", help="leave, allow-gpu-programs: without asking")
     w.add_argument("--force", action="store_true", help="leave: delete local data even if the coordinator is unreachable")
     co = sub.add_parser("code", help="terminal coding assistant in the current folder (tools run on this PC)")
     co.add_argument("--model", help="default local/qwen2.5-coder:7b (or $SHANIDAR_CODE_MODEL): stays on your PC")
@@ -497,6 +502,8 @@ def _main(argv: list[str] | None = None, client: httpx.Client | None = None) -> 
         if a.action in ("join", "start"):
             from shanidar.worker import agent
             agent.main(worker_cmd.agent_args(a.action, home, a.url, a.code, a.account, a.name))
+        elif a.action in ("allow-gpu-programs", "stop-gpu-programs"):
+            print(worker_cmd.gpu_programs(home, a.action.startswith("allow"), yes=a.yes))
         elif a.action == "leave":
             print(worker_cmd.leave(home, yes=a.yes, force=a.force, http=client))
         else:
@@ -787,6 +794,8 @@ def _main(argv: list[str] | None = None, client: httpx.Client | None = None) -> 
     elif a.cmd == "jobs":
         for j in call("GET", "/jobs"):
             print(f"{j['id']:>4}  {j['type']:<5} {j['state']:<10} attempts={j['attempts']} worker={j['worker_id']}")
+            if why := WAITS_FOR_A_CARD.get(j.get("waiting_reason")):
+                print(f"      {why}")
     elif a.cmd == "job":
         _print(call("GET", f"/jobs/{a.id}"))
     elif a.cmd == "workers":

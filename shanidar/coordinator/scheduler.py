@@ -128,8 +128,13 @@ def feasible(job: dict, worker: dict) -> tuple[bool, str]:
     if req.get("needs_gpu") and not caps.get("gpu_name"):
         return False, "needs a GPU"
     # Containers only reach the GPU where Docker has a GPU runtime (NVIDIA on Linux/Windows; never macOS).
-    if job["type"] == "batch" and req.get("needs_gpu") and not caps.get("docker_gpu"):
-        return False, "GPU container jobs need Docker GPU support (not available on this machine)"
+    if job["type"] == "batch" and req.get("needs_gpu"):
+        if not caps.get("docker_gpu_own", caps.get("docker_gpu")):
+            return False, "GPU container jobs need Docker GPU support (not available on this machine)"
+        # A program reaches the graphics driver, so only where the PC's owner said yes (user decision 2027-01-01). Also for the owner's own: the PC
+        # can't check who asked, so it refuses them too. A worker that doesn't report it is from before that question: no.
+        if not worker.get("trusted") and caps.get("gpu_for_programs") is not True:
+            return False, "its owner hasn't allowed programs on the graphics card"
     if req.get("accelerator") and req["accelerator"] != caps.get("accelerator", "none"):
         return False, f"needs a {req['accelerator']} accelerator"
     if req.get("arch") and caps.get("arch") and caps["arch"] not in _as_list(req["arch"]):

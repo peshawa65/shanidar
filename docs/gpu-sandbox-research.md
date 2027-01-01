@@ -94,6 +94,9 @@ fully enforce that yet; see "What this means for Shanidar", point 1.)
 
 ## What this means for Shanidar
 
+*Update, 1 January 2027: agents' code stays without a graphics card on volunteers' PCs. For other programs the volunteer decides, and it is off until
+they say yes (`gpu_for_programs`). The worker on that PC checks it itself. The points below are from before that.*
+
 1. **Today's code does NOT yet enforce this.** A batch job with `gpu: true` gets `--gpus all` wherever it runs. The
    scheduler only requires `docker_gpu` for it. So a script plugin whose settings ask for a GPU, run from an agent
    without Files, can land on a volunteer's Windows PC with Docker Desktop and an NVIDIA GPU. It then reaches the

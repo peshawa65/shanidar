@@ -469,9 +469,9 @@ def container_labels(ctx) -> list[str]:
     return ["--label", f"shanidar.worker={ctx.tag}"]
 
 
-def sandbox_args(name: str, spec: dict, ckpt: Path, out: Path, extra: list[str] | None = None) -> list[str]:
+def sandbox_args(name: str, spec: dict, ckpt: Path, out: Path, extra: list[str] | None = None, gpu: bool = False) -> list[str]:
     """docker run flags. Untrusted job code gets: no network, read-only root, no Linux capabilities,
-    no privilege escalation, a non-root user, CPU/memory/process limits, and only its own two folders."""
+    no privilege escalation, a non-root user, CPU/memory/process limits, and only its own two folders. `gpu`: the graphics card too; what the job itself says about that isn't looked at here."""
     args = [
         "docker", "run", "--rm", "--init", "--name", name,  # --init: stop signals reach the job promptly
         "--network", "none",
@@ -485,7 +485,7 @@ def sandbox_args(name: str, spec: dict, ckpt: Path, out: Path, extra: list[str] 
         "-v", f"{ckpt}:/ckpt", "-v", f"{out}:/out",
         *(extra or []),
     ]
-    if spec.get("gpu"):
+    if gpu:
         args += ["--gpus", "all"]
     return args + [spec["image"], *spec.get("command", [])]
 
@@ -494,6 +494,9 @@ def run_batch(spec: dict, ctx) -> dict:
     image = spec["image"]
     if image not in ALLOWED_IMAGES:
         raise PermissionError(f"image {image} is not on this worker's allowlist")
+    gpu = bool(spec.get("gpu"))
+    if gpu and not (hasattr(ctx, "may_use_gpu") and ctx.may_use_gpu()):
+        raise Released("programs may not use this PC's graphics card")
     isolation = vm_runtime_args(spec, ctx)  # before anything is downloaded: refuse early if no VM sandbox
     ckpt, out = ctx.workdir / "ckpt", ctx.workdir / "out"
     for d in (ckpt, out):
@@ -505,7 +508,7 @@ def run_batch(spec: dict, ctx) -> dict:
 
     name = container_name(ctx)
     subprocess.run(["docker", "rm", "-f", name], capture_output=True)  # leftover from a crashed run
-    proc = subprocess.Popen(sandbox_args(name, spec, ckpt, out, container_labels(ctx) + isolation), stdout=subprocess.PIPE,
+    proc = subprocess.Popen(sandbox_args(name, spec, ckpt, out, container_labels(ctx) + isolation, gpu), stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     threading.Thread(target=outfiles.log_lines, args=(proc.stdout, ctx.log), daemon=True).start()
 

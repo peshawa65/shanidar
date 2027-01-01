@@ -121,8 +121,11 @@ without evidence the answer is the weaker one. It shows on the **Computers** pag
 
 **GPUs and other people's code on volunteers' PCs.** Agent code (Run Python, script plugins started by an agent)
 is **CPU-only** there: no GPU is passed into the VM sandbox for it. **Docker batch and training jobs** (Labs,
-sweeps, script plugins run directly) **can use a volunteer's NVIDIA GPU** (user decision, 2026-12-22). That means
-other people's code reaches the volunteer's graphics driver: on Windows through WSL2 GPU paravirtualization, on
+sweeps, script plugins run directly) get a volunteer's NVIDIA GPU **only if the volunteer switched that on for this PC.
+It is off until then** (user decision, 2027-01-01; before, they could use it). The PC checks this itself before it starts a container, and
+again while the job runs, whatever the group's server says. It therefore also covers the owner's own programs that come through the group.
+
+Why it is a question at all: with the GPU, the program reaches the graphics driver, on Windows through WSL2 GPU paravirtualization, on
 Linux through the NVIDIA container runtime. **Neither is a documented security boundary for untrusted code.** A
 bug in the graphics driver could let such a job out of its sandbox. Details and the options:
 [gpu-sandbox-research.md](gpu-sandbox-research.md).
@@ -167,8 +170,9 @@ On top of this table: volunteers' PCs only work for accounts the host marked as 
 | Agent **code** (Run Python, script plugins) from runs without Files | yes, normal rules | only in a **VM sandbox** |
 | Other private work | yes | never |
 | Community chat and embeddings (other people's AI jobs) | yes | only in the **OS sandbox** or the **VM sandbox** (no network, model read-only); never the volunteer's own Ollama |
-| Other public jobs (code: Docker batch and training jobs, Labs, sweeps, script plugins run directly) | yes | yes, in containers. **They can use the volunteer's NVIDIA GPU**, so other people's code reaches the volunteer's graphics driver, which is **not a documented security boundary** ([why](gpu-sandbox-research.md)) |
-| GPU for agent code | yes | **never** (CPU-only) |
+| Other public jobs (code: Docker batch and training jobs, Labs, sweeps, script plugins run directly) | yes | yes, in containers, on the processor |
+| GPU for these jobs | a PC the host marked as trusted: yes. Your own PC: if you switched it on there | **only if the volunteer switched it on**: the program then reaches their graphics driver, which is **not a documented security boundary** ([why](gpu-sandbox-research.md)) |
+| GPU for agent code | trusted: yes. Your own PC: if you switched it on there | **never** (CPU-only) |
 
 ## Nothing is saved on the volunteer's PC
 

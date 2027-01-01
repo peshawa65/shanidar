@@ -83,6 +83,7 @@ class JobContext:
         self.may_manage_models = bool(getattr(worker, "trusted", False) or getattr(self.limits, "manage_models_from_group", False))
         self.owner_job = bool(job.get("owner_job"))
         self.needs_vm_here = not (getattr(worker, "trusted", False) or job.get("owner_job"))
+        self.wants_gpu = bool((job.get("spec") or {}).get("gpu")) if isinstance(job.get("spec"), dict) else False
         self.cpu_score = (worker.bench or {}).get("cpu_score", 1.0)
         self.workdir = worker.home / "jobs" / str(job["id"])
         self.workdir.mkdir(parents=True, exist_ok=True)
@@ -114,7 +115,15 @@ class JobContext:
         """A model was added: re-advertise capabilities on the next heartbeat instead of within a minute."""
         self.w.caps_dirty = True
 
+    def may_use_gpu(self) -> bool:
+        """For any program in a container: only if this PC's owner allows it at this moment (limits.json). Also for the owner's own, because who asked is
+        only the server's word. `trusted` was written down when this PC registered, and nothing the server says later changes it."""
+        lim = self.w.limits() if hasattr(self.w, "limits") else Limits()
+        return lim.use_gpu and (bool(getattr(self.w, "trusted", False)) or lim.gpu_for_programs)
+
     def should_stop(self) -> bool:
+        if self.wants_gpu and not self.may_use_gpu():        # taken back while it runs: save, and back to the queue
+            return True
         # the owner is back: other people's long jobs save and go back to the queue; the owner's own carry on
         return (self.w.paused or self.job_id in self.w.lost_jobs or self.job_id in getattr(self.w, "memory_stops", ())
                 or (getattr(self.w, "auto_reason", None) is not None and not self.owner_job))
@@ -131,6 +140,7 @@ class JobContext:
 
 WAITING = ("waiting for the host's approval: until then this PC works only for you. Ask the person who runs the group, or leave and "
            "join again with a join code")
+NO_GPU = "programs may not use this PC's graphics card"
 SAID_NO = "the host said no: this PC works only for you. Only the person who runs the group can change that"
 
 
@@ -214,6 +224,9 @@ class Worker:
     def caps(self) -> dict:
         lim = self.live_limits.get()
         caps = apply_to_caps(probe.capabilities(bool(self.use_gpu and lim.use_gpu), self.job_types, self.bench), lim)
+        # Two questions: can Docker reach the card at all (our own AI engine uses it), and may programs that come through the group?
+        caps["docker_gpu_own"] = bool(caps.get("docker_gpu"))
+        caps["docker_gpu"] = caps["docker_gpu_own"] and bool(getattr(self, "trusted", False) or caps["gpu_for_programs"])
         caps["models_from_group"] = bool(getattr(self, "trusted", False) or lim.manage_models_from_group)
         return caps
 
@@ -431,8 +444,16 @@ class Worker:
         except Exception:
             pass
 
+    def card_refused(self, job: dict) -> str | None:
+        """Also for a job that is said to be the owner's own."""
+        lim = self.limits()
+        wants = job["type"] == "batch" and isinstance(job.get("spec"), dict) and job["spec"].get("gpu")
+        return NO_GPU if wants and not (lim.use_gpu and (getattr(self, "trusted", False) or lim.gpu_for_programs)) else None
+
     def not_for_others(self, job: dict) -> str | None:
         """This PC's own check of what the coordinator also checks: why someone else's job may not run here."""
+        if why := self.card_refused(job):
+            return why
         if self.limits().only_my_jobs:                            # also on a trusted PC
             return "the PC's owner keeps it for their own jobs"
         if self.auto_reason:                                      # the owner came back during the long poll
@@ -458,7 +479,7 @@ class Worker:
             return
         r.raise_for_status()
         job = r.json()
-        why = None if job.get("owner_job") else self.not_for_others(job)
+        why = self.card_refused(job) if job.get("owner_job") else self.not_for_others(job)
         if why:
             self.http.post(f"/worker/jobs/{job['id']}/release", json={"error": why, "code": "owner_needs_pc"})
             say(f"Job {job['id']} was handed back: {why}.")

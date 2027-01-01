@@ -83,6 +83,7 @@ text editor; changes apply within seconds, with no restart needed:
   "max_cpus": 4,
   "max_ram_gb": 4,
   "use_gpu": true,
+  "gpu_for_programs": false,
   "hours": "22:00-07:00",
   "min_free_ram_mb": 1500,
   "share_while_in_use": false,
@@ -96,6 +97,7 @@ text editor; changes apply within seconds, with no restart needed:
 | `max_cpus` | Processor cores a job may use. Bigger jobs are simply not sent to you. |
 | `max_ram_gb` | Memory a Docker job may use. (An AI model needs the memory it needs; `min_free_ram_mb` protects you there.) |
 | `use_gpu` | `false` = never use your graphics card, for anyone's work. AI questions then run on the processor, slower. |
+| `gpu_for_programs` | `true` = programs that come through the group (training jobs) may use your graphics card. **Off until you say yes.** See "Code from other people". |
 | `hours` | Only take new work in this time window (your local time; may cross midnight). `null` = any time. |
 | `min_free_ram_mb` | Don't start other people's AI jobs when less free memory than this is left. |
 | `share_while_in_use` | `true` = keep helping others while you use the keyboard or mouse. |
@@ -103,8 +105,8 @@ text editor; changes apply within seconds, with no restart needed:
 | `manage_models_from_group` | `true` = you can look up, download, share and remove this PC's models from the group's web page. See below. |
 
 **If you make a mistake in the file**, your PC doesn't start sharing more than you meant: that setting keeps its last good value. If
-there is none yet, your PC works only for you until the file is fixed. `.\shanidar worker status` tells you what is wrong. Deleting
-the file means no extra limits.
+there is none yet, your PC works only for you until the file is fixed. `.\shanidar worker status` tells you what is wrong. `gpu_for_programs` is off as long as the file can't be read. Deleting
+the file means no extra limits, but programs still don't get your graphics card.
 
 ### Commands
 
@@ -136,7 +138,7 @@ works only for you until the host approves it, and `.\shanidar worker status` sa
 - **Only if Docker is running: calculations and training jobs** in locked Docker containers, only from images your
   PC allows (by default just the project's own numerical image). A container has **no network access**, can't see
   your files (only an empty folder of its own), has no administrator rights, and is capped to your CPU and memory
-  limits. **These jobs can use an NVIDIA graphics card.** See "Code from other people" for what that means.
+  limits. They use your graphics card **only if you allow it**. See "Code from other people" for what that means.
 - **Never** private or sensitive work. Your PC joins as an *untrusted volunteer*: work marked private never
   goes to volunteer PCs, and some results are re-checked on trusted machines.
 
@@ -193,15 +195,18 @@ This only concerns PCs where **Docker is running**. There are two kinds:
 - **Agents' code** (Run Python, plugins an agent starts) runs only in the **VM sandbox**, never in the OS sandbox, and
   never gets your graphics card. If your Docker has no virtual-machine layer (plain Docker on Linux), your PC takes
   none of it.
-- **Training and calculation jobs** (Labs, plugins someone runs directly) run in Docker containers and **can use your
-  NVIDIA graphics card**. Their code then reaches your graphics driver, and **that is not a proven security
-  boundary**: a bug in the driver could let a job out of its container. On Windows and Mac, Docker's virtual machine
-  is still in between. **On Linux with plain Docker there is no virtual machine**: the container shares your own
-  system's kernel, which is a thinner wall.
+- **Training and calculation jobs** (Labs, plugins someone runs directly) run in Docker containers, on your processor. On Windows
+  and Mac, Docker's virtual machine is in between. **On Linux with plain Docker there is no virtual machine**: the container shares
+  your own system's kernel, which is a thinner wall. To take none of these jobs, don't run Docker while you share.
 
-**To say no:**
-- keep them off your graphics card: `"use_gpu": false` in the limits file (AI questions then use the processor too);
-- take none of these jobs at all: don't run Docker while you share.
+**May they use your NVIDIA graphics card? You decide, and it's off until you say yes.**
+- What it's good for: students and researchers can train their models on it.
+- The risk: their program then reaches your graphics driver, and **that is not a proven security boundary**. A fault in the driver could
+  let it out of its container, to your files and programs.
+- `.\shanidar worker allow-gpu-programs` allows it, `.\shanidar worker stop-gpu-programs` takes it back. A program that is running then saves its
+  work and ends within seconds.
+- AI questions use the card either way. Programs need this yes, **also your own** if you send them through the group: your PC can't check who really
+  asked, so it doesn't rely on the group's word.
 
 `.\shanidar worker status` tells you when this applies to your PC.
 

@@ -160,10 +160,18 @@ if [ -n "$STATE" ] && [ "$NMODELS" = "0" ]; then
 fi
 if [ -n "$DOCKER" ] && [ "$(uname -s)" = "Linux" ]; then
   say ""
-  say "Good to know: because Docker is running, other people's training jobs can run on this PC in containers, and use an"
-  say "NVIDIA graphics card. Containers share your system's kernel, and their code reaches your graphics driver; neither"
-  say "is a proven security boundary. To keep them off the graphics card, set \"use_gpu\": false in your limits file (it"
-  say "is then not used for AI questions either). To take no such jobs at all, stop Docker."
+  say "Good to know: because Docker is running, other people's training jobs can run on this PC in containers. Containers share"
+  say "your system's kernel, which is not a proven security boundary. To take no such jobs at all, stop Docker."
+  if have nvidia-smi; then
+    say ""
+    say "May these programs use this PC's graphics card?"
+    say "  What it's good for: students and researchers can train their models on it."
+    say "  The risk: they reach your graphics driver too. A fault in the driver could let a program out of its container, to your"
+    say "  files and programs. Nobody has proven that wall."
+    say "  AI questions use the card either way. Programs need this yes, also your own if you send them through the group."
+    if yes_to "  Allow it?"; then "$SHORT" worker allow-gpu-programs --yes
+    else say "  Not allowed. You can change that any time: $SHORT worker allow-gpu-programs"; fi
+  fi
 fi
 
 say ""

@@ -908,17 +908,19 @@ def test_code_on_a_volunteers_pc_never_gets_the_gpu():
     assert not ok and "CPU-only" in why
     assert scheduler.feasible({**job, "requirements": {"isolation": "vm"}}, w)[0]          # CPU code: fine
     assert scheduler.feasible(job, {**w, "trusted": True})[0]                              # trusted PC: GPU ok
-    assert scheduler.feasible({**job, "user_id": 7}, w)[0]                                 # own PC: GPU ok
+    assert not scheduler.feasible({**job, "user_id": 7}, w)[0]                             # own PC: only with the owner's yes on that PC
+    assert scheduler.feasible({**job, "user_id": 7}, {**w, "caps": {**caps, "gpu_for_programs": True}})[0]
     plain = {**job, "requirements": {"needs_gpu": True}}                                   # not VM-only code
-    assert scheduler.feasible(plain, w)[0]
+    assert "hasn't allowed" in scheduler.feasible(plain, w)[1]                             # only where the owner said yes: test_gpu_programs.py
 
 
 def test_worker_status_says_plainly_when_strangers_code_can_use_the_gpu():
     from shanidar.cli import worker_cmd
     from shanidar.worker.limits import Limits
     line = worker_cmd.gpu_code_line({}, Limits(), docker={"docker_gpu": True})
-    assert "can use your NVIDIA GPU" in line and "not a documented security boundary" in line
-    assert '"use_gpu": false' in line
+    assert "not for programs from the group" in line and "allow-gpu-programs" in line
+    line = worker_cmd.gpu_code_line({}, Limits(gpu_for_programs=True), docker={"docker_gpu": True})
+    assert "you allowed it" in line and "reach your graphics driver" in line and "stop-gpu-programs" in line
     assert worker_cmd.gpu_code_line({}, Limits(use_gpu=False), docker={"docker_gpu": True}) is None
     assert worker_cmd.gpu_code_line({"trusted": True}, Limits(), docker={"docker_gpu": True}) is None
     assert worker_cmd.gpu_code_line({}, Limits(), docker={"docker_gpu": False}) is None

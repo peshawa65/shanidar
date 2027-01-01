@@ -1211,7 +1211,7 @@ td.what { min-width: 10rem; }
     <div class="facts">
       <section><h3>What runs on your PC</h3><ul>
         <li>AI chats and embeddings from other members, answered by Shanidar’s own checksum-checked AI engine inside a sandbox: an <b>OS sandbox</b> that uses your full graphics card, or a VM sandbox. No network, none of your files, and the model is read-only. Your Ollama is for your own use only.</li>
-        <li>Sandboxed jobs such as training runs and plugin scripts, in Docker, with no internet access. They can use your NVIDIA graphics card, so their code reaches your graphics driver, which isn't a proven security boundary.</li>
+        <li>Sandboxed jobs such as training runs and plugin scripts, in Docker, with no internet access. They can use your graphics card only if you allow it, and that is off at first. If you do, their code reaches your graphics driver, and a fault there could let it out of its container.</li>
         <li>Code from agent tasks that don't use anyone's files. It runs only in a VM sandbox, without your graphics card, and never in the OS sandbox. Nothing is kept afterwards.</li>
         <li>Only public work. Private files, and agent tasks or plugin runs that use them, never come to volunteer PCs.</li></ul></section>
       <section><h3>What we can't see</h3><ul>
@@ -1453,10 +1453,14 @@ const RUNNING = ['leased', 'running', 'queued', 'released'];
    x: waiting_reason, can_run_now, on_your_pc, has_checkpoint, restarted, error_code, memory_stops.
    kind: 'model' (chat, agents), 'exp' or ''. stop: what the button that ends it is called. */
 const isLocal = j => j.requirements?.owner_only != null && j.requirements.owner_only === ME?.id;
-const waits = j => (!j.state || j.state === 'queued') && ['out_of_memory', 'owner_needs_pc'].includes(j.waiting_reason);
+/* A program that needs a graphics card. Its owner has to allow that, also for their own programs (the worker checks it). */
+const CARD = { no_gpu_pc: 'This needs a graphics card. It starts when a computer is on whose owner allows programs to use it.',
+  allow_gpu_on_your_pc: 'This needs a graphics card. Your own PC has one, but programs from the group may not use it yet. To change that, run this on that PC, in Shanidar’s folder: shanidar worker allow-gpu-programs (on Windows with .\\ in front). It tells you the risk first.' };
+const waits = j => (!j.state || j.state === 'queued') && (['out_of_memory', 'owner_needs_pc'].includes(j.waiting_reason) || j.waiting_reason in CARD);
 const jobStatus = j => status(waits(j) ? 'waiting' : j.state);
 const jobKind = j => j.type === 'chat' || j.type === 'embed' ? 'model' : isExp(j) ? 'exp' : '';
 function waitText(x, kind, { own = x.on_your_pc === true, stop = 'stop', brief } = {}) {
+  if (x.waiting_reason in CARD) return brief && x.waiting_reason === 'allow_gpu_on_your_pc' ? 'This needs a graphics card. Your own PC has one, but programs may not use it yet. To allow it there: shanidar worker allow-gpu-programs' : CARD[x.waiting_reason];
   const memory = x.waiting_reason === 'out_of_memory';
   const why = !memory ? 'The owner of that computer needs it now, so the work stopped there.'
     : own ? `Your PC ran low on memory, so ${kind === 'model' ? 'the model was closed' : 'it stopped'}.` : 'The computer ran low on memory, so it stopped.';
@@ -2148,7 +2152,7 @@ async function send(given) {
   } catch (e) {
     if (turn.left) return;
     if (wentOn(e, m, text)) note?.remove();
-    else if (e instanceof TypeError && turn.saved) await brokeOff();
+    else if (turn.saved && (e instanceof TypeError || (e.inStream && kindOf(model) === 'provider'))) await brokeOff(e.inStream);
     else if (e.name === 'AbortError') {
       stopped = true; if (acc && CHAT) CHAT.may = false;
       finish(null); if (!acc) offerBack(m, text);
@@ -2158,9 +2162,9 @@ async function send(given) {
       if (SAVES && turn.chat) await asSaved(turn); }
   } finally { if (TURN === turn) { TURN = null; controller = null; setSending(false); } loadChats().catch(() => {}); refreshMe().then(loadTraining).then(() => scrollDown()).catch(() => {}); }      // the line about sharing may have grown and taken room
   /* The line broke, but the server has the question and goes on. What is here stays; the rest comes from there. */
-  async function brokeOff() {
+  async function brokeOff(there) {
     if (raf) cancelAnimationFrame(raf);
-    note?.remove(); ans.hidden = false; if (acc) ans.innerHTML = md(acc); where.textContent = 'The connection was lost. Looking for the rest…'; history.pop();
+    note?.remove(); ans.hidden = false; if (acc) ans.innerHTML = md(acc); where.textContent = there ? 'Looking for the rest…' : 'The connection was lost. Looking for the rest…'; history.pop();
     const d = await asSaved(turn); if (turn.left) return;
     const a = d?.messages.at(-1), mine = d?.messages.at(-2)?.text === text;
     if (mine && a.state === 'writing') { leaveTurn(); followSaved(d, m, text); return; }
@@ -2256,7 +2260,7 @@ async function gatewayChat(model, messages, onText, signal, chat, onStatus) {
       const data = line.slice(5).trim();
       if (data === '[DONE]') return out;
       const c = JSON.parse(data);
-      if (c.error) throw Object.assign(new Error(c.error.message || 'The computer running this model reported an error.'), { error_code: c.error.code, memory_stops: c.error.memory_stops, on_your_pc: c.error.on_your_pc });
+      if (c.error) throw Object.assign(new Error(c.error.message || 'The computer running this model reported an error.'), { inStream: true, error_code: c.error.code, memory_stops: c.error.memory_stops, on_your_pc: c.error.on_your_pc });
       if (c.shanidar_status) onStatus?.(c.shanidar_status);
       const piece = c.choices?.[0]?.delta?.content;
       if (c.choices?.[0]?.finish_reason === 'length') out.cut = true;
@@ -2674,7 +2678,8 @@ async function renderSweep(gid, singlesDone) {
   const c = chart(bestKid ? curveOf(bestKid) : [], others, epochs);
   const accOf = c2 => c2.result?.final_test_acc ?? (curveOf(c2).slice(-1)[0]?.[1]);
   const waitN = kids.filter(k => waits(k) && k.waiting_reason === 'out_of_memory').length, memN = originals.filter(memFailed).length, runs = n => n === 1 ? '1 run' : n + ' runs';
-  const sweepWait = waitN ? `${runs(waitN)} stopped because the computer ran low on memory. Waiting for a computer.` : '', sweepFail = memN ? `${runs(memN)} didn’t finish because the computer ran low on memory. A smaller experiment may work.` : '';
+  const card = kids.find(k => waits(k) && k.waiting_reason in CARD)?.waiting_reason;
+  const sweepWait = [waitN ? `${runs(waitN)} stopped because the computer ran low on memory. Waiting for a computer.` : '', card ? CARD[card] : ''].filter(Boolean).join(' '), sweepFail = memN ? `${runs(memN)} didn’t finish because the computer ran low on memory. A smaller experiment may work.` : '';
   sayOnce('sweep' + gid, [sweepWait, sweepFail].filter(Boolean).join(' '));
   const rowsHTML = kids.slice().sort((x, y) => (x.speculative_of || x.id) - (y.speculative_of || y.id) || x.id - y.id).map((k, i) => {
     const isBest = best && k.id === best.job_id, acc = accOf(k);
@@ -2817,6 +2822,10 @@ async function renderNetwork() {
     if (c.os) bits.push(`<span class="faint">${esc({ windows: 'Windows', linux: 'Linux', darwin: 'macOS', macos: 'macOS' }[String(c.os).toLowerCase()] || c.os)}</span>`);
     // Code jobs: c.isolation ("vm" | "container"). AI jobs from others: c.isolation_ai ("os-sandbox" | "vm" | "none").
     if (c.isolation) { const iso = String(c.isolation).toLowerCase(); bits.push(`<span class="chip" title="${esc(c.isolation_detail || 'How this PC isolates other people’s code jobs')}">Code: ${esc(iso === 'vm' ? 'VM sandbox' : iso === 'container' ? 'container' : c.isolation)}</span>`); }
+    if (c.docker_gpu_own === true && !w.trusted && w.owner_user_id === ME?.id && w.state !== 'left') {      // for its owner only: their choice
+      const on = c.gpu_for_programs === true;
+      bits.push(`<span class="chip ${on ? '' : 'off-chip'}" title="${esc(`${on ? 'Programs from the group may use this PC’s graphics card. Their code reaches your graphics driver, and a fault there could let it out of its container.' : 'Programs from the group can’t use this PC’s graphics card, and neither can your own if you send them through the group. AI questions use it either way.'} To change that, in Shanidar’s folder on that PC: shanidar worker ${on ? 'stop' : 'allow'}-gpu-programs`)}">Graphics card for programs: ${on ? 'on' : 'off'}</span>`);
+    }
     if (awaits(w)) bits.push(`<span class="chip off-chip" title="Until the person who runs this group agrees, this computer works only for its owner.">Waiting for the host’s approval</span>`);
     else if (refused(w)) bits.push(`<span class="chip off-chip" title="The person who runs this group decided that this computer works only for its owner.">${w.owner_user_id !== ME?.id && ME?.is_admin ? 'You said no' : 'The host said no'}</span>`);
     else if (w.state !== 'left' && w.shares === false) bits.push(`<span class="chip off-chip" title="This computer works only for its owner. Nobody else’s work runs on it.">${w.owner_user_id === ME?.id ? 'Only for you' : 'Only for its owner'}</span>`);

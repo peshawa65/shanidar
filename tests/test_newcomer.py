@@ -35,7 +35,7 @@ def test_installers_can_be_run_again_and_tell_the_truth(text):
     assert "Ollama" not in text                                     # others' questions never go to it; it isn't needed
     # the system's own sandbox is tested first; Docker's download is only offered when that one can't be used
     assert text.index("sandbox status --json") < text.index("os_sandbox.ok") < text.index("sandbox pull")
-    assert "graphics driver" in text and "use_gpu" in text          # said before anyone's code could use the GPU
+    assert text.index("graphics driver") < text.index("allow-gpu-programs --yes")        # the risk is said before the question
     assert "--account" in text
 
 

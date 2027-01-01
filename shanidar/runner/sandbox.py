@@ -54,7 +54,7 @@ def _docker(*args, timeout=120, check=True) -> subprocess.CompletedProcess:
 
 def backend_for(caps: dict) -> str:
     """CUDA only where Docker can give containers the NVIDIA GPU; everything else (AMD on Windows, Macs) CPU."""
-    return "cuda" if caps.get("docker_gpu") else "cpu"
+    return "cuda" if caps.get("docker_gpu_own", caps.get("docker_gpu")) else "cpu"          # our own engine: not a stranger's program
 
 
 def image_present(image: str) -> bool:

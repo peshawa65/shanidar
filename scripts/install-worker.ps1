@@ -143,11 +143,15 @@ if ($state -and -not $state.models) {
         if ($LASTEXITCODE -ne 0) { Say "The download didn't finish. Try again any time (it continues): & `"$short`" pull $Model" 'Yellow' }
     } else { Say "Until you download one, this PC answers no AI questions: & `"$short`" pull gemma3:4b" 'Yellow' }
 }
-if ($docker) {
+if ($docker -and (Have 'nvidia-smi')) {
     Say ''
-    Say "Good to know: because Docker is running, other people's training jobs can use an NVIDIA graphics card in this PC." 'Yellow'
-    Say 'Their code then reaches your graphics driver, which is not a proven security boundary. To stop that, set' 'Yellow'
-    Say "`"use_gpu`": false in your limits file. The graphics card is then not used for AI questions either." 'Yellow'
+    Say "May programs that come through the group use this PC's graphics card?" 'Cyan'
+    Say "  What it's good for: students and researchers can train their models on it."
+    Say '  The risk: their program runs in a closed container, but it reaches your graphics driver. A fault in the driver could'
+    Say '  let it out of the container, to your files and programs. Nobody has proven that wall.'
+    Say '  AI questions use the card either way. Programs need this yes, also your own if you send them through the group.'
+    if (Yes '  Allow it?') { & $cli worker allow-gpu-programs --yes }
+    else { Say "  Not allowed. You can change that any time: & `"$short`" worker allow-gpu-programs" }
 }
 
 Say ''
