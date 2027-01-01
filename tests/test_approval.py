@@ -131,7 +131,7 @@ def test_a_no_is_an_answer_and_stops_the_waiting(env):
     assert (beat["approved"], beat["said_no"]) == (False, True)
     assert [p["said_no"] for p in env.c.get("/models/mine", headers=owner).json()] == [True, False]
     see = lambda h: {w["name"]: w.get("said_no") for w in env.c.get("/workers", headers=h).json()}  # noqa: E731
-    assert see(owner)["laptop"] is True and see(env.admin)["laptop"] is True and see(env.user("other"))["laptop"] is None
+    assert see(owner)["laptop"] is True and see(env.admin)["laptop"] is True and not any(see(env.user("other")).values())
     env.approve(joined, False)
     assert said_no()["joined"] is True and "no longer approved" in log()[0]
     env.approve(wid)                                                             # and the host may change their mind
@@ -145,7 +145,7 @@ def test_everyone_sees_it_as_it_is(env):
     env.add(owner, "joined", code=True, models=["gemma3:4b"])
     env.add(env.admin, "host")
     see = {w["name"]: (w["approved"], w["shares"], w["for_you"]) for w in env.c.get("/workers", headers=other).json()}
-    assert see == {"waiting": (False, False, False), "joined": (True, True, True), "host": (True, True, True)}
+    assert see == {"Computer 2": (True, True, True), "Computer 3": (True, True, True)}           # not the one that waits
     assert {p["name"]: p["how"] for p in env.c.get("/admin/pcs", headers=env.admin).json()} == {
         "waiting": None, "joined": "joined with a join code", "host": "your own trusted PC"}
     ids = lambda h: {m["id"] for m in env.c.get("/v1/models", headers=h).json()["data"]}  # noqa: E731

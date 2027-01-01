@@ -45,7 +45,8 @@ You can read the installer before running it; it's a plain text file. It never a
    (Windows: `%LOCALAPPDATA%\Shanidar`, Linux/macOS: `~/.local/share/shanidar`);
 3. asks for **your account name** and password, if you already signed up on the web page, so this PC belongs to
    you there. Press Enter to make a new account instead (its key is saved in `~/.shanidar/worker/account.key`;
-   keep it private). Your password is never stored;
+   keep it private). Your password is never stored. Then it asks what this PC should be called in the group and suggests
+   something like PC-4821. It never sends the computer's own name by itself;
 4. writes a **limits file** you can edit (below);
 5. tests the **AI sandbox** built into your system and tells you the result;
 6. offers to download an **AI model**. Without one, your PC answers no AI questions;
@@ -215,11 +216,17 @@ start other programs, reach your files, or make your PC open addresses in your h
 
 ## What the group can see about your PC
 
-- Its **name**, operating system, processor/memory/graphics card sizes, which AI models it has, a speed
+The person who runs the group sees:
+
+- its **name**, operating system, processor/memory/graphics card sizes, which AI models it has, a speed
   benchmark score, and your limits;
 - whether it's **sharing, paused, or low on memory**: only that yes/no, **never what you are doing**.
   Keyboard and mouse activity is checked on your PC only, and just the resulting "paused" flag is sent;
 - the jobs it ran and how long they took.
+
+**Other members see less**, and only if your PC works for others: a number instead of its name, whether it's available, its system,
+graphics card, sandbox and models for others, what kinds of jobs it takes, and how reliable it was. Not whether you are using it, when it was last on, or your
+limits. If it works only for you, they don't see it at all.
 
 ## What the group can't see
 

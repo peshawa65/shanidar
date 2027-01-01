@@ -14,6 +14,8 @@ import httpx
 
 from shanidar import config, plain
 
+# what the list of your logins says. Not the computer's name: the host could read it, and nobody asked for that
+SYSTEM = {"Darwin": "macOS"}.get(platform.system(), platform.system())
 LOCAL = {"localhost", "127.0.0.1", "::1"}
 
 
@@ -127,7 +129,7 @@ def login(ui, url: str | None, name: str | None, post=httpx.post) -> bool:
             ui.write("Not signed in.\n")
             return False
         try:
-            r = post(f"{addr}/auth/login", json={"name": name, "password": password, "client": "program", "label": f"shanidar on {platform.node()}"[:80]}, timeout=20)
+            r = post(f"{addr}/auth/login", json={"name": name, "password": password, "client": "program", "label": f"shanidar on {SYSTEM}"}, timeout=20)
         except (httpx.HTTPError, httpx.InvalidURL):
             ui.write(f"Not signed in: can't reach {shown(addr)}. Is the address right, and is the server on?\n")
             return False

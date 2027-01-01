@@ -218,8 +218,8 @@ def test_model_list_and_computers_page_match(env):
     assert ids(student) == {"community/llama3.1:8b", "community/gemma3:4b"}
     assert ids(owner) == {"community/llama3.1:8b", "community/gemma3:4b", "local/gemma3:4b", "community/qwen3:4b", "local/qwen3:4b"}
     see = lambda h: {w["name"]: (w["shares"], w["for_you"]) for w in env.c.get("/workers", headers=h).json()}  # noqa: E731
-    assert see(unmarked) == {"shared": (True, False), "private": (False, False), "trusted": (True, True)}
-    assert see(student) == {"shared": (True, True), "private": (False, False), "trusted": (True, True)}
+    assert see(unmarked) == {"Computer 1": (True, False), "Computer 3": (True, True)}            # not the private one
+    assert see(student) == {"Computer 1": (True, True), "Computer 3": (True, True)}
     assert see(owner)["private"] == (False, True)
     me = env.c.get("/me", headers=unmarked).json()
     assert me["mark"] is None and me["may_use_volunteers"] is False

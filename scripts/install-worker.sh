@@ -13,7 +13,7 @@
 # Later, when your group updates Shanidar: stop the worker and run it again with --url ... --update.
 set -euo pipefail
 
-URL="" CODE="" NAME="$(hostname -s 2>/dev/null || hostname)"
+URL="" CODE="" NAME=""   # the name: asked when joining, never the computer's own name by itself
 SOURCE=""   # default: <url>/install/shanidar.zip, the exact code the coordinator runs
 INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/shanidar"
 API_KEY="${SHANIDAR_API_KEY:-}"
@@ -47,7 +47,7 @@ yes_to() { [ -t 0 ] || return 1; printf '%s [y/N] ' "$1"; read -r REPLY || REPLY
 # People paste addresses without https://, with a slash, or a whole invite link: keep just the server.
 case "$URL" in http://*|https://*) ;; *) URL="https://$URL" ;; esac
 URL="$(printf '%s' "$URL" | sed -E 's#^(https?://[^/?\#]+).*#\1#')"
-say "Shanidar volunteer setup for '$NAME' -> $URL"
+say "Shanidar volunteer setup -> $URL"
 
 # 1. Requirements -----------------------------------------------------------------------------------------
 if ! have uv; then
@@ -101,7 +101,8 @@ if [ -z "$ACCOUNT$API_KEY" ] && [ -t 0 ]; then
   say "Did you already sign up on the web page? Then this PC should belong to that account."
   printf 'Your account name (or just press Enter to make a new account): '; read -r ACCOUNT || ACCOUNT=""
 fi
-JOIN=(-m shanidar.worker.agent --url "$URL" --join "$CODE" --name "$NAME" --home "$WHOME" --register-only)
+JOIN=(-m shanidar.worker.agent --url "$URL" --join "$CODE" --home "$WHOME" --register-only)
+if [ -n "$NAME" ]; then JOIN+=(--name "$NAME"); fi
 if [ -n "$ACCOUNT" ]; then JOIN+=(--account "$ACCOUNT")          # asks for the password itself
 elif [ -n "$API_KEY" ]; then JOIN+=(--api-key "$API_KEY"); fi
 "$PY" "${JOIN[@]}" || { say "Joining failed (see above). Nothing is left running; fix it and run the same command again."; exit 1; }

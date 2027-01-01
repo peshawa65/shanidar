@@ -17,7 +17,7 @@ import httpx
 
 from shanidar.coordinator import (agents, auth, files, gateway, groups, jobs, leases, ledger, plugins, providers,
                                   history, knowledge, onboarding, pilot, pulls)
-from shanidar.coordinator import access, bodylimit, contexts, logins, names, scheduler, training, waiting
+from shanidar.coordinator import access, bodylimit, contexts, logins, names, scheduler, shown, training, waiting
 from shanidar.coordinator.db import Database, log_event, now, row, tx
 from shanidar.coordinator.storage import Storage
 
@@ -473,13 +473,15 @@ def _routes(app: FastAPI) -> None:
     # ----- read-only views -----
     @app.get("/workers")
     def list_workers(user=Depends(auth.current_user), conn=Depends(db)):
-        """`approved`: did the host agree that this PC works for others? `shares`: does this PC work for anyone but its owner? `for_you`: may YOUR jobs run on it?
+        """Your own PCs in full, and for the host all of them. Of other people's only those that share, and only what shown.pc() lists.
+        `approved`: did the host agree that this PC works for others? `shares`: does this PC work for anyone but its owner? `for_you`: may YOUR jobs run on it?
         `memory_stops_24h`, `last_memory_stop_at`, `last_memory_stop_model` and `said_no` (only on your own PCs, and for the host): the host answered no, so it isn't waiting."""
         out, may = [], access.may_use_volunteers(conn, user["id"])
         for r in conn.execute("SELECT * FROM workers ORDER BY id"):
             w = row(r)
             w.pop("token_hash")
-            if w["owner_user_id"] == user["id"] or user["is_admin"]:
+            in_full = w["owner_user_id"] == user["id"] or user["is_admin"]
+            if in_full:
                 w["said_no"] = scheduler.host_refused(w)
                 w.update(waiting.of_pc(conn, w["id"]))
             w["approved"] = scheduler.host_agreed(w)
@@ -487,7 +489,8 @@ def _routes(app: FastAPI) -> None:
             w["for_you"] = scheduler.open_to(w, w["caps"], user["id"], may)[0]
             w["busy"] = conn.execute(
                 "SELECT job_id FROM leases WHERE worker_id = ? AND status = 'active'", (w["id"],)).fetchone() is not None
-            out.append(w)
+            if w := w if in_full else shown.pc(w):
+                out.append(w)
         return out
 
     @app.get("/ledger")

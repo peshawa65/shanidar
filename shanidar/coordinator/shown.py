@@ -1,4 +1,4 @@
-"""What someone may read about the PC their job ran on.
+"""What someone may read about other people's PCs, above all the one their job ran on.
 
 A volunteer's PC reports in plain words why it hands a job back or what went wrong: "low memory: 1200 MB RAM free", or an error with a path that
 has the owner's name in it. That is about the owner, not about the job. The owner and the host may read it. Whoever asked gets a fixed code,
@@ -13,6 +13,22 @@ OUT_OF_MEMORY, OWNER, LEFT = CODES = ("out_of_memory", "owner_needs_pc", "pc_lef
 # events whose text is written by the coordinator and says nothing about a PC
 _PLAIN = {"submitted", "leased", "checkpoint", "cancelled", "group_created"}
 _WITH_ERROR = {"worker_error", "requeued", "failed"}
+
+
+def pc(w: dict) -> dict | None:
+    """A PC in the list of computers, for a member who neither owns it nor runs the group. Every field is here on purpose; a new one stays hidden
+    until someone adds it. None: this PC doesn't work for others, so it isn't their business that it exists.
+    The name isn't shown: it often is the computer's own name, with a person's name in it. Nor whether its owner sits at it or when it was last on."""
+    if not w["shares"] or w["state"] == "left":
+        return None
+    c = w["caps"] or {}
+    ai = c.get("ai_sandbox") or {}
+    caps = {k: c[k] for k in ("os", "gpu_name", "vram_gb", "job_types", "isolation", "isolation_ai") if k in c}
+    if ai:
+        caps["ai_sandbox"] = {k: ai[k] for k in ("kind", "models", "gpu") if k in ai}
+    return {"id": w["id"], "name": f"Computer {w['id']}", "owner_user_id": None, "state": "paused" if w["state"] in ("in_use", "low_memory") else w["state"],
+            "trusted": w["trusted"], "approved": w["approved"], "shares": True, "for_you": w["for_you"], "busy": w["busy"], "reliability": w["reliability"],
+            "last_seen": None, "caps": caps}
 
 
 def error(text: str | None) -> str | None:

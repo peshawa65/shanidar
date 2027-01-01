@@ -14,7 +14,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Url,
     [string]$Code = '',
-    [string]$Name = $env:COMPUTERNAME,
+    [string]$Name = '',     # what this PC is called in the group (asked; never the computer's own name by itself)
     [string]$Source = '',   # default: <Url>/install/shanidar.zip, the exact code the coordinator runs
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Shanidar'),
     [string]$Account = '',  # the name you signed up with on the web page (asked; the password is asked, never stored)
@@ -38,7 +38,7 @@ if ($Url -notmatch '^https?://') { $Url = "https://$Url" }
 try { $Url = ([Uri]$Url).GetLeftPart([UriPartial]::Authority) } catch { Say "'$Url' is not a web address." 'Red'; exit 1 }
 if (-not $Code -and -not $Update) { Say 'A join code is needed: -Code ABCD-EFGH-JKMN (ask the person who runs your group).' 'Red'; exit 1 }
 
-Say "Shanidar volunteer setup for '$Name' -> $Url" 'Cyan'
+Say "Shanidar volunteer setup -> $Url" 'Cyan'
 
 # 1. Requirements -------------------------------------------------------------------------------------------
 if (-not (Have 'uv')) {
@@ -89,7 +89,8 @@ if (-not $Account -and -not $ApiKey -and $CanAsk) {
     Say 'Did you already sign up on the web page? Then this PC should belong to that account.' 'Cyan'
     $Account = (Read-Host 'Your account name (or just press Enter to make a new account)').Trim()
 }
-$joinArgs = @('-m', 'shanidar.worker.agent', '--url', $Url, '--join', $Code, '--name', $Name, '--home', $home_, '--register-only')
+$joinArgs = @('-m', 'shanidar.worker.agent', '--url', $Url, '--join', $Code, '--home', $home_, '--register-only')
+if ($Name) { $joinArgs += @('--name', $Name) }
 if ($Account) { $joinArgs += @('--account', $Account) }   # asks for the password itself
 elseif ($ApiKey) { $joinArgs += @('--api-key', $ApiKey) }
 & $py @joinArgs

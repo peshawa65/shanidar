@@ -9,9 +9,10 @@ import argparse
 import hashlib
 import json
 import os
-import platform
+import secrets
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -170,7 +171,7 @@ class Worker:
             print(f"cpu_score {self.bench['cpu_score']} (1.0 = reference laptop)")
         if not cfg.get("token"):
             if join_code:
-                cfg = self._join(join_code, name or platform.node() or "my-pc", api_key)
+                cfg = self._join(join_code, name or ask_name(), api_key)
             else:
                 if not (name and api_key):
                     raise SystemExit("First run needs --join CODE (volunteers), or --name and --api-key "
@@ -492,6 +493,21 @@ def lower_priority() -> str | None:
         return "nice 10"
     except Exception:
         return None
+
+
+def ask_name(ask=None) -> str:
+    """What this PC is called in the group. Never the computer's own name by itself: that often has a person's name in it."""
+    suggested = f"PC-{secrets.randbelow(9000) + 1000}"
+    if ask is None:
+        if not (sys.stdin and sys.stdin.isatty() and sys.stdout.isatty()):
+            print(f"This PC is called {suggested} in the group (to choose a name yourself: --name).")
+            return suggested
+        ask = input
+    try:
+        said = ask(f"What should this PC be called in the group? The person who runs the group sees the name. [{suggested}] ")
+    except EOFError:
+        said = ""
+    return " ".join(plain.visible(said).split())[:64] or suggested
 
 
 def sign_in(url: str, name: str, ask=None) -> str:
