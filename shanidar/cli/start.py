@@ -82,6 +82,14 @@ def trusted(root: Path) -> bool:
     return os.path.normcase(str(root)) in (settings().get("trusted") or [])
 
 
+def trust(root: Path, files: bool) -> None:
+    """The person's answer for this folder: may I work with the files here, or only chat?"""
+    me, known = os.path.normcase(str(root)), settings()
+    lists = {k: {x for x in (known.get(k) if isinstance(known.get(k), list) else []) if isinstance(x, str)} - {me} for k in ("trusted", "only_chat")}
+    lists["trusted" if files else "only_chat"].add(me)
+    remember(**{k: sorted(v) for k, v in lists.items()})
+
+
 def may_use_files(ui, root: Path) -> bool:
     """For a person at a terminal. False: chat only."""
     if why := not_a_project(root):
@@ -90,12 +98,15 @@ def may_use_files(ui, root: Path) -> bool:
         return False
     if trusted(root):
         return True
+    if os.path.normcase(str(root)) in (settings().get("only_chat") or []):
+        ui.write("In this folder I only chat, as you chose. To let me work with the files here, type /trust\n")
+        return False
     said = ui.choose(f"\nIs this your project? May I work in this folder?\n  {plain.exact(str(root))}\nI can read the files here. I ask before every change and every command.\n"
                      "If someone you don't know gave you this folder, choose 2.", [("yes", "Yes, work here"), ("no", "No, only chat")], default="no")
+    trust(root, said == "yes")
     if said == "yes":
-        remember(trusted=sorted({*(settings().get("trusted") or []), os.path.normcase(str(root))}))
         return True
-    ui.write("All right, I only chat and don't touch files here.\n")
+    ui.write("All right, I only chat and don't touch files here. If you change your mind, type /trust\n")
     return False
 
 
@@ -156,8 +167,17 @@ def download(ui, name: str) -> bool:
     return False
 
 
-def choose_download(ui, tools: bool) -> str | None:
+def choose_download(ui, tools: bool, chat: str | None = None) -> str | None:
+    """`chat`: a model that is here already, but can only chat."""
     names = offers(tools)
+    if chat:
+        if names:
+            said = ui.choose(f"\n{chat} on this PC can chat, but it can't work with files. For that I need one of these. It's downloaded once.",
+                             [*((n, f"{n:<18} {_gb(_size(n)):>7}   {WHY.get(n, '')}") for n in names), ("chat", f"Only chat, with {chat}")], default="chat")
+            if said != "chat":
+                return said if download(ui, said) else None
+        remember(only_chat_with=chat)                           # not asked at every start
+        return chat
     if not names:
         ui.write("No model from our list fits this PC's memory. Smaller ones: shanidar pull hf.co/ORG/MODEL-GGUF\n")
         return None
@@ -210,8 +230,13 @@ def pick(ui, person: bool, tools: bool) -> str | None:
     names = here(tools)
     if names:
         return names[0]
+    chat = next(iter(here(False)), None) if tools else None
+    if chat and person:
+        return chat if settings().get("only_chat_with") == chat else choose_download(ui, tools, chat)
     if person:
         return choose_download(ui, tools)
+    if chat:
+        ui.write(f"{chat} on this PC can chat, but it can't work with files. Only chat with it: shanidar run {chat}\n")
     ui.write(f"There is no suitable model on this PC yet. Download one with: shanidar pull {PREFERRED[0]}\n")
     return None
 

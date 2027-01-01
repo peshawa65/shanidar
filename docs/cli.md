@@ -29,7 +29,9 @@ shanidar
 That's all. You need no account, no key and no server: it uses a model on this PC, free, and your text stays here.
 
 - **No model yet?** It shows two or three that fit your PC, with their sizes. You choose one, or "Not now".
-- **It asks once for each folder** whether it may work there. If you say no, it only chats.
+- **It asks once for each folder** whether it may work there, and remembers the answer. If you say no, it only chats. Change it any time with
+  `/trust` and `/trust off`.
+- **Some models can only chat**, gemma3:4b for example. It says so, offers one that can work with files, and lets you go on chatting.
 - **In a system folder, at the top of a drive or in your home folder** it only chats too: a project is a folder further down.
 - **As administrator** it warns you, because a command you allow then has full rights over the PC.
 
@@ -53,6 +55,7 @@ Made an account on a group's web page? Sign in with the same name and password:
 shanidar login https://group.example      # asks for your name and password; the password isn't stored
 shanidar chat "What is a GPU?"            # one question to a model of the group
 shanidar code --model community/NAME      # the assistant with a model of the group: what it reads leaves this PC
+                                          # (or /model community/NAME while it runs; it asks first)
 shanidar jobs                             # your work there
 shanidar logout                           # ends this login, here and on the server
 ```

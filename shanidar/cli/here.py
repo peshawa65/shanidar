@@ -9,6 +9,8 @@ import threading
 
 import httpx
 
+from shanidar import plain
+
 MAX_TOKENS = 4096                       # for one answer, as on a worker
 
 
@@ -55,6 +57,35 @@ class _Answer(httpx.SyncByteStream):
             use.__exit__(None, None, None)
 
 
+def elsewhere(model: str) -> bool:
+    """A model of a group or a provider, by its full name."""
+    return "/" in model and not model.startswith(("local/", "hf.co/", "file/"))
+
+
+def _through_the_group(request: httpx.Request, model: str) -> httpx.Response:
+    """The person chose a model of their group with /model, and agreed that the conversation leaves this PC. Nothing else ever comes here."""
+    from shanidar.cli import account, start
+    url = account.where(None)
+    key = account.key_for(url)
+    if not key:
+        return _error(401, start.SIGN_IN)
+    client = httpx.Client(timeout=httpx.Timeout(600, connect=10))
+    try:
+        ask = client.build_request("POST", f"{url.rstrip('/')}/v1/chat/completions", content=request.content,
+                                   headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+        resp = next(waited_for(client.send(ask, stream=True) for _ in (1,)))
+    except BaseException as ex:
+        client.close()
+        if isinstance(ex, (httpx.HTTPError, httpx.InvalidURL)):
+            return _error(503, f"{plain.exact(url)} can't be reached, so {plain.exact(model)} can't answer. With /model you can go back to a model on this PC")
+        raise
+    if resp.is_redirect:
+        resp.close()
+        client.close()
+        return _error(502, account.sent_on(url))
+    return httpx.Response(resp.status_code, headers={"content-type": resp.headers.get("content-type", "")}, stream=_Plain(contextlib.nullcontext(), client, resp))
+
+
 def _error(status: int, text: str) -> httpx.Response:
     return httpx.Response(status, json={"error": {"message": text}})
 
@@ -78,6 +109,8 @@ class Here(httpx.BaseTransport):
         from shanidar.runner import engine, store
         from shanidar.runner.ossandbox.engine import engine_for
         body = json.loads(request.content)
+        if elsewhere(body["model"]):
+            return _through_the_group(request, body["model"])
         name = store.canonical(body["model"].removeprefix("local/"))
         if not store.installed(name):
             return _error(404, f"{name} isn't on this PC. Download it with: shanidar pull {name}")
@@ -107,13 +140,13 @@ class Here(httpx.BaseTransport):
 
 
 class _Plain(_Answer):
-    """An error of llama-server: as it is."""
+    """An error of llama-server, or what a group answers: as it is."""
 
     def __init__(self, use, client, resp):
         super().__init__(use, client, resp, None)
 
     def __iter__(self):
-        yield from self.resp.iter_bytes()
+        yield from waited_for(self.resp.iter_bytes())
 
 
 def client(tell=lambda text: None, soon: str | None = None) -> httpx.Client:

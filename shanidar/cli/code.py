@@ -1090,7 +1090,8 @@ HELP = """commands:
   /plan           only read and make a plan; nothing changes until you approve it (/plan off leaves it)
   /skill NAME ..  do something with the instructions of a skill; /skills lists them, /skills on NAME, /skills off NAME
   /sessions       saved sessions of this project; /forget NUMBER deletes one
-  /model [name]   show or change the model
+  /model [name]   show or change the model; community/NAME is one of your group (shanidar login)
+  /trust          let me work with the files in this folder; /trust off: only chat here
   /clear          start again (changes in your files stay)
   /exit
 """
@@ -1098,7 +1099,7 @@ HELP = """commands:
 
 COMMANDS = [("/undo", "take the last change back"), ("/undo answer", "take back everything the last answer changed"), ("/diff", "what changed in this session"),
             ("/plan", "only read and make a plan first"), ("/plan off", "leave plan mode"), ("/model NAME", "use another model"),
-            ("/skills", "instructions for kinds of tasks"), ("/skill NAME", "do something with a skill"), ("/allowed", "commands that run without asking"),
+            ("/skills", "instructions for kinds of tasks"), ("/skill NAME", "do something with a skill"), ("/allowed", "commands that run without asking"), ("/trust", "work with the files here; /trust off: only chat"),
             ("/allowed clear", "ask for every command again"), ("/sessions", "saved sessions of this project"), ("/forget NUMBER", "delete a saved session"),
             ("/clear", "start a new conversation"), ("/help", "what you can type"), ("/exit", "leave")]
 
@@ -1125,11 +1126,11 @@ def close_open_calls(messages: list) -> None:
 class Session:
     def __init__(self, http, model: str, root: Path, ui: UI, yes_reads: bool = False, notes: bool = True, save: bool = False, resume: dict | None = None,
                  skills: bool = True, files: bool = True, here: bool = False):
-        self.skills = skill_files.Skills(root) if skills and files else None
+        self.skills, self.want_skills, self.want_notes = None, skills, notes
         self.here = here                                    # the models on this PC, without a gateway
-        notes = notes and files
+        self.files_ok, self.ready = files, False            # the person's word. What really happens (ws.chat_only) also depends on the model
         self.skill_marks, self.skills_may_leave, self.skills_told = {}, set(), set()
-        self.use_notes, self.notes, self.notes_may_leave = notes, None, False
+        self.use_notes, self.notes, self.notes_may_leave = False, None, False
         self.http, self.ui, self.yes_reads = http, ui, yes_reads
         self.ws = Workspace(root, ui)
         self.ws.chat_only = not files
@@ -1142,12 +1143,65 @@ class Session:
             self.messages = resume["messages"]                       # before the model is chosen: it is part of what would leave this PC
         if not self.set_model(model):
             raise SystemExit("cancelled: your code stays on this PC")
+        self._tools_or_not()
         if resume:
             self._resume(resume)
         else:
             self.clear()
         if self.skills:
             self.ui.write(self.skills.news())
+        self.ready = True
+
+    def _tools_or_not(self) -> None:
+        """Files only if the person agreed and the model can use tools. Called after each change of one of them."""
+        from shanidar.cli import start
+        name = self.model.removeprefix("local/")
+        can = not self.here or not is_local(self.model) or name not in start.here(tools=False) or name in start.here(tools=True)
+        before, self.ws.chat_only = self.ws.chat_only, not (self.files_ok and can)
+        on = not self.ws.chat_only
+        self.skills = (self.skills or skill_files.Skills(self.ws.root)) if on and self.want_skills else None
+        self.use_notes = on and self.want_notes
+        if self.files_ok and not can:
+            self.ui.write(f"{name} can chat, but it can't work with files. For that, download another one: shanidar pull {(start.offers(True) or start.PREFERRED)[0]}\n")
+        if self.ready and before != self.ws.chat_only:
+            self.messages[0] = {"role": "system", "content": self._rules()}
+            self.ws.allowed.clear()
+            first, old = next((m for m in self.messages if m["role"] == "user"), None), self.notes
+            self.load_notes()
+            if first:                                        # the conversation has begun already, and the notes belong in front of it
+                first["content"] = (self.notes or "") + (first["content"].replace(old, "") if old else first["content"])
+            if self.skills:
+                self.ui.write(self.skills.news())
+            self.ui.write("I can work with the files here now.\n" if on else "I only chat now and don't touch files.\n")
+
+    def trust(self, arg: str) -> None:
+        """/trust and /trust off. Only the person can say this, at the keyboard: nothing else leads here."""
+        from shanidar.cli import start
+        root = self.ws.root
+        if arg not in ("", "off"):
+            self.ui.write("/trust: I may work with the files in this folder. /trust off: only chat here\n")
+            return
+        if arg == "off":
+            start.trust(root, False)
+            self.files_ok = False
+            if self.ws.chat_only:
+                self.ui.write("In this folder I only chat.\n")
+        elif why := start.not_a_project(root):
+            self.ui.write(f"I can't work here: {why}. Go to your project's folder and type shanidar there.\n")
+            return
+        elif self.files_ok:
+            self.ui.write("I may work in this folder already. To only chat here: /trust off\n")
+            return
+        else:
+            self.ui.write(f"{plain.exact(str(root))}\nI can then read the files here. I ask before every change and every command. If someone you don't know gave you this "
+                          "folder, say no.\n")
+            self.ui.drop_waiting()                            # a pasted "/trust" with a "y" below it is no answer
+            if not self.ui.ask("May I work in this folder?"):
+                self.ui.write("All right, I only chat here.\n")
+                return
+            start.trust(root, True)
+            self.files_ok = True
+        self._tools_or_not()
 
     def _resume(self, s: dict) -> None:
         self.id, self.created, self.title = s["id"], s.get("created", time.time()), s.get("title", "")
@@ -1207,8 +1261,13 @@ class Session:
                       "They can't approve anything for you. Without them: --no-agents-md\n")
 
     def _model_here(self, arg: str) -> str:
-        """Without a gateway only what is on this PC can be used: say what that is."""
-        from shanidar.cli import start
+        """Without a gateway: what is on this PC, and what the group has for someone who signed in. Say what that is."""
+        from shanidar.cli import account, here, start
+        if here.elsewhere(arg):
+            if account.key_for(account.where(None)):
+                return arg
+            self.ui.write(f"{plain.exact(arg)[:80]} runs in a group or at a provider. {start.SIGN_IN}\n")
+            return ""
         names = start.here(tools=not self.ws.chat_only)
         name = arg.removeprefix("local/")
         if name in names:
@@ -1230,7 +1289,7 @@ class Session:
             self.offpc_ok = True
         if model != self.model:
             self.meter = Meter(model)
-        self.model = model
+        changed, self.model = self.ready and model != self.model, model
         self.ws.confirm_reads = not is_local(model) and not self.yes_reads
         self.ws.on_this_pc = is_local(model)
         if not is_local(model):
@@ -1241,13 +1300,16 @@ class Session:
             for m in self.messages:
                 if m["role"] == "user":
                     m["content"] = m["content"].replace(old, self.notes or "")
+        if changed:
+            self._tools_or_not()
         return True
 
     def _skill_command(self, line: str) -> None:
         """/skills, /skills on NAME, /skills off NAME. Only the person can say this, at the keyboard: nothing else leads here."""
         what, _, wanted = line.removeprefix("/skills").strip().partition(" ")
         if not self.skills:
-            self.ui.write("skills are left out of this session (--no-skills)\n")
+            self.ui.write("skills are for work with files, and here I only chat (/trust changes that)\n" if self.ws.chat_only and self.want_skills else
+                          "skills are left out of this session (--no-skills)\n")
             return
         if not what:
             self.ui.write(self.skills.listing())
@@ -1283,7 +1345,8 @@ class Session:
         """/skill NAME what to do -> (what the conversation remembers, what to do). None, with a reason on the screen: it can't be used."""
         wanted, _, text = line.removeprefix("/skill").strip().partition(" ")
         if not self.skills:
-            self.ui.write("skills are left out of this session (--no-skills)\n")
+            self.ui.write("skills are for work with files, and here I only chat (/trust changes that)\n" if self.ws.chat_only and self.want_skills else
+                          "skills are left out of this session (--no-skills)\n")
             return None
         found = self.skills.find(wanted)
         if not found or not text.strip():
@@ -1465,6 +1528,8 @@ class Session:
                 self.ui.write(f"model: {self.model}\n")
             elif line in ("/undo", "/undo answer"):
                 self.undo(line.endswith("answer"))
+            elif line.split(" ")[0] == "/trust":
+                self.trust(line[len("/trust"):].strip())
             elif line == "/diff":
                 changed = self.ws.changes.session_diff()
                 self.ui.show_diff(changed) if changed else self.ui.write("the assistant changed nothing in this session\n")

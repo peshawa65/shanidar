@@ -120,7 +120,9 @@ def test_no_trust_means_no_files(pc, monkeypatch):
     out, _ = go(monkeypatch, "\nhello\n/exit\n")                                                        # just Enter: no
     assert "I only chat" in out and "Loaded AGENTS.md" not in out and "Hello from" in out
     assert not start.trusted(pc)
-    assert "May I work" in go(monkeypatch, "yes\n/exit\n")[0] and start.trusted(pc)
+    assert "May I work" not in go(monkeypatch, "/exit\n")[0]                                            # remembered; /trust changes it
+    start.trust(pc, True)
+    assert start.trusted(pc)
     other = pc.parent / "other"
     other.mkdir()
     assert not start.trusted(other)
@@ -410,3 +412,111 @@ def test_a_real_mistake_of_ours_is_not_hidden(monkeypatch):
     monkeypatch.setattr(main, "_main", lambda *a: {}["x"])
     with pytest.raises(KeyError):
         main.main(["jobs"])
+
+
+# ---- a model that can only chat, a folder where I only chat ---------------------------------------------------------------
+def test_only_gemma_is_here(pc, monkeypatch):
+    install("gemma3:4b", caps=("completion", "vision"))
+    out, ended = go(monkeypatch, "1\n4\nhello\n/exit\n")
+    assert "gemma3:4b on this PC can chat, but it can't work with files. For that I need one of these." in out and f"1  {CODER}" in out
+    assert "4  Only chat, with gemma3:4b" in out and "Hello from" in out and not ended and not start.pulled and "I need an AI model first" not in out
+    out, _ = go(monkeypatch, "/exit\n")                                                                  # it isn't asked again, but said
+    assert "Number (" not in out and "can't work with files. For that, download another one: shanidar pull " + CODER in out
+    install(CODER, caps=("completion", "tools"))
+    out, _ = go(monkeypatch, "/exit\n")
+    assert f"Using {CODER}" in out and "can't work with files" not in out
+
+
+def test_only_gemma_and_a_download(pc, monkeypatch):
+    install("gemma3:4b", caps=("completion", "vision"))
+    out, _ = go(monkeypatch, "1\n1\n/exit\n")
+    assert start.pulled == [CODER] and f"Using {CODER}" in out
+
+
+def test_only_gemma_and_nothing_else_fits(pc, monkeypatch):
+    install("gemma3:4b", caps=("completion", "vision"))
+    monkeypatch.setattr(sources, "memory", lambda: {"gpu": None, "ram": 2000})
+    start.trust(pc, True)
+    out, _ = go(monkeypatch, "/exit\n")
+    assert "Using gemma3:4b" in out and "Number (" not in out
+
+
+def test_only_gemma_in_a_script(pc, monkeypatch):
+    install("gemma3:4b", caps=("completion", "vision"))
+    out, ended = go(monkeypatch, "", "code", "-p", "x", tty=False)
+    assert ended == 1 and "shanidar run gemma3:4b" in out
+
+
+def sends(monkeypatch):
+    sent = []
+    real = here.Here.handle_request
+    monkeypatch.setattr(here.Here, "handle_request", lambda self, r: sent.append(json.loads(r.content)) or real(self, r))
+    return sent
+
+
+def test_only_chat_is_remembered_and_trust_changes_it(pc, monkeypatch):
+    install(CODER, caps=("completion", "tools"))
+    (pc / "AGENTS.md").write_text("NOTES OF THE PROJECT")
+    sent = sends(monkeypatch)
+    out, _ = go(monkeypatch, "2\n/exit\n")
+    assert "type /trust" in out
+    out, _ = go(monkeypatch, "hi\n/trust\nn\n/trust\ny\nhi again\n/trust\n/exit\n")
+    assert "Is this your project?" not in out and "In this folder I only chat, as you chose" in out and out.count("May I work in this folder?") == 2
+    assert "I can work with the files here now" in out and "Loaded AGENTS.md" in out and "I may work in this folder already" in out
+    assert "tools" not in sent[0] and sent[-1]["tools"] and "can't see or change files" in sent[0]["messages"][0]["content"]
+    assert "can't see or change files" not in sent[-1]["messages"][0]["content"] and "NOTES OF THE PROJECT" in json.dumps(sent[-1]) and "NOTES" not in json.dumps(sent[0])
+    sent.clear()
+    out, _ = go(monkeypatch, "/trust off\nhi\n/exit\n")
+    assert "NOTES" not in json.dumps(sent[-1])
+    assert "In this folder I only chat" not in out.split("/trust off")[0] and "I only chat now and don't touch files" in out and "tools" not in sent[-1]
+    assert "as you chose" in go(monkeypatch, "/exit\n")[0] and not start.trusted(pc)
+
+
+def test_a_pasted_yes_does_not_open_the_folder(pc, monkeypatch):
+    """"/trust" and "y" in one pasted block: what waits in the input is dropped before the question."""
+    install(CODER, caps=("completion", "tools"))
+    start.trust(pc, False)
+    monkeypatch.setattr(code.UI, "drop_waiting", lambda self: self.inp.read())
+    out, _ = go(monkeypatch, "/trust\ny\n")
+    assert "May I work in this folder?" in out and "All right, I only chat here" in out and not start.trusted(pc)
+
+
+def test_trust_never_opens_a_system_folder(pc, monkeypatch):
+    install(CODER, caps=("completion", "tools"))
+    monkeypatch.chdir(Path.home())
+    sent = sends(monkeypatch)
+    out, _ = go(monkeypatch, "/trust\ny\nhi\n/exit\n")
+    assert "I can't work here: this is your home folder" in out and not start.trusted(Path.home()) and all("tools" not in s for s in sent)
+
+
+def test_trust_in_a_broken_settings_file(pc):
+    start._file().parent.mkdir(parents=True)
+    start._file().write_text('{"trusted": 5, "only_chat": [7, null]}')
+    start.trust(pc, True)
+    assert start.trusted(pc) and start.settings()["only_chat"] == []
+
+
+# ---- a model of the group, inside a session on this PC ---------------------------------------------------------------------
+def test_a_model_of_the_group_with_slash_model(pc, monkeypatch):
+    from shanidar.cli import account
+    monkeypatch.delenv("SHANIDAR_URL", raising=False)
+    install(CODER, caps=("completion", "tools"))
+    out, _ = go(monkeypatch, "1\n/model community/big\n/exit\n")
+    assert "community/big runs in a group or at a provider. Not signed in to a group. Sign in with: shanidar login" in out
+    account._keep("https://group.example:443", "sara", "SECRET-KEY")
+    asked = []
+
+    class Client(httpx.Client):
+        def __init__(self, *a, **k):
+            k["transport"] = httpx.MockTransport(answer) if "transport" not in k else k["transport"]
+            super().__init__(*a, **k)
+
+    def answer(request):
+        asked.append(request)
+        return httpx.Response(200, text=f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'content': 'from the group'}}]})}\n\ndata: [DONE]\n\n")
+    out, _ = go(monkeypatch, f"/model community/big\nn\n/model local/{CODER}\n/exit\n")
+    assert "does not run on this PC" in out and "kept the previous model" in out and not asked               # the person's yes comes first
+    monkeypatch.setattr(here.httpx, "Client", Client)
+    out, _ = go(monkeypatch, "/model community/big\ny\nhello\n/exit\n")
+    assert "from the group" in out and len(asked) == 1
+    assert str(asked[0].url) == "https://group.example/v1/chat/completions" and asked[0].headers["authorization"] == "Bearer SECRET-KEY"

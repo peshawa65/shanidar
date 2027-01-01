@@ -32,7 +32,8 @@ In the interactive session:
 | `/skill NAME what to do` | does a task with the instructions of a skill |
 | `/skills`, `/skills on NAME`, `/skills off NAME` | lists skills, turns one on or off |
 | `/sessions`, `/forget NUMBER` | lists the saved sessions of this project, or deletes one |
-| `/model [name]` | shows or switches the model |
+| `/model [name]` | shows or switches the model; `community/NAME` is one of your group, after `shanidar login` |
+| `/trust`, `/trust off` | lets it work with the files in this folder, or only chat here. The answer is remembered for this folder |
 | `/clear` | starts a new conversation; changes in your files stay |
 | `/help`, `/exit` | |
 
