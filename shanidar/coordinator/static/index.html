@@ -226,6 +226,7 @@ details.adv .dlg-sub { display: grid; grid-template-columns: repeat(2, minmax(0,
   #ch-rows a { min-height: 44px; align-content: center; } #ch-rows .ch-more { width: 44px; height: 44px; } #ch-rows .ch-do .btn, #ch-all, #chats-dialog [data-close], .chat-top .btn { min-height: 40px; }
 }
 @media (max-width: 520px) { #chats-dialog { width: 100vw; max-width: none; height: 100dvh; max-height: none; border-radius: 0; } #chats-dialog #chats { padding-inline: var(--s4); padding-bottom: max(var(--s5), env(safe-area-inset-bottom, 0px)); } }
+.ended { margin-top: var(--s2); }
 .chat-note .linkish { font-weight: 500; }
 @media (max-width: 520px) { .calm #tr-list { display: none; } .calm .tr-line { gap: 0 var(--s3); } .chat-note .linkish { min-height: 32px; } }
 @media (min-width: 1200px) {
@@ -2152,7 +2153,7 @@ async function send(given) {
   } catch (e) {
     if (turn.left) return;
     if (wentOn(e, m, text)) note?.remove();
-    else if (turn.saved && (e instanceof TypeError || (e.inStream && kindOf(model) === 'provider'))) await brokeOff(e.inStream);
+    else if (turn.saved && (e instanceof TypeError || (e.inStream && (kindOf(model) === 'provider' || e.error_code === 'provider_broke_off')))) await brokeOff(e.inStream ? e : null);
     else if (e.name === 'AbortError') {
       stopped = true; if (acc && CHAT) CHAT.may = false;
       finish(null); if (!acc) offerBack(m, text);
@@ -2162,13 +2163,15 @@ async function send(given) {
       if (SAVES && turn.chat) await asSaved(turn); }
   } finally { if (TURN === turn) { TURN = null; controller = null; setSending(false); } loadChats().catch(() => {}); refreshMe().then(loadTraining).then(() => scrollDown()).catch(() => {}); }      // the line about sharing may have grown and taken room
   /* The line broke, but the server has the question and goes on. What is here stays; the rest comes from there. */
-  async function brokeOff(there) {
+  async function brokeOff(said) {
     if (raf) cancelAnimationFrame(raf);
-    note?.remove(); ans.hidden = false; if (acc) ans.innerHTML = md(acc); where.textContent = there ? 'Looking for the rest…' : 'The connection was lost. Looking for the rest…'; history.pop();
+    note?.remove(); ans.hidden = false; if (acc) ans.innerHTML = md(acc); where.textContent = said ? 'Looking for the rest…' : 'The connection was lost. Looking for the rest…'; history.pop();
     const d = await asSaved(turn); if (turn.left) return;
     const a = d?.messages.at(-1), mine = d?.messages.at(-2)?.text === text;
     if (mine && a.state === 'writing') { leaveTurn(); followSaved(d, m, text); return; }
-    if (mine) { drawAnswer(m, a, text); if (a.text) { history.push({ role: 'user', content: text }, { role: 'assistant', content: a.text }); keptFrom(goesTo(a.model || model)); } return; }
+    if (mine) { drawAnswer(m, a, text);
+      if (said && said.error_code !== 'provider_broke_off') m.querySelector('.msg-meta').insertAdjacentHTML('beforebegin', `<p class="note-warn ended">${ICON('info')}<span>The provider says: <bdi>${esc(said.message.slice(0, 500))}</bdi></span></p>`);      // its own words: only here and now, the server doesn't keep them
+      if (a.text) { history.push({ role: 'user', content: text }, { role: 'assistant', content: a.text }); keptFrom(goesTo(a.model || model)); } return; }
     ans.classList.remove('typing'); where.textContent = ''; offerLoad(m, 'The connection was lost. The server may have the whole answer.');
   }
   function finish(out) {
@@ -2260,7 +2263,7 @@ async function gatewayChat(model, messages, onText, signal, chat, onStatus) {
       const data = line.slice(5).trim();
       if (data === '[DONE]') return out;
       const c = JSON.parse(data);
-      if (c.error) throw Object.assign(new Error(c.error.message || 'The computer running this model reported an error.'), { inStream: true, error_code: c.error.code, memory_stops: c.error.memory_stops, on_your_pc: c.error.on_your_pc });
+      if (c.error) throw Object.assign(new Error([c.error.message, c.error].find(x => typeof x === 'string' && x.trim()) || 'The computer running this model reported an error.'), { inStream: true, error_code: c.error.code, memory_stops: c.error.memory_stops, on_your_pc: c.error.on_your_pc });
       if (c.shanidar_status) onStatus?.(c.shanidar_status);
       const piece = c.choices?.[0]?.delta?.content;
       if (c.choices?.[0]?.finish_reason === 'length') out.cut = true;
