@@ -1,0 +1,54 @@
+# Started by hand: does a release come out the same, byte by byte, on Linux, Windows and macOS? It builds a trial list with number 999999 on each system and compares the
+# checksums. It signs nothing, publishes nothing and keeps nothing.
+name: release, same everywhere
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: linux }
+          - { os: windows-latest, name: windows }
+          - { os: macos-latest, name: macos }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    outputs:
+      linux: ${{ steps.sum.outputs.linux }}
+      windows: ${{ steps.sum.outputs.windows }}
+      macos: ${{ steps.sum.outputs.macos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Build, and build again
+        shell: bash
+        run: |
+          uv run python scripts/make_release.py build --number 999999 --commit HEAD --out trial
+          uv run python scripts/make_release.py same trial
+      - name: Checksum of the list
+        id: sum
+        shell: bash
+        run: echo "${{ matrix.name }}=$(uv run python -c "import hashlib; print(hashlib.sha256(open('trial/release.json','rb').read()).hexdigest())")" >> "$GITHUB_OUTPUT"
+
+  compare:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          LINUX: ${{ needs.build.outputs.linux }}
+          WINDOWS: ${{ needs.build.outputs.windows }}
+          MACOS: ${{ needs.build.outputs.macos }}
+        run: |
+          echo "linux   $LINUX"; echo "windows $WINDOWS"; echo "macos   $MACOS"
+          test -n "$LINUX" && test "$LINUX" = "$WINDOWS" && test "$LINUX" = "$MACOS"
