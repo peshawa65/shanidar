@@ -499,10 +499,13 @@ def group_url(text: str) -> tuple[str | None, str | None]:
     return f"{u.scheme}://{host.lower()}{port}", None
 
 
+SYSTEM = {"Darwin": "macOS"}.get(platform.system(), platform.system())      # for the list of logins. Not the computer's name: a group's server would keep it
+
+
 def sign_in(url: str, name: str, password: str, invite: str | None = None, new: bool = False, client: str = "program") -> tuple[str | None, str | None]:
     """(key, problem). The password goes to the group's gateway only, and is never stored."""
     import httpx
-    body = {"name": name, "password": password, "client": client, "label": f"Shanidar app on {platform.node()[:40]}", **({"invite": invite} if new and invite else {})}
+    body = {"name": name, "password": password, "client": client, "label": f"Shanidar app on {SYSTEM}", **({"invite": invite} if new and invite else {})}
     try:
         r = httpx.post(f"{url}/auth/{'signup' if new else 'login'}", json=body, timeout=20)
     except httpx.HTTPError:

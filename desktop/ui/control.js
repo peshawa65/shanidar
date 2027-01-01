@@ -7,6 +7,7 @@ const WHAT = { completion: 'chat', vision: 'reads pictures', tools: 'works for a
 // a "thinking" model spends its answer on reasoning, and did badly as an agent in our tests
 const about1 = c => c.filter(x => !(x === 'tools' && c.includes('thinking'))).map(x => WHAT[x] || x).join(', ');
 let joining = false, last = '', S = null;
+const sure = new Set(); let stays = '';      // models whose Remove was pressed once (the list may be drawn again before the second click), and why one is still here
 
 const FROM = { huggingface: 'from Hugging Face', url: 'from a link', file: 'from a file' };
 const CHECKED = { publisher: 'matches the publisher’s checksum', yours: 'matches the checksum you gave', no: 'nobody vouches for this file' };
@@ -36,11 +37,17 @@ function models(s) {
     }
     if (!m.installed && !m.disk_ok) about.append(el('div', 'bad', 'Not enough free space on this disk.'));
     else if (!m.roomy) about.append(el('div', 'bad', 'Probably too big for this PC’s memory. It may be very slow.'));
-    const b = el('button', '', m.installed ? 'Remove' : `Download ${gb(m.size)}`);
+    if (!m.installed) sure.delete(m.name);
+    const b = el('button'), name = t => { b.textContent = t; b.setAttribute('aria-label', `${t}: ${m.name}`); }, ask = () => name(sure.has(m.name) ? 'Click again to remove' : 'Remove');
     b.disabled = busy || (!m.installed && !m.disk_ok);
-    b.setAttribute('aria-label', `${b.textContent}: ${m.name}`);
-    if (m.installed) { let sure = false; b.onclick = async () => { if (!sure) { sure = true; b.textContent = 'Click again to remove'; return; } draw(await call('remove_model', { name: m.name })); }; }
-    else b.onclick = async () => { say('#merr', (await call('download', { name: m.name, lookupId: '' })).error); poll(); };
+    if (m.installed) { ask(); b.onclick = async () => {
+      stays = ''; say('#merr', '');
+      if (!sure.has(m.name)) { sure.add(m.name); return ask(); }
+      sure.delete(m.name); b.disabled = true; name('Removing…');
+      try { const r = await call('remove_model', { name: m.name }); turn++; draw(r); }
+      catch (e) { stays = `${m.name} was not removed. If another program is using it, close that and try again. (${e})`; last = ''; draw(S); }      // the list again, with a button that works
+    }; }
+    else { name(`Download ${gb(m.size)}`); b.onclick = async () => { stays = ''; say('#merr', (await call('download', { name: m.name, lookupId: '' })).error); poll(); }; }
     const n = el('b', '', m.name); if (m.installed) n.append(el('span', 'small ok', '  on this PC'));
     act.append(b); d.append(n, act, about); return d;
   }));
@@ -102,6 +109,7 @@ function draw(s) {
   else if (d?.state === 'failed') say('#merr', `${d.model} was not downloaded: ${d.error}`);
   else if (d?.state === 'stopped') say('#merr', 'Download stopped. Start it again to carry on from the same point.');
   else if (d?.state === 'done') say('#merr', '');
+  if (stays) say('#merr', stays);
   show('#sharing', !local);
   if (!local) {
     const p = s.pc || {}, live = p.on || p.starting, use = live ? p.use : 'off', sharing = use === 'share';
@@ -144,5 +152,5 @@ $('#dlx').onclick = () => call('stop_download');
 $('#share').onclick = () => usePc('share');
 $('#pause').onclick = async () => { await call('pause_sharing', { on: !S.pc.paused }); poll(); };
 $('#change').onclick = () => show('#sure', true); $('#no').onclick = () => show('#sure', false);
-$('#yes').onclick = async () => { show('#sure', false); const s = await call('change'); turn++; $('#pcn').value = ''; draw(s); };
+$('#yes').onclick = async () => { show('#sure', false); sure.clear(); stays = ''; last = ''; const s = await call('change'); turn++; $('#pcn').value = ''; draw(s); };
 poll(); setInterval(() => { if (!document.hidden) poll(); }, 1000);

@@ -206,7 +206,9 @@ def test_signing_out_in_the_page_leaves_the_app_in_the_group(tmp_path, group):
     h = helper.Helper(tmp_path / "app")
     r = h.sign_in(url, "maya", "secret-word", made, new=True)
     assert r["url"] == url and r["key"] != r["page_key"] and ask(url, r["key"], "/me")["name"] == ask(url, r["page_key"], "/me")["name"] == "maya"
-    assert {x["kind"] for x in ask(url, r["key"], "/me/logins")} == {"program", "browser"}
+    logins = ask(url, r["key"], "/me/logins")
+    assert {x["kind"] for x in logins} == {"program", "browser"}
+    assert {x["label"] for x in logins} <= {"Shanidar app on Windows", "Shanidar app on macOS", "Shanidar app on Linux", "signup"}      # never the computer's name
     ask(url, r["page_key"], "/auth/logout", {})                             # what the page does
     assert ask(url, r["key"], "/me")["name"] == "maya"
     with pytest.raises(urllib.error.HTTPError):
