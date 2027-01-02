@@ -107,6 +107,28 @@ def test_a_newer_program_knows_the_keys_already(w):
     assert newer.add_keys(*second) and w.pc().keys.number == 2 and Accepted(w.tmp / "pc", pc.keys).keys.number == 2
 
 
+@pytest.mark.parametrize("had,doubtful", [(14, False), (9, False), (15, True), (release.MAX_NUMBER, True)])
+def test_new_keys_that_come_with_a_new_program(w, monkeypatch, had, doubtful):
+    """Somebody installs the new version by hand. Its keys.py has list 1 in it already, and this PC has never seen the list itself."""
+    install(w.pc(), w.main, had)
+    new = read(w.list(1)[0])
+    for name, value in (("NUMBER", 1), ("LAST_RELEASE", 14), ("RELEASE_KEYS", new.release), ("SPARE_KEYS", new.spare)):
+        monkeypatch.setattr(keylist.built_in, name, value)
+    pc = Accepted(w.tmp / "pc")
+    assert pc.keys == new and pc.highest == 14 and pc.doubtful is doubtful
+    install(pc, w.main, 15)
+    assert Accepted(w.tmp / "pc").highest == 15 and not Accepted(w.tmp / "pc").doubtful
+
+
+def test_the_lines_in_the_program_belong_together():
+    k = keylist.in_program()
+    assert k.number or not k.last_release
+    if k.number:                                                       # after a loss or a theft: taken over from keys-N.json, all of it
+        assert k.last_release > 0, "keys.py has a new list of keys, but not its last_release"
+    assert bool(k.release) == bool(k.spare), "a main key without a spare key, or the other way round"
+    assert len({*k.release, *k.spare}) == len(k.release) + len(k.spare)
+
+
 # ---- crashes and damaged files -----------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("fails_at", [1, 2, 3])
 def test_the_power_goes_while_it_is_stored(w, monkeypatch, fails_at):

@@ -34,7 +34,7 @@ class Keys:
 
 
 def in_program() -> Keys:
-    return Keys(built_in.NUMBER, built_in.RELEASE_KEYS, built_in.SPARE_KEYS, 0)
+    return Keys(built_in.NUMBER, built_in.RELEASE_KEYS, built_in.SPARE_KEYS, built_in.LAST_RELEASE)
 
 
 def read(data: bytes) -> Keys:
