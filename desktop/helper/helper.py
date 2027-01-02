@@ -372,6 +372,9 @@ def stop_engines() -> None:
 
 
 # ---------- models ----------
+RUNTIME = "microsoft-runtime"      # not a model: the page with the part of Windows that models need (shanidar/runner/msvc.py)
+
+
 class Cancelled(Exception):
     pass
 
@@ -424,7 +427,9 @@ class Models:
     @staticmethod
     def page(name: str) -> str | None:
         """Where a model comes from, with its licence. Never an address the page made up."""
-        from shanidar.runner import catalog, sources
+        from shanidar.runner import catalog, msvc, sources
+        if name == RUNTIME:
+            return msvc.INSTALLER
         m = catalog.MODELS.get(name)
         if not m and sources.REPO.fullmatch(repo := name.removeprefix("hf.co/").split(":")[0]) and name.startswith("hf.co/"):
             m = {"repo": repo}
@@ -579,6 +584,7 @@ class Helper:
         self._home, self._gateway, self._pc = home, Gateway(home), None
         self._models = Models(lambda: self._pc and self._pc.models_changed())
         self._ready = threading.Lock()
+        self._runtime = (-9.0, "")                      # when we last looked for that part of Windows, and the sentence if it's missing (None: it's there)
         self._prepared = False
 
     def _need_shanidar(self) -> None:
@@ -672,7 +678,16 @@ class Helper:
         return {"models": self._models.list(), "engine_size": self._models.engine_size(),
                 "free_disk": self._models.free_disk(), "download": self._models.job, "pc_name": platform.node()[:64] if called is None or called == PERSONAL and not joined else called,
                 "pc": self._pc.view() if self._pc else None, "can_chat": self._models.can_chat(),
-                "joined": joined}
+                "joined": joined, "cant_run": self._cant_run()}
+
+    def _cant_run(self) -> dict | None:
+        """Why no model can run on this PC, with the address that helps. Once the part is there, nobody looks again."""
+        from shanidar.runner import msvc
+        at, why = self._runtime
+        if why is not None and time.monotonic() - at > 3:       # the page asks every second; PATH may lead to slow folders
+            why = msvc.problem()
+            self._runtime = (time.monotonic(), why)
+        return {"text": why, "url": msvc.INSTALLER} if why else None
 
     def look_up(self, text: str) -> dict:
         self._need_shanidar()

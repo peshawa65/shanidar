@@ -98,6 +98,7 @@ progress { width: 100%; height: 8px; accent-color: var(--key); }
 
   <section id="home" hidden>
     <h1 id="hh"></h1><p id="hp"></p>
+    <div class="ask" id="cant" hidden><p id="cantt" role="alert" style="margin:0"></p><div class="row" style="margin-top:12px"><button id="again">Check again</button><span class="small" id="cants" role="status"></span></div></div>
     <div class="card" id="sharing" hidden>
       <h2>This PC in the group <span class="small">(optional)</span></h2>
       <p><span class="dot" id="sdot"></span><b id="sstate"></b> <span id="swhy"></span></p>
@@ -136,7 +137,7 @@ progress { width: 100%; height: 8px; accent-color: var(--key); }
       <div id="found" hidden></div>
     </div>
     <p class="small" style="margin-top:20px">Closing Shanidar stops everything it started. Everything is kept in <span id="folder"></span>. <button class="link" id="change">Change how I use Shanidar</button></p>
-    <div id="sure" class="card" hidden><p><b>Change how you use Shanidar?</b> Your models and the chats on this PC are kept. If you're in a group, you'll need to sign in again.</p><div class="row"><button id="yes">Change</button><button id="no">Cancel</button></div></div>
+    <div id="sure" class="card" hidden><p><b>Change how you use Shanidar?</b> Your models and the chats on this PC are kept. <span id="suregroup" hidden>You'll need to sign in to the group again. Chats you chose to keep “Only in this browser” are deleted.</span></p><div class="row"><button id="yes">Change</button><button id="no">Cancel</button></div></div>
   </section>
 </div>
 <script src="control.js"></script>

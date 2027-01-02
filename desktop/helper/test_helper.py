@@ -186,6 +186,26 @@ def test_the_page_opens_only_when_the_model_is_known(tmp_path, monkeypatch):
     assert time.monotonic() - began < 3
 
 
+def test_a_missing_part_of_windows_is_said_before_a_model_is_chosen(tmp_path, monkeypatch):
+    from shanidar.runner import msvc
+    h, looked = helper.Helper(tmp_path), []
+    monkeypatch.setattr(h, "_need_shanidar", lambda: None)
+    said = [f"Missing. Get it: {msvc.INSTALLER} (open it)."] * 2 + [None]
+    monkeypatch.setattr(msvc, "problem", lambda: (looked.append(1), said[len(looked) - 1])[1])
+    now = [100.0]
+    monkeypatch.setattr(helper.time, "monotonic", lambda: now[0])
+    for _ in range(3):                                                   # the page asks every second, we look every three
+        assert h._cant_run() == {"text": said[0], "url": msvc.INSTALLER}
+    assert len(looked) == 1
+    now[0] += 4
+    assert h._cant_run() and len(looked) == 2
+    now[0] += 4
+    assert h._cant_run() is None and len(looked) == 3
+    now[0] += 60
+    assert h._cant_run() is None and len(looked) == 3                    # it's there: nobody looks again
+    assert h.model_page(helper.RUNTIME) == msvc.INSTALLER
+
+
 def test_a_password_is_never_sent_unprotected_without_a_yes(tmp_path, monkeypatch):
     sent = []
     monkeypatch.setattr(helper, "sign_in", lambda url, *a, client="program": (sent.append(url), (client, None))[1])

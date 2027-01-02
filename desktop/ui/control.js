@@ -9,6 +9,21 @@ const about1 = c => c.filter(x => !(x === 'tools' && c.includes('thinking'))).ma
 let joining = false, last = '', S = null;
 const sure = new Set(); let stays = '';      // models whose Remove was pressed once (the list may be drawn again before the second click), and why one is still here
 
+/* A part of Windows that models need is missing. The sentence comes from Shanidar; its address becomes a link. The app never gets or starts it itself. */
+let cantText = null;
+function cantRun(c) {
+  show('#cant', !!c); if (!c) { cantText = null; text('#cants', ''); return; }
+  if (c.text === cantText) return;      // it is read out once, and the link keeps the focus
+  cantText = c.text; const [before, ...after] = c.text.split(c.url), a = el('button', 'link', c.url); a.type = 'button'; a.title = 'Opens in your browser'; a.style.overflowWrap = 'anywhere';
+  a.onclick = () => call('model_page', { name: 'microsoft-runtime' });
+  $('#cantt').replaceChildren(before, a, after.join(c.url));
+}
+$('#again').onclick = async () => {
+  const b = $('#again'); b.disabled = true; text('#cants', 'Checking…');
+  await new Promise(r => setTimeout(r, 3300)); await poll();      // the helper looks at most every 3 seconds
+  b.disabled = false; if (S?.cant_run) { text('#cants', 'Still missing.'); b.focus(); }
+};
+
 const FROM = { huggingface: 'from Hugging Face', url: 'from a link', file: 'from a file' };
 const CHECKED = { publisher: 'matches the publisher’s checksum', yours: 'matches the checksum you gave', no: 'nobody vouches for this file' };
 /* Memory ran out on this PC. p: from the helper. now: next to the state, while it lasts. past: a line below, for a day. */
@@ -21,7 +36,7 @@ function memory(p, sharing) {
 }
 function el(tag, cls, t) { const e = document.createElement(tag); if (cls) e.className = cls; if (t) e.textContent = t; return e; }
 function models(s) {
-  const busy = s.download?.state === 'downloading', key = JSON.stringify([s.models, busy, s.engine_size, s.mode]);
+  const busy = s.download?.state === 'downloading', key = JSON.stringify([s.models, busy, s.engine_size, s.mode, !!s.cant_run]);
   if (key === last) return;      // keep focus and hover while only the progress moves
   last = key;
   $('#models').replaceChildren(...s.models.map(m => {
@@ -39,7 +54,7 @@ function models(s) {
     else if (!m.roomy) about.append(el('div', 'bad', 'Probably too big for this PC’s memory. It may be very slow.'));
     if (!m.installed) sure.delete(m.name);
     const b = el('button'), name = t => { b.textContent = t; b.setAttribute('aria-label', `${t}: ${m.name}`); }, ask = () => name(sure.has(m.name) ? 'Click again to remove' : 'Remove');
-    b.disabled = busy || (!m.installed && !m.disk_ok);
+    b.disabled = busy || (!m.installed && (!m.disk_ok || !!s.cant_run));
     if (m.installed) { ask(); b.onclick = async () => {
       stays = ''; say('#merr', '');
       if (!sure.has(m.name)) { sure.add(m.name); return ask(); }
@@ -101,9 +116,9 @@ function draw(s) {
   if (!s.mode) return;
   text('#hh', local ? 'AI on this PC' : 'Your group');
   const have = s.models.some(m => m.installed && !m.caps.includes('embedding'));
-  text('#hp', !local ? `${s.group} · signed in as ${s.account}` : have ? 'Ready. Press “Open Shanidar” to chat.' : 'Download a model to start. If you’re not sure, take gemma3:4b.');
+  text('#hp', !local ? `${s.group} · signed in as ${s.account}` : s.cant_run ? 'One thing is missing before models can run.' : have ? 'Ready. Press “Open Shanidar” to chat.' : 'Download a model to start. If you’re not sure, take gemma3:4b.');
   text('#mfree', (s.engine_size ? `The first download also gets the engine that runs models (${gb(s.engine_size)}). ` : '') + `Free space: ${gb(s.free_disk)}.` + (local ? '' : ' You only need models here if this PC is used in the group.'));
-  text('#folder', s.folder); models(s);
+  text('#folder', s.folder); cantRun(s.cant_run); models(s); show('#suregroup', !local);
   const d = s.download, on = d?.state === 'downloading'; show('#dl', on);
   if (on) { text('#dlt', d.what === 'engine' ? (d.total ? `Getting the engine: ${gb(d.done)} of ${gb(d.total)}` : 'Checking the engine…') : `Getting ${d.model}: ${gb(d.done)} of ${gb(d.total || 1)}`); $('#dlp').value = d.total ? d.done / d.total : 0; }
   else if (d?.state === 'failed') say('#merr', `${d.model} was not downloaded: ${d.error}`);
