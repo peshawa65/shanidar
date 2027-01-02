@@ -200,7 +200,7 @@ def ask_line(look, commands: list, status) -> tuple[str, bool] | None:
 def ask_choice(look, choices, foot: list[str], default: str | None, again: str = "") -> str | None:
     """The choices under a question. again: the title once more, if the question is longer than the window."""
     ids = [k for k, _ in choices]
-    at, shown, burst = [ids.index(default) if default in ids else -1], [0.0], [0.0]
+    at, ready, burst = [ids.index(default) if default in ids else -1], [None], [0.0]      # ready: None until the first drawing, then False, then True
     keys = KeyBindings()
 
     def meant(e) -> bool:
@@ -208,7 +208,7 @@ def ask_choice(look, choices, foot: list[str], default: str | None, again: str =
         now = time.monotonic()
         if e.app.key_processor.input_queue:
             burst[0] = now
-        return bool(shown[0]) and now - shown[0] > 0.15 and now - burst[0] > 0.05
+        return ready[0] is True and now - burst[0] > 0.05
 
     def answer(e, key):
         if meant(e):
@@ -251,7 +251,18 @@ def ask_choice(look, choices, foot: list[str], default: str | None, again: str =
     app.ttimeoutlen = app.timeoutlen = 0.05
 
     def first(_):
-        shown[0] = shown[0] or time.monotonic()
+        if ready[0] is None:
+            ready[0] = False
+            app.loop.call_later(0.15, listen)
+
+    def listen():
+        """From here on a key is an answer. Not decided by the clock when a key is handled: if the program or the whole PC hangs, a key from before
+        the question is handled late. The loop handles what it was told of before it gets here. On Windows another thread tells it, maybe only after
+        this; so as long as something still lies unread, we wait."""
+        if look._more_waits():
+            app.loop.call_later(0.05, listen)
+        else:
+            ready[0] = True
     app.after_render += first
     return app.run()
 

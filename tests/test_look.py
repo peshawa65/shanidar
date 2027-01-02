@@ -46,19 +46,21 @@ class Hand:
         app.key_processor.after_key_press += lambda _: self.taken.set()
         return app
 
+    def press(self, *keys):
+        if keys[0] is EARLY:                             # sent here and now: it lies ready before there is a question, however slow the thread is
+            self.pipe.send_text(keys[1])
+            keys = keys[2:]
+        threading.Thread(target=self.type, args=(keys,), daemon=True).start()
+
     def type(self, keys):
         for k in keys:
-            if k is EARLY:                               # what follows is sent at once, before anything can be on the screen
-                continue
-            if keys[0] is not EARLY or k is not keys[1]:
-                self.drawn.wait(LIMIT_S)
+            self.drawn.wait(LIMIT_S)
             if isinstance(k, float):
                 time.sleep(k)
                 continue
             self.taken.clear()
             self.pipe.send_text(k)
-            if self.drawn.is_set():
-                self.taken.wait(2)
+            self.taken.wait(2)
             time.sleep(0.04)
 
     def give_up(self):
@@ -78,6 +80,7 @@ def terminal(monkeypatch):
     monkeypatch.setattr(look, "_understands_codes", lambda stream: True)
     monkeypatch.setattr(look, "_light_background", lambda out, inp: None)
     monkeypatch.setattr(look.Look, "drop_waiting", lambda self: None)
+    monkeypatch.setattr(look.Look, "_more_waits", lambda self: False)
     monkeypatch.setenv("NO_COLOR", "1")
     monkeypatch.setenv("COLUMNS", "80")
     out, keyboard, application = Screen(), Screen(), look_input.application
@@ -89,7 +92,8 @@ def terminal(monkeypatch):
         guard = threading.Timer(LIMIT_S, hand.give_up)
         guard.daemon = True
         guard.start()
-        yield look.Look(out, keyboard), lambda *keys: threading.Thread(target=hand.type, args=(keys,), daemon=True).start()
+        hand.screen = look.Look(out, keyboard)
+        yield hand.screen, hand.press
         guard.cancel()
 
 
@@ -115,6 +119,50 @@ def test_an_answer_needs_a_hand_and_a_question_on_the_screen(terminal, keys, def
     press(*keys)
     assert screen.question("Change {}?", screen.diff([(1, "-", "a"), (1, "+", "b")]), [("y", "Yes"), ("n", "No")], default=default, names=["a.py"]) == answer
     assert screen.typed() is (answer is not None) and "Change a.py?" in screen.out.text
+
+
+def once_drawn(monkeypatch, then):
+    """then(loop) runs as the last thing of the first drawing, so before any key is handled."""
+    from shanidar.cli import look_input
+    before = look_input.application
+
+    def application(*a, **k):
+        app, done = before(*a, **k), []
+
+        def last(_):
+            if not done:
+                done.append(1)
+                then(app.loop)
+
+        def drawn(_):
+            if not done:
+                app.after_render += last                     # behind those that were added after us
+        app.after_render += drawn
+        return app
+    monkeypatch.setattr(look_input, "application", application)
+
+
+def test_a_key_from_before_the_question_is_no_answer_when_the_program_hangs(terminal, monkeypatch):
+    """It waited all the time, and is only handled long after the question was drawn."""
+    screen, press = terminal
+    once_drawn(monkeypatch, lambda loop: time.sleep(0.4))
+    press(EARLY, "\r", 0.8, "n")
+    assert screen.question("Go on?", default="y") == "n"
+
+
+def test_a_key_that_is_reported_late_is_no_answer(terminal, monkeypatch):
+    """On Windows another thread reports the keys. If the whole PC hangs, we may look before that thread has told us: then the key still lies there."""
+    screen, press = terminal
+    waits = [True]
+    monkeypatch.setattr(look.Look, "_more_waits", lambda self: waits[0])
+    hand = press.__self__
+
+    def report():
+        hand.pipe.send_text("\r")
+        hand.app.loop.call_later(0.1, lambda: waits.__setitem__(0, False))      # read by then
+    once_drawn(monkeypatch, lambda loop: loop.call_later(0.5, report))
+    press(1.0, "n")
+    assert screen.question("Go on?", default="y") == "n"
 
 
 FAKE = "▌ Run this command?\n▼ y\n  ▪ Read x\n┌────┐\n└────┘\x1b[2J\x1b]0;t\x07"
