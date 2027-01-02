@@ -35,6 +35,13 @@ class Env:
         for t in self.workers:                                 # before the server closes
             t.join(5)
 
+    def end_all(self, seconds=20):
+        """A test that failed may have left a question open. Nobody answers it any more, and the test client would wait for it for ever when it closes."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end and any("(ask)" in t.name for t in threading.enumerate()):
+            self.db.execute("UPDATE jobs SET state = 'cancelled', finished_at = ? WHERE state NOT IN ('succeeded', 'failed', 'cancelled')", (time.time(),))
+            time.sleep(0.05)
+
     def join(self, name):
         return {"Authorization": f"Bearer {self.c.post('/auth/signup', json={'name': name, 'password': 'correct horse'}).json()['api_key']}"}
 
@@ -86,6 +93,7 @@ def e(tmp_path, monkeypatch):
         env = Env(c, tmp_path)
         yield env
         env.leave()
+        env.end_all()
 
 
 def test_a_chat_is_shared_after_the_notice_and_the_agreement_is_kept(e):

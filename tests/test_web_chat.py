@@ -130,7 +130,8 @@ def test_a_restart_while_it_searches(e, web):
     t.start()
     assert web.searching.wait(10)
     brief.start(e.db, e.st)
-    assert e.c.app.state.db.empty_wal() and where(e.st.root, WORD, PAGE) == []
+    waits_for(e.c.app.state.db.empty_wal)                     # not always at once: the PCs of this test read the database all the time
+    assert where(e.st.root, WORD, PAGE) == []
     web.hold.set()
     t.join(10)
 

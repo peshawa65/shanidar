@@ -7,7 +7,7 @@ Tailscale puts every machine (this laptop, the gaming PC, later the Xeon and old
 1. Sign in once: run `tailscale up` (or click the Tailscale tray icon → Log in) and finish in the browser.
 2. Keep the coordinator bound to localhost and let Tailscale publish it **only to your tailnet**, with HTTPS:
    ```powershell
-   .venv\Scripts\python.exe -m uvicorn shanidar.coordinator.app:app --host 127.0.0.1 --port 8000
+   .venv\Scripts\python.exe -m uvicorn shanidar.coordinator.app:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 3
    tailscale serve --bg 8000
    tailscale serve status        # shows https://<machine>.<tailnet>.ts.net
    ```

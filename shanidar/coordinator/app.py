@@ -1,4 +1,5 @@
-"""Coordinator HTTP API. Run: uv run uvicorn shanidar.coordinator.app:app --host 127.0.0.1 --port 8000"""
+"""Coordinator HTTP API. Run: uv run uvicorn shanidar.coordinator.app:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 3
+(without that last option it waits for every open question before it stops)."""
 import asyncio
 import json
 import threading

@@ -264,4 +264,4 @@ def serve(port: int = 11435) -> None:
     import uvicorn
     from shanidar.runner.serve import app
     print(f"Shanidar runner: OpenAI-compatible API at http://127.0.0.1:{port}/v1 (this PC only). Ctrl+C stops.")
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning", use_colors=False)
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning", use_colors=False, timeout_graceful_shutdown=3)

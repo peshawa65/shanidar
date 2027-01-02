@@ -75,7 +75,7 @@ To run the app itself see the [quick start](README.md#quick-start). Useful detai
 
 - The coordinator keeps everything under `data/` (database, logs, keys, files). It is git-ignored; delete it
   to start fresh. `SHANIDAR_DATA=/some/dir` puts it elsewhere, which is handy for a throwaway coordinator:
-  `SHANIDAR_DATA=/tmp/shan uv run uvicorn shanidar.coordinator.app:app --port 8010`.
+  `SHANIDAR_DATA=/tmp/shan uv run uvicorn shanidar.coordinator.app:app --port 8010 --timeout-graceful-shutdown 3`.
 - Settings are environment variables read in `shanidar/config.py` (all `SHANIDAR_*`).
 - Extra workers on one machine: give each its own `--home` folder and `--name`.
 - The web UI is a single file, `shanidar/coordinator/static/index.html`. No build step: edit and reload.

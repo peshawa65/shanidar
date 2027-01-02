@@ -69,7 +69,7 @@ Stop everything with `scripts\stop.ps1`.
 
 ```bash
 uv sync
-uv run uvicorn shanidar.coordinator.app:app --host 127.0.0.1 --port 8000 &
+uv run uvicorn shanidar.coordinator.app:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 3 &
 export SHANIDAR_API_KEY="$(cat data/admin.key)"
 uv run python -m shanidar.worker.agent --name my-pc        # registers this PC as a worker
 ```

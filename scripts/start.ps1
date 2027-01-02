@@ -35,7 +35,7 @@ function Launch($name, [string[]]$argv) {
 }
 
 Write-Host 'Starting coordinator...'
-$pids = [ordered]@{ coordinator = (Launch 'coordinator' @('-m', 'uvicorn', 'shanidar.coordinator.app:app', '--host', '127.0.0.1', '--port', '8000')) }
+$pids = [ordered]@{ coordinator = (Launch 'coordinator' @('-m', 'uvicorn', 'shanidar.coordinator.app:app', '--host', '127.0.0.1', '--port', '8000', '--timeout-graceful-shutdown', '3')) }
 for ($i = 0; $i -lt 30; $i++) {
     try { Invoke-WebRequest 'http://127.0.0.1:8000/health' -UseBasicParsing -TimeoutSec 2 | Out-Null; break } catch { Start-Sleep 1 }
 }
