@@ -350,15 +350,15 @@ def test_run_with_a_name(pc, monkeypatch, chats):
     assert "gemma3:4b isn't on this PC yet. Download it now? 3.3 GB, " in out and chats == ["gemma3:4b"]
     out, ended = go(monkeypatch, "n\n", "run", SMALL)
     assert ended == 1 and "Nothing was downloaded" in out and len(chats) == 1
-    out, ended = go(monkeypatch, "y\n", "run", SMALL, tty=False)
-    assert ended == 1 and "shanidar pull" in out and "[Y/n]" not in out and len(chats) == 1
+    out, err, ended = once(monkeypatch, "run", SMALL, stdin="y\n", tty=False)
+    assert ended == 1 and out == "" and "shanidar pull" in err and "[Y/n]" not in err and len(chats) == 1
 
 
 # ---- help and mishaps ------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("argv", [["--help"], ["-h"], ["help"]])
 def test_the_help_is_short(pc, monkeypatch, argv):
     out, ended = go(monkeypatch, "", *argv)
-    assert not ended and out.startswith("Shanidar:") and sum(ln.startswith("  shanidar") for ln in out.splitlines()) == 9 and "submit-echo" not in out
+    assert not ended and out.startswith("Shanidar:") and sum(ln.startswith("  shanidar") for ln in out.splitlines()) == 10 and "submit-echo" not in out
 
 
 def test_help_all_shows_every_command(pc, monkeypatch):
@@ -520,3 +520,91 @@ def test_a_model_of_the_group_with_slash_model(pc, monkeypatch):
     out, _ = go(monkeypatch, "/model community/big\ny\nhello\n/exit\n")
     assert "from the group" in out and len(asked) == 1
     assert str(asked[0].url) == "https://group.example/v1/chat/completions" and asked[0].headers["authorization"] == "Bearer SECRET-KEY"
+
+
+# ---- shanidar run MODEL "a question" ---------------------------------------------------------------------------------------
+def once(monkeypatch, *argv, stdin="", tty=True):
+    """(stdout, stderr, exit code), kept apart."""
+    out, err, inp = (Screen() if tty else io.StringIO()), (Screen() if tty else io.StringIO()), Keys(stdin, tty)
+    for n, s in (("stdout", out), ("stderr", err), ("stdin", inp)):
+        monkeypatch.setattr(sys, n, s)
+    try:
+        main.main(list(argv))
+        ended = 0
+    except SystemExit as e:
+        ended = e.code or 0
+        if isinstance(ended, str):
+            err.write(ended)                                             # as Python does it
+            ended = 1
+    finally:
+        for n in ("stdout", "stderr", "stdin"):
+            monkeypatch.setattr(sys, n, getattr(sys, f"__{n}__"))
+    return out.getvalue(), err.getvalue(), ended
+
+
+@pytest.mark.parametrize("words", [["Say hello"], ["Say", "hello"]])
+def test_one_question_one_answer(pc, monkeypatch, words):
+    install("gemma3:4b", caps=("completion", "vision"))
+    asked = []
+    real = httpx.stream
+    monkeypatch.setattr(runner_cli.httpx, "stream", lambda *a, **k: asked.append(k["json"]["messages"]) or real(*a, **k))
+    out, err, ended = once(monkeypatch, "run", "gemma3:4b", *words)
+    assert ended == 0 and out.startswith("Hello from") and out.count("\n") == 1 and "loading gemma3:4b" in err and "loading" not in out
+    assert asked == [[{"role": "user", "content": "Say hello"}]] and engine._ENGINE.proc is None        # and the memory is free again
+
+
+def test_a_question_from_a_pipe(pc, monkeypatch):
+    install("gemma3:4b", caps=("completion", "vision"))
+    asked = []
+    real = httpx.stream
+    monkeypatch.setattr(runner_cli.httpx, "stream", lambda *a, **k: asked.append(k["json"]["messages"][0]["content"]) or real(*a, **k))
+    for argv in (["run", "gemma3:4b"], ["run"]):
+        out, err, ended = once(monkeypatch, *argv, stdin="first line\nsecond line\n", tty=False)
+        assert ended == 0 and out.startswith("Hello from") and "loading" in err
+    assert asked == ["first line\nsecond line\n"] * 2                                                   # one question, not one for each line
+    assert once(monkeypatch, "run", "gemma3:4b", stdin="hi\n/exit\n", tty=False)[2] == 0 and asked[-1] == "hi"
+    out, err, ended = once(monkeypatch, "run", "gemma3:4b", stdin=" \n", tty=False)
+    assert (out, ended) == ("", 1) and "There was no question" in err
+
+
+@pytest.mark.parametrize("tty", [True, False])
+def test_the_first_word_is_no_model(pc, monkeypatch, tty):
+    install("gemma3:4b", caps=("completion", "vision"))
+    out, err, ended = once(monkeypatch, "run", "Say", "hello", tty=tty)
+    assert (out, ended) == ("", 1) and "I don't know a model called 'Say'" in err and "gemma3:4b" in err
+
+
+def test_one_question_and_no_answer(pc, monkeypatch):
+    out, err, ended = once(monkeypatch, "run", SMALL, "hi", tty=False)                                   # not here, and nobody to ask
+    assert (out, ended) == ("", 1) and f"shanidar pull {SMALL}" in err
+    install("all-minilm", caps=("embedding",))
+    out, err, ended = once(monkeypatch, "run", "all-minilm", "hi")
+    assert (out, ended) == ("", 1) and "can't answer questions" in err
+    install("gemma3:4b", caps=("completion",))
+    for stream, says in (([b'data: {"choices":[]}\n\n', b"data: [DONE]\n\n"], "gave no answer"), ([b'data: {"error":{"message":"too big"}}\n\n'], "stopped: too big"), (500, "didn't answer: no room"),
+                         (httpx.ReadError("x"), "stopped in the middle")):
+        def answer(request, stream=stream):
+            if isinstance(stream, Exception):
+                raise stream
+            return httpx.Response(500, json={"error": {"message": "no room"}}) if stream == 500 else httpx.Response(200, content=b"".join(stream))
+        with monkeypatch.context() as m:
+            m.setattr(runner_cli.httpx, "stream", httpx.Client(transport=httpx.MockTransport(answer)).stream)
+            out, err, ended = once(monkeypatch, "run", "gemma3:4b", "hi")
+        assert (out, ended) == ("", 1) and says in err and "Traceback" not in err, (out, err)
+
+
+def test_ctrl_c_during_the_one_answer(pc, monkeypatch):
+    install("gemma3:4b", caps=("completion",))
+
+    def stop(*a, **k):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(runner_cli.httpx, "stream", stop)
+    out, err, ended = once(monkeypatch, "run", "gemma3:4b", "hi")
+    assert (out, ended) == ("", 130) and engine._ENGINE.proc is None
+
+
+def test_a_missing_model_is_offered_and_the_download_stays_out_of_the_answer(pc, monkeypatch):
+    real = runner_cli.pull
+    monkeypatch.setattr(runner_cli, "pull", lambda *a, **k: print("42% ...") or real(*a, **k))
+    out, err, ended = once(monkeypatch, "run", SMALL, "hi", stdin="\n")
+    assert ended == 0 and out.startswith("Hello from") and "42%" not in out and "Download it now?" in err and "42%" in err

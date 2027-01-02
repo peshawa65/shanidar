@@ -15,6 +15,9 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/pes
 curl -fsSL https://raw.githubusercontent.com/peshawa65/shanidar/master/scripts/install.sh | sh
 ```
 
+**Macs with an Intel chip aren't supported yet.** A part that Shanidar needs (the package `cryptography`) isn't offered ready-made for them any more. The installer says so before
+it downloads anything. Macs with an Apple chip (M1 and later) work.
+
 On a fresh Windows, a free part may be missing that the AI engine needs: the **Microsoft Visual C++ Redistributable**. Shanidar tells you before it downloads a model.
 Get it from Microsoft: https://aka.ms/vs/17/release/vc_redist.x64.exe. It asks for administrator rights; Shanidar itself never does, and never starts that installer.
 
@@ -44,6 +47,7 @@ More about working on files: [coding-agent.md](coding-agent.md). Other commands 
 shanidar run                      # only chat; with several models you choose from a list
 shanidar pull gemma3:4b           # download an AI model (3.3 GB)
 shanidar run gemma3:4b            # chat with this one; if it's missing, it asks whether to download it
+shanidar run gemma3:4b "Say hello"        # one answer, and the end. Or: shanidar run gemma3:4b < question.txt
 shanidar help all                 # every command, in groups
 shanidar pull hf.co/ORG/REPO      # any open GGUF model from Hugging Face (runner.md explains what is checked)
 shanidar serve                    # an OpenAI-compatible API for your own programs, at http://127.0.0.1:11435/v1
@@ -72,6 +76,8 @@ shanidar logout                           # ends this login, here and on the ser
 
 Join a group with this PC and work for it: `shanidar --url https://... worker join --code ABCD-EFGH-JKMN`, then
 `shanidar worker start`. Read [join-as-volunteer.md](join-as-volunteer.md) first.
+
+`shanidar run MODEL "a question"` writes only the answer to stdout; that a model is loading, and notes, go to stderr. If there is no answer, it ends with exit code 1.
 
 In a script or a pipe nothing ever asks a question: a command that would have to ask ends with one sentence and exit code 1.
 

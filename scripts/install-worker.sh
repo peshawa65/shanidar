@@ -48,6 +48,14 @@ yes_to() { [ -t 0 ] || return 1; printf '%s [y/N] ' "$1"; read -r REPLY || REPLY
 case "$URL" in http://*|https://*) ;; *) URL="https://$URL" ;; esac
 URL="$(printf '%s' "$URL" | sed -E 's#^(https?://[^/?\#]+).*#\1#')"
 say "Shanidar volunteer setup -> $URL"
+if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" != arm64 ]; then
+  if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+    echo "This window runs in compatibility mode for Intel chips (Rosetta). Open a normal Terminal window and run this again." >&2
+  else
+    echo "Macs with an Intel chip aren't supported yet: a part that Shanidar needs doesn't exist for them. Nothing was installed." >&2
+  fi
+  exit 1
+fi
 
 # 1. Requirements -----------------------------------------------------------------------------------------
 if ! have uv; then

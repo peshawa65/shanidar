@@ -30,14 +30,23 @@ def run(*args: str, typed: str = "", ok: bool = True) -> str:
     return out
 
 
+def answer_only(*args: str, typed: str = "") -> str:
+    """What another program gets: stdout, and nothing of ours in it."""
+    r = subprocess.run([*PROGRAM, *args], input=typed.encode(), capture_output=True, env=ENV, timeout=600)
+    out, err = (x.decode("utf-8", "replace").strip() for x in (r.stdout, r.stderr))
+    print(f"$ shanidar {' '.join(args)}   [exit {r.returncode}]\n    stdout: {out[-300:]}\n    stderr: {err[-300:]}", flush=True)
+    assert r.returncode == 0 and "loading" in err and "loading" not in out, "shanidar run didn't keep its notes out of the answer"
+    return out
+
+
 def main() -> None:
     assert "pull" in run("--help")
     for _ in range(2):
         run("--help")                          # start-up time once the system has seen the program
     assert "is ready" in run("pull", TINY)
     assert "smollm2:135m" in run("list")
-    out = run("run", TINY, typed="Name one colour. 🙂\n/exit\n")
-    assert out.count("›") == 2 and len(out.split("›")[1].strip()) > 3, "no answer"
+    assert len(answer_only("run", TINY, "Name one colour. 🙂")) > 1, "no answer"
+    assert len(answer_only("run", TINY, typed="Name one colour. 🙂\n")) > 1, "no answer to a question from a pipe"
 
     server = subprocess.Popen([*PROGRAM, "serve", "--port", "11987"], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
@@ -58,8 +67,7 @@ def main() -> None:
     out = run("sandbox", "check", ok=False)
     if "OK, closed" in out:
         assert "matches the publisher's checksum" in run("pull", OUTSIDE, "--yes")
-        out = run("run", OUTSIDE, typed="Name one colour.\n/exit\n")
-        assert out.count("›") == 2 and len(out.split("›")[1].strip()) > 3, "no answer from the sandbox"
+        assert len(answer_only("run", OUTSIDE, "Name one colour.")) > 1, "no answer from the sandbox"
         run("rm", OUTSIDE)
     else:
         print("The OS sandbox can't be used on this machine, so models from outside our list weren't tried.")

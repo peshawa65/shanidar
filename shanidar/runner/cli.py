@@ -6,6 +6,7 @@
   shanidar serve [--port 11435]  an OpenAI-compatible API on this PC (http://127.0.0.1:11435/v1)
 """
 import json
+import re
 import sys
 import time
 
@@ -166,6 +167,71 @@ def run(model: str, inp=None, out=None, retry_gpu: bool = False) -> None:
         out.write("\n")
         messages.append({"role": "assistant", "content": "".join(reply)})
     e.stop()
+
+
+def once(model: str | None, question: str | None, retry_gpu: bool = False) -> None:
+    """One question, one answer, and the end: `shanidar run MODEL "a question"`, or with the question from a pipe. Only the answer goes to stdout, so that other programs
+    can use it; everything else goes to stderr. Ends with 1 and a sentence if there is no answer."""
+    import contextlib
+
+    from shanidar.cli import code, start
+    from shanidar.cli.here import waited_for
+    from shanidar.runner.ossandbox.engine import engine_for
+    notes, person = code.UI(out=sys.stderr), sys.stdin.isatty() and sys.stderr.isatty()
+    with contextlib.redirect_stdout(sys.stderr):                     # the bar of a download
+        name = start.wanted(notes, model.removeprefix("local/"), person) if model else start.choose_here(notes, False)
+    if not name:
+        sys.exit(1)
+    if "completion" not in store.installed(name)["caps"]:
+        sys.exit(f"{name} can't answer questions: it only prepares texts for a search.")
+    if question is None:
+        question = re.sub(r"\n/(exit|quit)\s*$", "", sys.stdin.read())     # from when each line of a pipe was a message of a conversation
+    if not question.strip():
+        sys.exit("There was no question.")
+    e, said, why = engine_for(name), False, None
+    if retry_gpu:
+        engine.forget_gpu_failure(name, e.FAILURES)
+    try:
+        notes.write(f"loading {name}…\n")
+        with e.use(name) as url, httpx.stream("POST", f"{url}/v1/chat/completions", timeout=httpx.Timeout(600, connect=5), headers=engine.auth(url),
+                                              json={"model": name, "messages": [{"role": "user", "content": question}], "stream": True}) as r:
+            if note := e.status().get("note"):
+                notes.write(f"note: {note}\n")
+            if r.status_code >= 400:
+                r.read()
+                sys.exit(f"{name} didn't answer: {_reason(r)}")
+            for raw in waited_for(r.iter_lines()):                   # so that Ctrl+C works while it thinks, also on Windows
+                if not raw.startswith("data:") or raw.strip() == "data: [DONE]":
+                    continue
+                chunk = json.loads(raw[5:])
+                if chunk.get("error"):
+                    sys.exit(f"{name} stopped: {chunk['error'].get('message') if isinstance(chunk['error'], dict) else chunk['error']}")
+                for ch in chunk.get("choices") or []:
+                    why = ch.get("finish_reason") or why
+                    if piece := (ch.get("delta") or {}).get("content"):
+                        said = said or bool(piece.strip())
+                        sys.stdout.write(piece)
+                        sys.stdout.flush()
+        if said:
+            sys.stdout.write("\n")
+            if why == "length":
+                notes.write("note: the answer was cut off because it got too long\n")
+    except httpx.HTTPError:
+        sys.exit(f"{name} stopped in the middle. Try again.")
+    except KeyboardInterrupt:
+        sys.exit(130)
+    finally:
+        e.stop()
+    if not said:
+        sys.exit(f"{name} gave no answer.")
+
+
+def _reason(r: httpx.Response) -> str:
+    try:
+        err = r.json().get("error")
+        return str(err.get("message") if isinstance(err, dict) else err)[:300]
+    except ValueError:
+        return f"error {r.status_code}"
 
 
 def serve(port: int = 11435) -> None:

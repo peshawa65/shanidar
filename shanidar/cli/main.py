@@ -261,6 +261,7 @@ def _main(argv: list[str] | None = None, client: httpx.Client | None = None) -> 
     pu.add_argument("--wait", action="store_true", help="with --on-my-pcs: show progress until done")
     rn = sub.add_parser("run", help="chat with a downloaded model in the terminal, on this PC only")
     rn.add_argument("model", nargs="?", help="without a name: the one you have, or a list to choose from")
+    rn.add_argument("question", nargs="*", help="answer this once, and end. Without it: a conversation, or the question from a pipe")
     rn.add_argument("--retry-gpu", action="store_true", help="try the GPU again after an earlier GPU failure")
     sub.add_parser("list", help="models downloaded on this PC (Shanidar runner)")
     shr = sub.add_parser("share", help="let a model from outside Shanidar's list answer other people's questions on this PC")
@@ -460,6 +461,9 @@ def _main(argv: list[str] | None = None, client: httpx.Client | None = None) -> 
                 print(runner_cli.pull(a.model, a.sha256, a.yes, a.move))
             elif a.cmd == "run":
                 from shanidar.cli import screen, start
+                if a.question or not sys.stdin.isatty():
+                    runner_cli.once(a.model, " ".join(a.question) or None, retry_gpu=a.retry_gpu)
+                    return
                 ui, person = screen.make(), sys.stdin.isatty() and sys.stdout.isatty()
                 name = start.wanted(ui, a.model.removeprefix("local/"), person) if a.model else start.choose_here(ui, person)
                 if not name:

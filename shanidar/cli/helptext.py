@@ -3,6 +3,7 @@ EVERYDAY = """Shanidar: AI on your own PC, and together with others.
 
   shanidar                          talk to an AI, and let it help with the files in this folder
   shanidar run                      only chat, with a model on this PC
+  shanidar run gemma3:4b "Say hi"   one answer from a model on this PC
   shanidar pull gemma3:4b           download a model
   shanidar list                     the models on this PC
   shanidar login                    sign in to your group

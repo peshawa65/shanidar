@@ -8,6 +8,14 @@
 # Everything is in a function that runs on the last line, so a download that is cut short runs nothing.
 main() {
   set -eu
+  if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" != arm64 ]; then
+    if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+      echo "This window runs in compatibility mode for Intel chips (Rosetta). Open a normal Terminal window and run this again." >&2
+    else
+      echo "Macs with an Intel chip aren't supported yet: a part that Shanidar needs doesn't exist for them. Nothing was installed." >&2
+    fi
+    exit 1
+  fi
   SOURCE="${SHANIDAR_SOURCE:-https://github.com/peshawa65/shanidar/archive/refs/heads/master.zip}"
   if command -v uv >/dev/null 2>&1; then UV=uv; else
     echo "Installing uv (from https://astral.sh/uv) into your home folder..."
