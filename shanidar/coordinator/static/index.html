@@ -1613,10 +1613,21 @@ $('#authform').addEventListener('submit', async e => {
   finally { $('#authsubmit').disabled = false; }
 });
 /* The sign-in ends on the server too. If it can't be reached, it ends here, and there by itself after a long time without use. */
-const logout = () => {
+const signOut = () => {
   if (KEY) fetch('/auth/logout', { method: 'POST', keepalive: true, headers: { Authorization: 'Bearer ' + KEY } }).catch(() => {});
   setKey(''); $$('dialog[open]').forEach(d => d.close()); $('#acct-note').hidden = true; newChat(); forgetChats(); setMode('login'); showAuth();
 };
+/* Chats kept only in this browser: whoever signs out decides about them. Nothing is suggested, because on a shared PC one answer is right and on an own PC the other. */
+async function logout() {
+  let n = 0; try { if (KEY && await BOX.open()) n = (await BOX.list()).length; } catch {}
+  if (!n) { signOut(); return; }
+  const one = n === 1, lost = kindNow() === 'unsaved' && talked();
+  askFirst({ title: one ? 'Keep your chat in this browser?' : `Keep your ${n} chats in this browser?`, no: 'Stay signed in', yes: one ? 'Delete it' : 'Delete them',
+    html: `<p>${one ? 'It is only here. If you keep it, you find it' : 'They are only here. If you keep them, you find them'} again after signing in on this browser. Anyone who uses this browser could read ${one ? 'it' : 'them'}.</p>${lost ? '<p>The chat that is open isn’t saved and will be gone.</p>' : ''}`,
+    run: async () => { leaveTurn(); try { await BOX.remove(); } catch { throw new Error((one ? 'It' : 'They') + ' couldn’t be deleted, so you are still signed in.'); } signOut(); } });
+  const keep = document.createElement('button'); keep.className = 'btn'; keep.type = 'button'; keep.id = 'ad-keep'; keep.textContent = one ? 'Keep it' : 'Keep them'; keep.onclick = () => { adDlg.close(); signOut(); };
+  $('#ad-yes').classList.remove('danger'); $('#ad-foot').append(keep);
+}
 $('#logout').onclick = logout; $('#logout-sm').onclick = logout;
 
 /* your account: password, signing out everywhere, and what happened to the password. Only if the server knows these (has_password in /me) */
@@ -1744,52 +1755,135 @@ const kindOf = m => m.startsWith('local/') ? 'local' : m.startsWith('community/'
 /* The one place that says whether this text is saved. What is saved is the server's answer, not the page's. */
 const isSaved = m => !!SAVES?.saved_kinds.includes(kindOf(m));
 const notSavedWhy = kind => kind === 'provider' ? 'they used your own API key' : kind === 'documents' ? 'they were about your documents' : 'the server doesn’t keep them';
-/* Where a chat is kept: 'saved' (by the server) or 'unsaved' (nowhere). Chosen before the first message; after that the chat keeps it. */
+/* Where a chat is kept: 'saved' (by the server), 'browser' (only here, see BOX) or 'unsaved' (nowhere). Chosen before the first message; after that the chat keeps it. */
 let KIND = 'saved';          // for the next new chat
-const kinds = () => ['saved', 'unsaved'].filter(k => k === 'saved' || SAVES?.modes?.includes(k));
+const kinds = () => ['saved', 'browser', 'unsaved'].filter(k => k === 'saved' || SAVES?.modes?.includes(k) && (k !== 'browser' || SAVES.place !== 'this_pc'));      // on this PC, "only in this browser" would say the same twice
 const kindNow = () => CHAT ? CHAT.kind || 'saved' : KIND;
 const kindKey = () => 'shanidar_chat_kind_' + (ME?.id ?? '');
-function usualKind() { const k = ME && store.get(kindKey()); KIND = kinds().includes(k) ? k : 'saved'; }
-const onServer = c => !!SAVES && !!c && !!c.id && c.kind !== 'unsaved';      // can it be read from the server again?
+function usualKind() { const k = ME && store.get(kindKey()); KIND = kinds().includes(k) && !(k === 'browser' && BOX.why) ? k : 'saved'; }
+const onServer = c => !!SAVES && !!c && !!c.id && !['unsaved', 'browser'].includes(c.kind);      // can it be read from the server again?
+const hasAddress = c => !!SAVES && !!c && !!c.id && c.kind !== 'unsaved';
+const serverId = c => !c ? null : c.kind === 'browser' ? c.server : c.id;      // the server knows a browser chat only while the page is open, and under another name
 const talked = () => !!history.length || !!inner.querySelector('.msg-user');
 const atRisk = () => !!TURN && !TURN.saved || !!SAVES && kindNow() === 'unsaved' && talked();
 /* Leaving loses something: ask. go() runs after a yes, when nothing of it is left. */
 function askLeave(go) {
   const chat = kindNow() === 'unsaved';
   askFirst({ title: chat ? 'Leave this chat?' : 'Stop this answer?', no: 'Stay here', yes: chat ? 'Leave it' : 'Stop and leave', first: 'no',
-    html: chat ? '<p>It isn’t saved and can’t be opened again.</p>' : '<p>This answer isn’t saved. If you leave now, it ends and can’t be opened again.</p>', run: async () => { leaveTurn(); setTimeout(go, 0); } });
+    html: chat ? '<p>It isn’t saved and can’t be opened again.</p>' : kindNow() === 'browser' ? '<p>If you leave now, the answer ends. What is there so far is kept in this browser.</p>' : '<p>This answer isn’t saved. If you leave now, it ends and can’t be opened again.</p>', run: async () => { leaveTurn(); setTimeout(go, 0); } });
 }
-addEventListener('beforeunload', e => { if (TURN && SAVES && kindNow() === 'unsaved') e.preventDefault(); });
+addEventListener('beforeunload', e => { if (TURN && SAVES && kindNow() !== 'saved') e.preventDefault(); });
+/* Chats kept only in this browser: one IndexedDB for each account. Locks don't exist on plain http addresses, so two windows are kept apart by
+   what stands in the chat itself: how many messages it has, and who is writing an answer (`writing`, renewed every second). */
+const BOX = {
+  db: null, who: null, why: '', rows: [], tab: Math.random().toString(36).slice(2), line: null,
+  async open() {
+    if (!ME || SAVES?.place === 'this_pc' || !SAVES?.modes?.includes('browser')) return false;
+    if (this.db && this.who === ME.id) return true;
+    this.close(); const who = ME.id;
+    try {
+      const db = await new Promise((ok, no) => { const q = indexedDB.open('shanidar-chats-' + who, 1); q.onupgradeneeded = () => { q.result.createObjectStore('chats', { keyPath: 'id' }); q.result.createObjectStore('messages', { keyPath: ['chat', 'n'] }); }; q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); q.onblocked = () => no(new Error('blocked')); });
+      if (ME?.id !== who) { db.close(); return false; }
+      db.onversionchange = () => this.close(); this.db = db; this.who = who; this.why = '';
+    } catch (e) { this.why = 'This browser doesn’t let the page store chats.'; return false; }
+    try { this.line = new BroadcastChannel('shanidar-chats-' + who); this.line.onmessage = () => loadBox().catch(() => {}); } catch {}
+    return true;
+  },
+  close() { this.db?.close(); this.line?.close(); this.db = this.line = this.who = null; this.rows = []; },
+  tell() { try { this.line?.postMessage(1); } catch {} },
+  /* One step that happens whole or not at all. f gets the two stores and `get`; it may throw to undo everything. */
+  async step(mode, f) {
+    if (!await this.open()) throw new Error(this.why || 'This browser doesn’t let the page store chats.');
+    const t = this.db.transaction(['chats', 'messages'], mode), ask = q => new Promise((ok, no) => { q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+    const end = new Promise((ok, no) => { t.oncomplete = ok; t.onabort = t.onerror = () => no(t.error || new Error('The browser stopped storing.')); }); end.catch(() => {});
+    let out; try { out = await f(t.objectStore('chats'), t.objectStore('messages'), ask); } catch (e) { try { t.abort(); } catch {} throw e; }
+    await end; return out;
+  },
+  range: id => IDBKeyRange.bound([id, 0], [id, Infinity]),
+  busy(c) { return !!c.writing && Date.now() - c.writing.at < 10000 && !(c.writing.tab === this.tab && TURN?.box !== c.id); },      // an older mark is from a window that was closed
+  unanswered: a => a.state === 'failed' || (a.state === 'stopped' && !a.text),
+  /* An answer whose window was closed: what came is kept. Returns the last message. */
+  async settle(c, ms, ask) {
+    const all = await ask(ms.getAll(this.range(c.id))), a = all.at(-1);
+    if (a?.state === 'writing' && !this.busy(c)) { a.state = 'stopped'; a.error = a.text ? 'the page was closed while this was written' : null; ms.put(a); c.writing = null; c.length = a.text ? a.n + 1 : a.n - 1; }
+    return all;
+  },
+  async begin(chat, question, model) {
+    const t = Date.now() / 1000;
+    const n = await this.step('readwrite', async (cs, ms, ask) => {
+      let c = await ask(cs.get(chat.id)); const stop = kind => { throw Object.assign(new Error(kind), { kind }); };
+      if (!c) { if (chat.stored) stop('chat_gone'); const words = question.split(/\s+/).filter(Boolean).join(' '), cut = words.slice(0, 60); c = { id: chat.id, title: null, auto_title: words.length <= 60 ? words : (cut.slice(30).includes(' ') ? cut.slice(0, cut.lastIndexOf(' ')) : cut) + '…', created_at: t, length: 0, writing: null }; }
+      const all = await this.settle(c, ms, ask);
+      if (c.writing) stop('chat_busy'); if (c.length !== chat.length) stop('chat_changed');
+      for (const m of all) if (m.n >= c.length) ms.delete([c.id, m.n]);
+      ms.put({ chat: c.id, n: c.length, role: 'user', text: question, state: 'done', model, at: t }); ms.put({ chat: c.id, n: c.length + 1, role: 'assistant', text: null, state: 'writing', model, at: t });
+      Object.assign(c, { updated_at: t, model, writing: { tab: this.tab, at: Date.now() } }); cs.put(c); return c.length;
+    });
+    chat.stored = true; this.tell(); loadBox().catch(() => {}); return n;
+  },
+  async write(id, n, what) {      // what: {text} while it grows, or with `state`: the end of it
+    const len = await this.step('readwrite', async (cs, ms, ask) => {
+      const c = await ask(cs.get(id)), a = c && await ask(ms.get([id, n + 1])); if (!a) return null;      // deleted in another window: it isn't made again
+      if (!what.state && (a.state !== 'writing' || c.writing?.tab !== this.tab)) return c.length;
+      const m = { ...a, ...what, at: Date.now() / 1000 }; ms.put(m);
+      if (what.state) { c.writing = null; c.length = this.unanswered(m) ? n : n + 2; c.updated_at = m.at; } else c.writing = { tab: this.tab, at: Date.now() };
+      cs.put(c); return c.length;
+    });
+    if (what.state) { this.tell(); loadBox().catch(() => {}); } return len;
+  },
+  async read(id) {
+    const d = await this.step('readwrite', async (cs, ms, ask) => { const c = await ask(cs.get(id)); if (!c) return null; const all = await this.settle(c, ms, ask); cs.put(c); return { c, all }; });
+    if (!d) return null;
+    return { ...this.line1(d.c), length: d.c.length, kind: 'browser', may_be_shared: false, messages: d.all.map(m => ({ ...m, where: m.role === 'assistant' && m.route ? { route: m.route, worker_id: m.worker_id } : null, left_out: [] })) };
+  },
+  line1(c) { return { id: c.id, title: c.title || c.auto_title || 'New chat', updated_at: c.updated_at, model: c.model, shared: false, here: true, writing: this.busy(c) }; },
+  async list() { return (await this.step('readonly', (cs, ms, ask) => ask(cs.getAll()))).map(c => this.line1(c)).sort((a, b) => b.updated_at - a.updated_at); },
+  async rename(id, title) { const d = await this.step('readwrite', async (cs, ms, ask) => { const c = await ask(cs.get(id)); if (!c) throw new Error('This chat isn’t there any more.'); c.title = title.split(/\s+/).filter(Boolean).join(' ') || null; cs.put(c); return this.line1(c); }); this.tell(); return d; },
+  async remove(id) { await this.step('readwrite', (cs, ms) => { if (id) { cs.delete(id); ms.delete(this.range(id)); } else { cs.clear(); ms.clear(); } }); this.tell(); },
+};
+async function loadBox() {
+  if (!await BOX.open()) { if (BOX.rows.length) { BOX.rows = []; drawChats(); } return; }
+  const who = BOX.who, rows = await BOX.list(); if (who !== BOX.who) return; BOX.rows = rows; drawChats();
+}
+/* Both lists as one, by time. The server sends its list in pages: a chat from here shows once the list has come to its time. */
+function chatRows() {
+  const q = (CH.q || '').toLowerCase(), end = CH.next && CH.rows?.length ? CH.rows.at(-1).updated_at : 0;
+  return [...(CH.rows || []), ...BOX.rows.filter(c => c.updated_at >= end && (!q || c.title.toLowerCase().includes(q)))].sort((a, b) => b.updated_at - a.updated_at);
+}
+const isHere = id => String(id).startsWith('b-');
 /* What happens with the text. In full before the first message and behind "More"; short while a chat goes on. */
 let factsOpen = false;
 function renderSaving() {
-  const m = $('#model').value, kind = kindOf(m), here = SAVES?.place === 'this_pc', who = iso(m.split('/')[0]), chat = $('.chat-main'), started = talked() || !!TURN, gone = !!SAVES && kindNow() === 'unsaved';
-  const known = SAVES && m && !trAsks(), saved = !gone && isSaved(m) && CHAT !== false, short = known && started && !factsOpen;
-  const full = !known ? '' : gone ? (started ? goneText(m) : 'Not saved: gone when you close the page or open another chat.') : CHAT === false ? 'This chat isn’t saved: the server couldn’t open one.'
+  const m = $('#model').value, kind = kindOf(m), here = SAVES?.place === 'this_pc', who = iso(m.split('/')[0]), chat = $('.chat-main'), started = talked() || !!TURN, gone = !!SAVES && kindNow() === 'unsaved', mine = !!SAVES && kindNow() === 'browser';
+  const known = SAVES && m && !trAsks(), saved = !gone && !mine && isSaved(m) && CHAT !== false, short = known && started && !factsOpen;
+  const full = !known ? '' : mine ? 'Only in this browser. Anyone who uses this browser could read it.' + (started ? ' Your browser may delete it, for example when the disk is full. For chats you need, choose the group’s server.' + wayText(m) : '')
+    : gone ? 'Not saved: gone when you close the page or open another chat.' + (started ? wayText(m) + ' To keep a chat, start a new one.' : '') : CHAT === false ? 'This chat isn’t saved: the server couldn’t open one.'
     : !saved ? (kind === 'provider' ? 'Not saved: this model uses your own API key.' : kind === 'documents' ? 'Not saved: questions about your documents.' : 'Not saved.')
     : (here ? 'Saved on this PC.' : kind === 'local' ? 'Saved on this group’s server, although the model runs on your own PC. Whoever runs the group could read it.' : 'Saved on this group’s server. Whoever runs the group could read it.')
       + (kind === 'provider' ? ` ${who} gets the text too and has its own rules.` : '');
-  const brief = !saved ? 'Not saved.' : (here ? 'Saved on this PC' : 'Saved on this group’s server (its host could read it)') + (kind === 'provider' ? `. ${who} gets it too.` : '.');
+  const brief = mine ? 'Only in this browser.' : !saved ? 'Not saved.' : (here ? 'Saved on this PC' : 'Saved on this group’s server (its host could read it)') + (kind === 'provider' ? `. ${who} gets it too.` : '.');
   const others = !known || (kind === 'community' && !here) ? ' Community models run on members’ computers, so don’t share private information with them.' : '';
   const change = $('#facts-change'), canChange = known && !started && kinds().length > 1, f = $('#facts'), f2 = $('#facts-2'), b = $('#facts-more');
   const t = short ? brief : full, t2 = (t ? ' ' : '') + 'Answers can be wrong.' + (short ? '' : others);
   if (f.textContent !== t) f.textContent = t;
   if (f2.textContent !== t2) f2.textContent = t2;
-  change.hidden = !canChange; $('#ch-kind').hidden = !(gone && started);
+  change.hidden = !canChange; $('#ch-kind').hidden = !((gone || mine) && started); $('#ch-kind').textContent = mine ? 'In this browser' : 'Not saved';
   b.hidden = !known || !started; b.textContent = factsOpen ? 'Less' : 'More'; b.setAttribute('aria-expanded', factsOpen); b.setAttribute('aria-label', factsOpen ? 'Less about what happens with your text' : 'More about what happens with your text');
   chat.classList.toggle('calm', !!short); sayOnce('saving', known ? brief : '', !known || !modelsLoaded);
 }
-const goneText = m => { const here = SAVES?.place === 'this_pc', own = kindOf(m) === 'provider';
-  return `Not saved: gone when you close the page or open another chat. ${here ? 'Shanidar' : 'Your text still goes through the group’s server and to the computer that answers. The server'} removes the text about half a minute after the answer has ended, and it’s out of its other files about a minute later. A line in Jobs stays, with the model, the time and the computer.`
-    + (own ? ` ${iso(m.split('/')[0])} gets the text too and has its own rules.` : '') + ' To keep a chat, start a new one.'; };
+const wayText = m => { const here = SAVES?.place === 'this_pc', own = kindOf(m) === 'provider';
+  return ` ${here ? 'Shanidar' : 'Your text still goes through the group’s server and to the computer that answers. The server'} removes the text about half a minute after the answer has ended, and it’s out of its other files about a minute later. A line in Jobs stays, with the model, the time and the computer.`
+    + (own ? ` ${iso(m.split('/')[0])} gets the text too and has its own rules.` : ''); };
 const ckDlg = $('#ck-dialog');
 ckDlg.querySelectorAll('[data-close]').forEach(b => b.onclick = () => ckDlg.close());
-$('#facts-change').onclick = () => {
+$('#facts-change').onclick = async e => {
+  e.currentTarget.focus();
+  await BOX.open();
   const m = $('#model').value, here = SAVES.place === 'this_pc', own = kindOf(m) === 'provider';
-  const say = { saved: here ? ['On this PC', 'You can open it again here.'] : ['On this group’s server', 'On all your devices. Whoever runs the group could read it.'], unsaved: ['Nowhere', 'Gone when you close the page or open another chat.'] };
-  $('#ck-rows').innerHTML = kinds().map(k => `<label><input type="radio" name="ck" value="${k}" ${k === KIND ? 'checked' : ''}><b>${say[k][0]}</b><span>${say[k][1]}</span></label>`).join('');
+  const say = { saved: here ? ['On this PC', 'You can open it again here.'] : ['On this group’s server', 'On all your devices. Whoever runs the group could read it.'], browser: ['Only in this browser', BOX.why || 'Not on your other devices. Anyone who uses this browser could read it. In a private window, it’s gone when you close that.'], unsaved: ['Nowhere', 'Gone when you close the page or open another chat.'] };
+  $('#ck-rows').innerHTML = kinds().map(k => `<label><input type="radio" name="ck" value="${k}" ${k === KIND ? 'checked' : ''} ${k === 'browser' && BOX.why ? 'disabled' : ''}><b>${say[k][0]}</b><span>${say[k][1]}</span></label>`).join('');
   $('#ck-way').textContent = (here ? 'If you choose “Nowhere”, Shanidar removes the text about half a minute after the answer has ended.'
-    : 'Whatever you choose, your text goes through the group’s server and to the computer that answers. If you choose “Nowhere”, the server removes it about half a minute after the answer has ended.') + (own ? ` ${iso(m.split('/')[0])} gets the text too and has its own rules.` : '');
+    : `Whatever you choose, your text goes through the group’s server and to the computer that answers. ${kinds().includes('browser') ? 'With “Only in this browser” and “Nowhere”' : 'If you choose “Nowhere”'}, the server removes it about half a minute after the answer has ended.`) + (own ? ` ${iso(m.split('/')[0])} gets the text too and has its own rules.` : '');
   $('#ck-all').checked = false; ckDlg.showModal(); $('#ck-rows input:checked').focus();
 };
 $('#ck-form').onsubmit = () => {
@@ -1809,7 +1903,8 @@ function placeList() {
   if (wide.matches) { b.setAttribute('aria-expanded', open); b.removeAttribute('aria-haspopup'); } else { b.removeAttribute('aria-expanded'); b.setAttribute('aria-haspopup', 'dialog'); }
 }
 wide.addEventListener('change', placeList);
-$('#ch-open').onclick = () => {
+$('#ch-open').onclick = e => {
+  e.currentTarget.focus();      // Safari doesn't do this on a click, and then a closed dialog can't give the focus back
   if (wide.matches) { store.set('shanidar_chats_closed', $('#chats').hidden ? '' : '1'); placeList(); return; }
   placeList(); chDlg.showModal(); $('#chats-title').focus(); loadChats().catch(() => {});
 };
@@ -1820,6 +1915,7 @@ async function loadSaving() {
 }
 async function loadChats(more) {
   if (!SAVES) return;
+  if (!more) loadBox().catch(() => {});
   const n = ++chAsk, q = $('#ch-q').value.trim();
   try {
     const d = await api('/chats?' + new URLSearchParams({ ...(q ? { q } : {}), ...(more && CH.next ? { before: CH.next } : {}) }));
@@ -1829,23 +1925,23 @@ async function loadChats(more) {
   drawChats();
 }
 function drawChats() {
-  if (chEdit && CH.rows?.some(c => c.id === chMenu)) return;      // not under someone's fingers; it is drawn when they are done
-  chEdit = false; $('#ch-all').hidden = !(CH.rows?.length || SAVES?.jobs_without_chat);
-  const sig = JSON.stringify([CH, CHAT && CHAT.id, chMenu, new Date().toDateString()]); if (sig === chSeen) return; chSeen = sig;
+  const all = chatRows(); if (chEdit && all.some(c => c.id === chMenu)) return;      // not under someone's fingers; it is drawn when they are done
+  chEdit = false; $('#ch-all').hidden = !(CH.rows?.length || BOX.rows.length || SAVES?.jobs_without_chat);
+  const sig = JSON.stringify([CH, BOX.rows, CHAT && CHAT.id, chMenu, new Date().toDateString()]); if (sig === chSeen) return; chSeen = sig;
   const box = $('#ch-rows'), at = box.scrollTop, act = document.activeElement, on = act?.closest?.('#ch-rows li')?.dataset.chat, cls = act?.matches?.('.ch-more') ? '.ch-more' : act?.dataset?.do ? `[data-do=${act.dataset.do}]` : 'a';
   const day = t => { const d = new Date(t * 1000), now = new Date(), y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1); return d.toDateString() === now.toDateString() ? 'Today' : d.toDateString() === y.toDateString() ? 'Yesterday' : 'Earlier'; };
-  const groups = new Map(); for (const c of CH.rows || []) { const d = day(c.updated_at); if (!groups.has(d)) groups.set(d, []); groups.get(d).push(c); }
+  const groups = new Map(); for (const c of all) { const d = day(c.updated_at); if (!groups.has(d)) groups.set(d, []); groups.get(d).push(c); }
   box.innerHTML = (CH.bad ? '<p role="alert">Your chats couldn’t be loaded.</p><button class="btn sm" type="button" id="ch-again">Try again</button>' : '')
-    + [...groups].map(([d, cs]) => `<h3>${d}</h3><ul>${cs.map(c => `<li data-chat="${esc(c.id)}"><a href="#chat/${esc(c.id)}" ${CHAT && c.id === CHAT.id ? 'aria-current="page"' : ''}><b dir="auto">${esc(c.title)}</b>${c.writing ? '<span>Answering…</span>' : c.shared ? '<span>Shared</span>' : ''}</a><button class="ch-more" type="button" aria-expanded="${c.id === chMenu}" aria-label="Rename or delete: ${esc(iso(c.title))}" title="Rename or delete">…</button>${c.id === chMenu ? `<div class="ch-do"><button class="btn sm" type="button" data-do="rename">Rename</button><button class="btn sm danger" type="button" data-do="delete">Delete</button></div>` : ''}</li>`).join('')}</ul>`).join('')
-    + (!CH.bad && CH.rows && !CH.rows.length ? `<p>${CH.q ? 'No chat has this in its title.' : 'Your chats will appear here.'}</p>` : '') + (CH.next ? '<button class="btn sm" type="button" id="ch-more">Show more</button>' : '');
+    + [...groups].map(([d, cs]) => `<h3>${d}</h3><ul>${cs.map(c => `<li data-chat="${esc(c.id)}"><a href="#chat/${esc(c.id)}" ${CHAT && c.id === CHAT.id ? 'aria-current="page"' : ''}><b dir="auto">${esc(c.title)}</b>${c.writing || c.shared || c.here ? `<span>${[c.here ? 'In this browser' : '', c.writing ? 'Answering…' : c.shared ? 'Shared' : ''].filter(Boolean).join(' · ')}</span>` : ''}</a><button class="ch-more" type="button" aria-expanded="${c.id === chMenu}" aria-label="Rename or delete: ${esc(iso(c.title))}" title="Rename or delete">…</button>${c.id === chMenu ? `<div class="ch-do"><button class="btn sm" type="button" data-do="rename">Rename</button><button class="btn sm danger" type="button" data-do="delete">Delete</button></div>` : ''}</li>`).join('')}</ul>`).join('')
+    + (!CH.bad && CH.rows && !all.length ? `<p>${CH.q ? 'No chat has this in its title.' : 'Your chats will appear here.'}</p>` : '') + (CH.next ? '<button class="btn sm" type="button" id="ch-more">Show more</button>' : '');
   box.scrollTop = at; if (on) { const li = chRow(on); (li?.querySelector(cls) || li?.querySelector('.ch-more'))?.focus({ preventScroll: true }); }
   $('#ch-again')?.addEventListener('click', () => loadChats().catch(() => {}));
-  $('#ch-more')?.addEventListener('click', async e => { e.currentTarget.disabled = true; const n = CH.rows.length; await loadChats(true).catch(() => {}); $$('#ch-rows a')[n]?.focus(); });
+  $('#ch-more')?.addEventListener('click', async e => { e.currentTarget.disabled = true; const n = $$('#ch-rows a').length; await loadChats(true).catch(() => {}); $$('#ch-rows a')[n]?.focus(); });
 }
 const chRow = id => $$('#ch-rows li').find(l => l.dataset.chat === id);
 $('#ch-rows').addEventListener('click', e => {
   const li = e.target.closest('li'), b = e.target.closest('button'); if (!li || !b) return;
-  const c = CH.rows.find(x => x.id === li.dataset.chat); if (!c) return;
+  const c = chatRows().find(x => x.id === li.dataset.chat); if (!c) return;
   if (b.matches('.ch-more')) { chEdit = false; chMenu = chMenu === c.id ? null : c.id; drawChats(); if (chMenu) chRow(c.id).querySelector('[data-do=rename]').focus(); }
   if (b.dataset.do === 'rename') renameChat(c, li);
   if (b.dataset.do === 'delete') openDeleteChat(c.id, c.title);
@@ -1861,7 +1957,7 @@ function renameChat(c, li) {
   const end = () => { chEdit = false; chMenu = null; chSeen = ''; drawChats(); chRow(c.id)?.querySelector('a').focus(); };
   const go = async () => {
     if (save.disabled) return; save.disabled = true;
-    try { const d = await api('/chats/' + c.id, { method: 'PATCH', body: JSON.stringify({ title: i.value }) }); const x = CH.rows.find(y => y.id === c.id); if (x) x.title = d.title; end(); toast('Renamed'); }
+    try { const d = c.here ? await BOX.rename(c.id, i.value) : await api('/chats/' + c.id, { method: 'PATCH', body: JSON.stringify({ title: i.value }) }); const x = (c.here ? BOX.rows : CH.rows).find(y => y.id === c.id); if (x) x.title = d.title; end(); toast('Renamed'); }
     catch (ex) { save.disabled = false; toast(sentence(ex.message), true); }
   };
   save.onclick = go; box.querySelector('[data-no]').onclick = end;
@@ -1869,16 +1965,27 @@ function renameChat(c, li) {
 }
 $('#ch-all').onclick = async () => {
   try { const r = await api('/chats/info'); SAVES = r; } catch (e) { toast(sentence(e.message), true); return; }
-  const known = SAVES.chats ?? (!CH.next && !CH.q && !CH.bad && CH.rows ? CH.rows.length : null), more = SAVES.jobs_without_chat, here = SAVES.place === 'this_pc' ? 'this PC' : 'this group’s server', n = (k, a, b) => k === 1 ? `1 ${a}` : `${k} ${b}`;
+  await loadBox().catch(() => {}); const mine = BOX.rows.length, atServer = SAVES.chats ?? (!CH.next && !CH.q && !CH.bad && CH.rows ? CH.rows.length : null), known = atServer === null ? null : atServer + mine, more = SAVES.jobs_without_chat, here = SAVES.place === 'this_pc' ? 'this PC' : 'this group’s server', n = (k, a, b) => k === 1 ? `1 ${a}` : `${k} ${b}`;
   askFirst({ title: known === null ? 'Delete all your chats?' : known ? `Delete ${n(known, 'chat', 'chats')}?` : 'Delete earlier questions?', no: 'Keep them', yes: known === null ? 'Delete all chats' : known ? `Delete ${n(known, 'chat', 'chats')}` : 'Delete them', first: 'no',
-    html: `${known === 0 ? '' : `<p>This removes all your saved chats from ${here}, also those the search doesn’t show now. What was shared for training is taken back. They can’t be brought back.</p>`}
+    html: `${known === 0 ? '' : `<p>This removes all your saved chats from ${here}${mine ? ' and from this browser' : ''}, also those the search doesn’t show now.${mine && atServer !== null ? ` ${atServer} on ${here}, ${mine} in this browser. Chats kept in other browsers stay.` : ''} What was shared for training is taken back. They can’t be brought back.</p>`}
       ${more ? `<label class="show-pw" ${known === 0 ? 'hidden' : ''}><input type="checkbox" id="ch-old" ${known === 0 ? 'checked' : ''}> Also remove the text of ${n(more, 'earlier question', 'earlier questions')} and the answers</label><p class="faint" style="font-size:var(--t-sm)">${more === 1 ? 'It belongs' : 'They belong'} to no saved chat: asked before chats were saved, or by a program with your key.</p>` : ''}
       <p class="faint" style="font-size:var(--t-sm)">These stay: a line for each message in Jobs with its model and times, and any copy you saved on your own PC. Backups made before now still contain the text. If you used your own API key, that company has its own copy.</p>`,
     run: async () => {
-      const d = await api('/chats?' + new URLSearchParams({ confirm: 'all', jobs_without_chat: String(!!$('#ch-old')?.checked) }), { method: 'DELETE' });
+      // The server first: if it can't, nothing is gone yet. Whatever ends half-way says which half.
+      let d;
+      try { d = await api('/chats?' + new URLSearchParams({ confirm: 'all', jobs_without_chat: String(!!$('#ch-old')?.checked) }), { method: 'DELETE' }); }
+      catch (e) {
+        await loadChats().catch(() => {});
+        throw new Error(e instanceof TypeError ? `The connection was lost, so it isn’t clear whether the chats on ${here} were deleted.${mine ? ' Those in this browser weren’t.' : ''} Try again.` : `Nothing was deleted. ${sentence(e.message)}`);
+      }
+      if (onServer(CHAT)) newChat();
+      if (mine) try { await BOX.remove(); } catch {
+        await loadChats().catch(() => {});
+        throw new Error(`${d.deleted ? n(d.deleted, 'chat', 'chats') + ` on ${here} ${d.deleted === 1 ? 'was' : 'were'} deleted. ` : ''}${mine === 1 ? 'The one in this browser' : `The ${mine} in this browser`} couldn’t be deleted and ${mine === 1 ? 'is' : 'are'} still there.`);
+      }
       if (CHAT && CHAT.id) newChat();
       SAVES.jobs_without_chat = $('#ch-old')?.checked ? 0 : SAVES.jobs_without_chat; chMenu = null; $('#ch-q').value = ''; await loadChats(); await loadTraining().catch(() => {});
-      toast([d.deleted ? n(d.deleted, 'chat deleted', 'chats deleted') : '', d.deleted_jobs ? n(d.deleted_jobs, 'earlier question removed', 'earlier questions removed') : ''].filter(Boolean).join(', ') || 'Nothing was left to delete');
+      toast([d.deleted + mine ? n(d.deleted + mine, 'chat deleted', 'chats deleted') : '', d.deleted_jobs ? n(d.deleted_jobs, 'earlier question removed', 'earlier questions removed') : ''].filter(Boolean).join(', ') || 'Nothing was left to delete');
       setTimeout(() => (chDlg.open ? $('#chats-title') : $('#prompt')).focus(), 0);
     } });
 };
@@ -1887,8 +1994,8 @@ $('#ch-q').addEventListener('input', () => { clearTimeout(chTimer); chTimer = se
 $('#chats').addEventListener('click', e => { if (e.target.closest('#ch-rows a') && chDlg.open) chDlg.close(); });
 setInterval(() => { if (KEY && view === 'chat' && !document.hidden && CH.rows?.some(c => c.writing) && CH.rows.length <= 50) loadChats().catch(() => {}); }, 3000);
 // "Chat" in the menu goes back to the chat that is open, not to a new one
-document.addEventListener('click', e => { if (onServer(CHAT) && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.target.closest?.('a[href="#chat"]')) { e.preventDefault(); location.hash = 'chat/' + CHAT.id; } });
-function forgetChats() { SAVES = null; chAsk++; chMenu = null; chEdit = false; CH = { rows: null, next: null, bad: false }; $('#ch-q').value = ''; drawChats(); placeList(); }
+document.addEventListener('click', e => { if (hasAddress(CHAT) && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.target.closest?.('a[href="#chat"]')) { e.preventDefault(); location.hash = 'chat/' + CHAT.id; } });
+function forgetChats() { SAVES = null; BOX.close(); chAsk++; chMenu = null; chEdit = false; CH = { rows: null, next: null, bad: false }; $('#ch-q').value = ''; drawChats(); placeList(); }
 const nameChat = id => { if (view === 'chat' && SAVES) window.history.replaceState(null, '', '#chat' + (id ? '/' + id : '')); };
 /* To another chat, or to a new one (''). An answer in a saved chat is finished by the server; any other would be lost, so ask. */
 function goToChat(id) {
@@ -1896,20 +2003,20 @@ function goToChat(id) {
   if ((CHAT && CHAT.id || '') === id) { WANT = null; return; }
   if (!id && kindNow() === 'unsaved') { WANT = null; return; }      // it has no address of its own, so "Chat" in the menu leads back to it
   if (atRisk()) {
-    nameChat(onServer(CHAT) ? CHAT.id : '');
+    nameChat(hasAddress(CHAT) ? CHAT.id : '');
     askLeave(() => { if (kindNow() === 'unsaved') newChat(); location.hash = 'chat' + (id ? '/' + id : ''); });
     return;
   }
   WANT = id; openWanted();
 }
-function leaveTurn() { const t = TURN; if (!t) return; t.left = true; if (!t.saved && t.chat && SAVES) api(`/chats/${t.chat}/stop`, { method: 'POST' }).catch(() => {}); TURN = null; controller = null; t.ctl.abort(); setSending(false); }
+function leaveTurn() { const t = TURN; if (!t) return; t.left = true; t.onLeave?.(); if (!t.saved && t.chat && SAVES) api(`/chats/${t.chat}/stop`, { method: 'POST' }).catch(() => {}); TURN = null; controller = null; t.ctl.abort(); setSending(false); }
 async function openWanted() {
   if (WANT === null || !KEY || !$('#auth').hidden) return;      // after signing in, refresh() asks again
   const id = WANT; if (!id) { WANT = null; newChat(); return; }
   if (SAVES === null) { setTimeout(() => { if (WANT === id && SAVES === null) refresh(true); }, 600); return; }      // the models and what is saved come first
   if (!SAVES) { WANT = null; return; }
   let d;
-  try { d = await api('/chats/' + encodeURIComponent(id)); }
+  try { if (!isHere(id)) d = await api('/chats/' + encodeURIComponent(id)); else if (!(d = await BOX.read(id))) throw new Error('This chat is kept in another browser, or it was deleted.'); }
   catch (e) {
     if (WANT !== id || e.message === 'Please sign in') return;
     WANT = null; nameChat(CHAT && CHAT.id);
@@ -1925,7 +2032,7 @@ function takeMessages(d) {       // what the next question sends along: only que
     history.push({ role: 'user', content: q.text }, { role: 'assistant', content: a.text });
     keptFrom(a.where?.route === 'documents' ? 'documents' : goesTo(a.model || 'community/'));
   }
-  CHAT = { id: d.id, may: d.may_be_shared ?? (d.shared ? true : undefined), shared: d.shared ? 1 : 0, length: d.length };
+  CHAT = { id: d.id, kind: d.kind, stored: true, server: null, may: d.may_be_shared ?? (d.shared ? true : undefined), shared: d.shared ? 1 : 0, length: d.length };
 }
 function drawSaved(d) {
   leaveTurn(); inner.setAttribute('aria-live', 'off');            // an old chat isn't read out from the top
@@ -1938,7 +2045,8 @@ function drawSaved(d) {
   if (last1 && [...sel.options].some(o => o.value === last1)) sel.value = last1;
   else if (last1 && sel.options.length && !d.writing) inner.insertAdjacentHTML('beforeend', `<p class="note-warn">${ICON('info')}<span>The model of this chat, ${nm(shortModel(last1))}, isn’t available now. Choose another to go on.</span></p>`);
   renderTraining(); drawChats(); scrollDown(true); setTimeout(() => inner.setAttribute('aria-live', 'polite'), 300);
-  if (d.messages.at(-1)?.state === 'writing' && last) followSaved(d, last, text); else if (wide.matches) $('#prompt').focus();
+  if (d.messages.at(-1)?.state === 'writing' && last && d.kind === 'browser') offerLoad(last, 'An answer is being written in this chat in another window.');
+  else if (d.messages.at(-1)?.state === 'writing' && last) followSaved(d, last, text); else if (wide.matches) $('#prompt').focus();
 }
 const shortModel = m => String(m || '').split('/').slice(1).join('/') || String(m || '');
 const LEFT = { picture: 'a picture', file: 'a file', 'tool call': 'a call to a tool', 'tool result': 'the result of a tool', message: 'another message' };
@@ -1958,7 +2066,7 @@ function drawAnswer(m, a, question) {
   const ans = m.querySelector('.answer'), w = a?.where, loc = !w ? '' : w.route === 'local' ? 'your PC' : w.worker_id ? `community computer ${w.worker_id}` : '';
   ans.hidden = false; ans.classList.remove('typing');
   ans.innerHTML = a?.text ? md(a.text) : a?.state === 'failed' ? `<p class="err">${esc(sentence(a.error || 'No answer came'))}</p>` : a?.state === 'writing' ? '' : `<p class="faint">${a?.state === 'stopped' ? 'Stopped before the first word.' : 'This answer wasn’t saved.'}</p>`;
-  const also = [a?.text && a.error ? 'The answer ends here: ' + sentence(a.error) : '', a?.left_out?.length ? leftOut(a.left_out) : ''].filter(Boolean).join(' ');
+  const also = [a?.text && a.error ? 'The answer ends here: ' + sentence(a.error) : '', a?.left_out?.length ? leftOut(a.left_out) : '', a?.sources?.length ? 'From your documents: ' + a.sources.map(x => `[${x[0]}] ${iso(x[1])}${x[2] ? ' (' + x[2] + ')' : ''}`).join(', ') : ''].filter(Boolean).join(' ');
   m.querySelector('.ended')?.remove(); if (also) ans.insertAdjacentHTML('afterend', `<p class="note-warn ended">${ICON('info')}<span>${esc(also)}</span></p>`);
   m.querySelector('.msg-meta').innerHTML = `<span class="where">${esc([shortModel(a?.model), loc, a?.state === 'stopped' ? 'stopped' : ''].filter(Boolean).join(' · '))}</span>${a?.text && a.state !== 'writing' ? `<button class="btn ghost" type="button" data-copy-msg>${ICON('copy')}Copy</button>` : ''}`;
   m.querySelector('[data-copy-msg]')?.addEventListener('click', e => copyText(a.text, e.currentTarget));
@@ -2006,7 +2114,7 @@ function wentOn(e, m, text) {
 }
 function offerLoad(m, text) {
   const p = document.createElement('div'); p.className = 'note-warn cut'; p.setAttribute('role', 'alert'); p.innerHTML = `${ICON('info')}<span>${esc(text)}</span><button class="btn sm" type="button">Load it</button>`;
-  const id = CHAT && CHAT.id; p.querySelector('button').onclick = () => { WANT = id; openWanted(); }; m ? m.after(p) : inner.append(p); scrollDown();
+  const id = CHAT && CHAT.id; p.querySelector('button').onclick = () => { WANT = id; openWanted(); }; m ? m.after(p) : inner.append(p); p.scrollIntoView({ block: 'nearest' });
 }
 async function stopAnswer() {
   const t = TURN; if (!t || t.stopped) return;
@@ -2045,7 +2153,7 @@ function trNow() {
   const m = $('#model').value, never = m.startsWith('local/') ? 'Not shared: this model runs on your own PC.' : m.startsWith('knowledge:') ? 'Not shared: answers about your documents never are.'
     : m && !m.startsWith('community/') ? 'Not shared: this model uses your own API key.' : '';
   if (never) return never;
-  if (SAVES && kindNow() === 'unsaved') return 'Not shared: this chat isn’t saved.';
+  if (SAVES && kindNow() !== 'saved') return kindNow() === 'browser' ? 'Not shared: this chat is only in this browser.' : 'Not shared: this chat isn’t saved.';
   if (CHAT?.may && CHAT.shared) return 'This chat is shared.';
   if (CHAT && CHAT.may === undefined) return CHAT.shared ? 'This chat is shared.' : '';      // opened again, and the server didn't say
   if (!CHAT && !keepOut) return 'This chat will be shared.';
@@ -2063,7 +2171,7 @@ function renderTraining() {
   const now = on ? trNow() : ''; if ($('#tr-now').textContent !== now) $('#tr-now').textContent = now;
   const one = $('#tr-one'), community = $('#model').value.startsWith('community/');
   one.textContent = CHAT?.shared ? 'Stop sharing this one' : keepOut && !CHAT ? 'Share this one' : 'Don’t share this one';
-  one.hidden = !!SAVES && kindNow() === 'unsaved' || !(CHAT?.shared || (on && community && (CHAT ? CHAT.may : !history.length)));
+  one.hidden = !!SAVES && kindNow() !== 'saved' || !(CHAT?.shared || (on && community && (CHAT ? CHAT.may : !history.length)));
   $('#tr-list').hidden = !TR.shared.chats;
 }
 $('#tr-switch').onclick = async e => {
@@ -2110,17 +2218,17 @@ function askFirst({ title, sub = '', html, no, yes, run, onNo, first }) {
   adDlg.showModal(); $('#ad-no').focus();
 }
 function openDeleteChat(id, starts) {
-  const rows = CH.rows || [], at = rows.findIndex(c => c.id === id), next = (rows[at + 1] || rows[at - 1])?.id;
+  const rows = chatRows(), at = rows.findIndex(c => c.id === id), next = (rows[at + 1] || rows[at - 1])?.id;
   askFirst({ title: 'Delete this chat?', sub: starts.length > 140 ? starts.slice(0, 140) + '…' : starts, no: 'Keep it', yes: 'Delete chat',
-    html: `<p>This removes what you wrote and the answers from ${SAVES?.place === 'this_pc' ? 'this PC' : 'this group’s server'}. If the chat was shared, that ends too. It can’t be brought back.</p>
+    html: isHere(id) ? '<p>It is only in this browser and can’t be brought back.</p>' : `<p>This removes what you wrote and the answers from ${SAVES?.place === 'this_pc' ? 'this PC' : 'this group’s server'}. If the chat was shared, that ends too. It can’t be brought back.</p>
       <p class="faint" style="font-size:var(--t-sm)">These stay: a line for each message in Jobs with its model and times, and any copy you saved on your own PC. Backups made before now still contain the chat. If you used your own API key, that company has its own copy.</p>`,
     run: async () => {
-      if (CHAT?.id === id && controller) controller.abort();
-      const d = await api('/chats/' + id, { method: 'DELETE' });
+      if (CHAT?.id === id) leaveTurn();
+      const d = isHere(id) ? (await BOX.remove(id), {}) : await api('/chats/' + id, { method: 'DELETE' });
       if (CHAT?.id === id) newChat();
       toast(d.jobs_cleared_when_they_end ? 'Chat deleted. A second computer is still checking an answer; that copy is removed when it ends.' : 'Chat deleted');
       await loadTraining().catch(() => {});
-      if (SAVES && at >= 0) { chMenu = null; await loadChats().catch(() => {}); setTimeout(() => (next && chRow(next)?.querySelector('a') || (chDlg.open ? $('#chats-title') : $('#prompt'))).focus(), 0); }
+      if (SAVES && at >= 0) { chMenu = null; await loadBox().catch(() => {}); await loadChats().catch(() => {}); setTimeout(() => (next && chRow(next)?.querySelector('a') || (chDlg.open ? $('#chats-title') : $('#prompt'))).focus(), 0); }
     } });
 }
 $('#delchat').onclick = () => CHAT && openDeleteChat(CHAT.id, history[0]?.content || '');
@@ -2186,19 +2294,22 @@ async function send(given) {
     if (note) note.replaceWith(p); else ans.after(p);
     note = p; ans.hidden = !acc; where.textContent = ''; scrollDown();
   };
-  const turn = TURN = { ctl: new AbortController(), chat: CHAT ? CHAT.id : null, saved: false };
+  const turn = TURN = { ctl: new AbortController(), chat: serverId(CHAT), saved: false };
   controller = turn.ctl; setSending(true);
+  const keep = (state, error, out) => keepHere(turn, { text: acc || null, state, error: error || null, model: out?.shanidar?.model || model, route: out?.shanidar?.route || kindOf(model), worker_id: out?.shanidar?.worker_id ?? null }, m);
+  turn.onLeave = () => keep('stopped');
   try {
-    if (!CHAT) {
+    if (!CHAT || CHAT.kind === 'browser' && !CHAT.server) {
       await openOnServer(turn); if (turn.left) return;
       if (turn.stopped) throw new DOMException('', 'AbortError');
     }
     const chat = CHAT || null; turn.saved = onServer(chat) && isSaved(model);
+    if (kindNow() === 'browser') await beginHere(turn, text, model, () => acc);
     const out = await withChat(turn, () => gatewayChat(model, history, piece => { if (note) onStatus({}); acc += piece; if (where.textContent !== 'Writing…') where.textContent = 'Writing…'; if (!raf) raf = requestAnimationFrame(paint); }, turn.ctl.signal, CHAT || null, onStatus));
     if (turn.left) return;
     if (onServer(chat)) { if (out?.shanidar?.chat) chat.length = out.shanidar.chat.length; else { const d = await api('/chats/' + chat.id).catch(() => null); if (turn.left) return; if (d) chat.length = d.length; } }
     if (chat) { if (out?.shanidar?.shared_for_training) chat.shared++; else chat.may = false; }       // the rest repeats this answer, so it isn't shared either
-    finish(out);
+    finish(out); await keep(acc ? 'done' : 'failed', acc ? null : 'the model gave no answer', out);
   } catch (e) {
     if (turn.left) return;
     if (wentOn(e, m, text)) note?.remove();
@@ -2208,16 +2319,18 @@ async function send(given) {
       note?.remove(); note = null; ans.hidden = false; if (acc) ans.innerHTML = md(acc); where.textContent = 'The connection was lost. Looking for the rest…';
       const a = await restOf(turn, t => { acc = t; if (!raf) raf = requestAnimationFrame(paint); }); if (turn.left) return;
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
-      if (a?.text && ['done', 'stopped'].includes(a.state)) { acc = a.text; stopped = a.state === 'stopped'; finish({ shanidar: { route: a.where?.route || kindOf(model), worker_id: a.where?.worker_id, model: a.model || model } }); }
-      else if (stopped || turn.stopped) { stopped = true; finish(null); if (!acc) offerBack(m, text); }
-      else { ans.classList.remove('typing'); ans.innerHTML = (acc ? md(acc) : '') + `<p class="note-warn ended">${ICON('info')}<span>${acc ? 'The connection was lost, so the answer ends here.' : 'The connection was lost before an answer came.'}</span></p>`; where.textContent = shortModel(model); history.pop(); offerBack(m, text); }
+      if (a?.text && ['done', 'stopped'].includes(a.state)) { acc = a.text; stopped = a.state === 'stopped'; const o = { shanidar: { route: a.where?.route || kindOf(model), worker_id: a.where?.worker_id, model: a.model || model } }; finish(o); await keep(a.state, null, o); }
+      else if (stopped || turn.stopped) { stopped = true; finish(null); if (!acc) offerBack(m, text); await keep('stopped'); }
+      else { ans.classList.remove('typing'); ans.innerHTML = (acc ? md(acc) : '') + `<p class="note-warn ended">${ICON('info')}<span>${acc ? 'The connection was lost, so the answer ends here.' : 'The connection was lost before an answer came.'}</span></p>`; where.textContent = shortModel(model); if (turn.box && acc) { history.push({ role: 'assistant', content: acc }); keptFrom(goesTo(model)); await keep('stopped', 'the connection was lost'); } else { history.pop(); offerBack(m, text); await keep('failed', 'the connection was lost'); } }
     }
-    else if (e.name === 'AbortError') {
+    else if (e.name === 'AbortError' || turn.stopped) {      // after Stop the server's last word may come before we hang up
       stopped = true; if (acc && CHAT) CHAT.may = false;
       finish(null); if (!acc) offerBack(m, text);
+      await keep('stopped');
       if (turn.chat && onServer(CHAT)) { const d = await asSaved(turn), a = d?.messages.at(-1); if (turn.left) return; if (a?.text && a.state === 'stopped') { if (acc) history[history.length - 1].content = a.text; else { history.push({ role: 'user', content: text }, { role: 'assistant', content: a.text }); keptFrom(goesTo(model)); } drawAnswer(m, a); } }      // the server may have a few words more
     }
     else { if (raf) cancelAnimationFrame(raf); ans.classList.remove('typing'); note?.remove(); ans.hidden = false; ans.innerHTML = `<p class="err">${esc(memFailed(e) ? memFailText(e, 'model', e.on_your_pc === true || model.startsWith('local/')) : /^worker changed mid-answer/i.test(e.message) ? 'The computer stopped in the middle of the answer. Please ask again.' : /exceeds the available context size/i.test(e.message) ? 'This chat has become too long for this model. Start a new chat, or choose a model that can handle longer ones.' : sentence(e.message))}</p>`; where.textContent = model.split('/').slice(1).join('/') || model; history.pop(); offerBack(m, text);
+      await keep('failed', e.message);
       if (turn.chat && onServer(CHAT)) await asSaved(turn); }
   } finally { if (TURN === turn) { TURN = null; controller = null; setSending(false); } loadChats().catch(() => {}); refreshMe().then(loadTraining).then(() => scrollDown()).catch(() => {}); }      // the line about sharing may have grown and taken room
   /* The line broke, but the server has the question and goes on. What is here stays; the rest comes from there. */
@@ -2292,45 +2405,74 @@ async function restOf(turn, show) {
 }
 /* Opens the chat on the server. One that isn't to be kept must not go on without that: the server would keep the text like any other request. */
 async function openOnServer(turn) {
-  const want = SAVES ? kindNow() : null, c = await api('/chats', { method: 'POST', body: JSON.stringify({ share: want === 'unsaved' ? false : !keepOut, ...(want ? { mode: want } : {}) }) }).catch(() => null);
+  const want = SAVES ? kindNow() : null, not = ['unsaved', 'browser'].includes(want), c = await api('/chats', { method: 'POST', body: JSON.stringify({ share: not ? false : !keepOut, ...(want ? { mode: want } : {}) }) }).catch(() => null);
   if (turn.left) return;
-  if (want === 'unsaved' && c?.mode !== 'unsaved') throw new Error('The server couldn’t start a chat that isn’t saved, so nothing was sent. Try again, or choose another place for this chat.');
+  if (not && c?.mode !== want) throw new Error('The server couldn’t start a chat that it doesn’t save, so nothing was sent. Try again, or choose another place for this chat.');
+  if (want === 'browser') {
+    turn.chat = c.id; if (CHAT) { CHAT.server = c.id; return; }
+    CHAT = { id: 'b-' + [...crypto.getRandomValues(new Uint8Array(12))].map(x => x.toString(16).padStart(2, '0')).join(''), kind: want, server: c.id, may: false, shared: 0, length: 0 };
+    navigator.storage?.persist?.().catch(() => {}); renderTraining(); return;      // asks the browser not to clear it; it may say no, and on plain http it can't be asked
+  }
   if (want === 'unsaved' && CHAT) { CHAT.id = turn.chat = c.id; return; }
-  CHAT = c ? { id: c.id, may: want === 'unsaved' ? false : c.may_be_shared, shared: 0, length: c.length ?? 0, kind: want || undefined } : SAVES ? false : null;
+  CHAT = c ? { id: c.id, may: not ? false : c.may_be_shared, shared: 0, length: c.length ?? 0, kind: want || undefined } : SAVES ? false : null;
   if (c) { turn.chat = c.id; if (onServer(CHAT)) nameChat(c.id); }
   renderTraining();
+}
+/* A chat kept in this browser: the question is stored before it is sent, the answer once a second and at its end. */
+async function beginHere(turn, question, model, soFar) {
+  const first = !CHAT.stored;
+  try { turn.n = await BOX.begin(CHAT, question, model); }
+  catch (e) { if (e.kind) throw e; throw new Error((e.name === 'QuotaExceededError' ? 'This browser has no room left' : 'This browser couldn’t store your question') + ', so nothing was sent.'); }
+  turn.box = CHAT.id; if (turn.left) { keepHere(turn, { text: null, state: 'stopped' }); return; }
+  if (first) nameChat(CHAT.id);
+  turn.beat = setInterval(() => BOX.write(turn.box, turn.n, { text: soFar() || null }).catch(() => {}), 1000);
+}
+async function keepHere(turn, what, m) {
+  clearInterval(turn.beat); if (!turn.box || turn.ended) return; turn.ended = true;
+  try { const n = await BOX.write(turn.box, turn.n, what); if (n != null && CHAT && CHAT.id === turn.box) CHAT.length = n; }
+  catch (e) {
+    turn.ended = false; if (turn.left || !m) return;
+    m.nextElementSibling?.matches('.not-kept') && m.nextElementSibling.remove();
+    const p = document.createElement('div'); p.className = 'note-warn cut not-kept'; p.setAttribute('role', 'alert'); p.innerHTML = `${ICON('info')}<span>${e.name === 'QuotaExceededError' ? 'This browser has no room left.' : 'This browser couldn’t store the answer.'} This chat is complete only until you close the page.</span><button class="btn sm" type="button">Try again</button><button class="btn sm" type="button">Copy the chat</button>`;
+    const [again, copy] = p.querySelectorAll('button'); again.onclick = () => { p.remove(); keepHere(turn, what, m); }; copy.onclick = () => copyText(history.map(x => (x.role === 'user' ? 'You: ' : 'Answer: ') + x.content).join('\n\n'), copy);
+    m.after(p); p.scrollIntoView({ block: 'nearest' });      // it must be seen, also by someone who has scrolled up
+  }
 }
 /* Chat with a Knowledge collection: one question per call (no memory of earlier questions yet) */
 let knChatN = 0;
 async function sendKnowledge(id, text, m, ans, where, t0) {
   const name = ($('#model').selectedOptions[0]?.textContent || '').replace(/^Knowledge: /, '') || 'your documents';
   where.textContent = 'Looking through your documents…';
-  const turn = TURN = { ctl: new AbortController(), chat: CHAT ? CHAT.id : null, saved: false }; controller = turn.ctl; setSending(true);
+  const turn = TURN = { ctl: new AbortController(), chat: serverId(CHAT), saved: false }; controller = turn.ctl; setSending(true);
+  turn.onLeave = () => keepHere(turn, { text: null, state: 'stopped' });
   try {
-    if (!CHAT && SAVES && KIND === 'unsaved') { await openOnServer(turn); if (turn.left) return; if (turn.stopped) throw new DOMException('', 'AbortError'); }
+    if (SAVES && kindNow() !== 'saved' && !serverId(CHAT)) { await openOnServer(turn); if (turn.left) return; if (turn.stopped) throw new DOMException('', 'AbortError'); }
     const chat = CHAT || null;
+    if (kindNow() === 'browser') await beginHere(turn, text, 'knowledge:' + id, () => '');
     const d = await withChat(turn, async () => {
     const r = await fetch(`/knowledge/${id}/ask`, { method: 'POST', signal: turn.ctl.signal, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY, ...(SAVES ? chatHeaders(CHAT || null) : {}) }, body: JSON.stringify({ question: text }) });
     if (r.status === 401) { showAuth(true); throw new Error('Please sign in'); }
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw Object.assign(new Error(d.error?.message || (typeof d.detail === 'string' ? d.detail : 'Request failed (' + r.status + ')')), { kind: r.headers.get('X-Shanidar-Error') });
     return d; }); if (turn.left) return;
-    if (chat && d.chat) chat.length = d.chat.length;
+    if (onServer(chat) && d.chat) chat.length = d.chat.length;
     ans.classList.remove('typing'); ans.innerHTML = knAnswerHTML(d, 'c' + (++knChatN));
     history.push({ role: 'assistant', content: d.answer || '' }); keptFrom('documents');
     if (CHAT) CHAT.may = false; else keepOut = true;
+    await keepHere(turn, { text: d.answer || null, state: d.answer ? 'done' : 'failed', model: d.model || 'knowledge:' + id, route: 'documents', sources: (d.citations || []).map(c => [c.n, c.file, c.loc]) }, m);
     renderTraining();
     const by = d.model ? (d.model.split('/').slice(1).join('/') || d.model) : '';
     m.querySelector('.msg-meta').innerHTML = `<span>${esc(['Knowledge: ' + name, by, ((performance.now() - t0) / 1000).toFixed(1) + ' s'].filter(Boolean).join(' · '))}</span><span class="faint">Answers come only from your documents. Each question is answered on its own.</span>`;
   } catch (e) {
     if (turn.left || wentOn(e, m, text)) return;
+    keepHere(turn, { text: null, state: e.name === 'AbortError' ? 'stopped' : 'failed', error: e.name === 'AbortError' ? null : e.message });
     ans.classList.remove('typing');
     ans.innerHTML = e.name === 'AbortError' ? '<p class="faint">Stopped.</p>' : `<p class="err">${esc(/nothing indexed/i.test(e.message) ? 'Shanidar hasn’t read any of these files yet. Open Knowledge and read the files first.' : sentence(e.message))}</p>`;
     history.pop(); where.textContent = 'Knowledge: ' + name; offerBack(m, text);
   } finally { if (TURN === turn) { TURN = null; controller = null; setSending(false); } scrollDown(); refreshMe().catch(() => {}); }
 }
 inner.addEventListener('click', e => { const b = e.target.closest('[data-copy-code]'); if (b) copyText(b.closest('pre').querySelector('code').textContent, b); });
-const chatHeaders = chat => chat ? { 'X-Shanidar-Chat': chat.id, ...(onServer(chat) ? { 'X-Shanidar-Chat-Length': String(chat.length ?? 0) } : {}) } : {};
+const chatHeaders = chat => serverId(chat) ? { 'X-Shanidar-Chat': serverId(chat), ...(onServer(chat) ? { 'X-Shanidar-Chat-Length': String(chat.length ?? 0) } : {}) } : {};
 async function gatewayChat(model, messages, onText, signal, chat, onStatus) {
   const r = await fetch('/v1/chat/completions', { method: 'POST', signal,
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY, 'X-Shanidar-Status': '1', ...chatHeaders(chat) },
@@ -2339,10 +2481,10 @@ async function gatewayChat(model, messages, onText, signal, chat, onStatus) {
   if (!r.ok) { const d = await r.json().catch(() => ({})); throw Object.assign(new Error(d.error?.message || (typeof d.detail === 'string' ? d.detail : '') || 'Request failed (' + r.status + ')'), { kind: d.error?.type }); }
   const out = { route: r.headers.get('X-Shanidar-Route'), fallback: r.headers.get('X-Shanidar-Fallback'), model: r.headers.get('X-Shanidar-Model') };
   const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buf = '';
+  let buf = '', whole = false;
   for (;;) {
     const { value, done } = await reader.read();
-    if (done) return out;
+    if (done) { if (whole) return out; throw new TypeError('the answer ended too early'); }      // a broken line: some browsers (WebKit) call that a normal end
     buf += value;
     let i;
     while ((i = buf.indexOf('\n')) >= 0) {
@@ -2354,6 +2496,7 @@ async function gatewayChat(model, messages, onText, signal, chat, onStatus) {
       if (c.error) throw Object.assign(new Error([c.error.message, c.error].find(x => typeof x === 'string' && x.trim()) || 'The computer running this model reported an error.'), { inStream: true, error_code: c.error.code, memory_stops: c.error.memory_stops, on_your_pc: c.error.on_your_pc });
       if (c.shanidar_status) onStatus?.(c.shanidar_status);
       const piece = c.choices?.[0]?.delta?.content;
+      if (c.choices?.[0]?.finish_reason) whole = true;
       if (c.choices?.[0]?.finish_reason === 'length') out.cut = true;
       if (piece) onText(piece);
       if (c.usage) out.usage = c.usage;
@@ -2391,7 +2534,7 @@ addEventListener('resize', () => { if (view === 'chat') autosize(); });
 $('#prompt').addEventListener('input', autosize);
 $('#prompt').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!controller) send(); } });
 $('#send').onclick = () => send();
-$('#newchat').onclick = () => { if (SAVES && atRisk()) askLeave(() => { newChat(); $('#prompt').focus(); }); else { if (onServer(CHAT)) location.hash = 'chat'; else newChat(); $('#prompt').focus(); } };
+$('#newchat').onclick = () => { if (SAVES && atRisk()) askLeave(() => { newChat(); $('#prompt').focus(); }); else { if (hasAddress(CHAT)) location.hash = 'chat'; else newChat(); $('#prompt').focus(); } };
 welcome();
 
 /* knowledge: ask questions about your own documents, answers with sources */
