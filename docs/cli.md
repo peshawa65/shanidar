@@ -37,6 +37,8 @@ That's all. You need no account, no key and no server: it uses a model on this P
 - **No model yet?** It shows two or three that fit your PC, with their sizes. You choose one, or "Not now".
 - **It asks once for each folder** whether it may work there, and remembers the answer. If you say no, it only chats. Change it any time with
   `/trust` and `/trust off`.
+- **Another model, any time:** type `/model`. It shows the models on this PC, those that could be downloaded and fit it, and takes any other from Hugging Face. Esc stops a
+  download; the part that is here is kept. `/model NAME` takes that one, and asks before it downloads it.
 - **Some models can only chat**, gemma3:4b for example. It says so, offers one that can work with files, and lets you go on chatting.
 - **In a system folder, at the top of a drive or in your home folder** it only chats too: a project is a folder further down.
 - **As administrator** it warns you, because a command you allow then has full rights over the PC.

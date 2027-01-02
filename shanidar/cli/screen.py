@@ -161,6 +161,11 @@ class Live(code.UI):
         self._esc = False
         return self.look.working(label, stop if can_stop else None)
 
+    def progress(self, text: str) -> None:
+        work = self.look._work
+        if work and text:
+            work.label = look.short(text, max(10, self.look.columns - 30))
+
     def stopped(self) -> bool:
         esc, self._esc = self._esc, False
         return esc

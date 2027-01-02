@@ -155,8 +155,8 @@ def test_in_a_system_folder_it_only_talks(pc, monkeypatch):
     install(CODER, caps=("completion", "tools"))
     monkeypatch.chdir(Path.home())
     monkeypatch.setattr(start, "as_administrator", lambda: True)
-    out, ended = go(monkeypatch, "hello\n/exit\n")
-    assert "This is your home folder, so I only chat here and don't touch files." in out and "opened this window as administrator" in out and "cd " in out
+    out, ended = go(monkeypatch, "1\nhello\n/exit\n")
+    assert "This is your home folder, so I only chat here and don't touch files." in out and "opened this window as administrator" in out and "\n  cd my-project\n" in out
     assert "May I work" not in out and "Hello from" in out and not ended
 
 
@@ -174,7 +174,7 @@ def test_a_model_that_is_missing_or_unknown(pc, monkeypatch):
     out, ended = go(monkeypatch, "", "code", "--model", "model")
     assert ended == 1 and "I don't know a model called 'model'" in out and SMALL in out and "gemma3:4b" in out
     out, _ = go(monkeypatch, "/model nope\n/model " + SMALL + "\n/exit\n")
-    assert f"Using {CODER}" in out and "nope can't be used here" in out and f"model: local/{SMALL}" in out
+    assert f"Using {CODER}" in out and "I don't know a model called 'nope'" in out and f"model: local/{SMALL}" in out
     assert f"Using {SMALL}" in go(monkeypatch, "/exit\n")[0]                                               # the last one is remembered
 
 
@@ -421,7 +421,7 @@ def test_only_gemma_is_here(pc, monkeypatch):
     assert "gemma3:4b on this PC can chat, but it can't work with files. For that I need one of these." in out and f"1  {CODER}" in out
     assert "4  Only chat, with gemma3:4b" in out and "Hello from" in out and not ended and not start.pulled and "I need an AI model first" not in out
     out, _ = go(monkeypatch, "/exit\n")                                                                  # it isn't asked again, but said
-    assert "Number (" not in out and "can't work with files. For that, download another one: shanidar pull " + CODER in out
+    assert "Number (" not in out and "can't work with files. For that, download another one: type /model" in out
     install(CODER, caps=("completion", "tools"))
     out, _ = go(monkeypatch, "/exit\n")
     assert f"Using {CODER}" in out and "can't work with files" not in out
@@ -485,7 +485,7 @@ def test_trust_never_opens_a_system_folder(pc, monkeypatch):
     install(CODER, caps=("completion", "tools"))
     monkeypatch.chdir(Path.home())
     sent = sends(monkeypatch)
-    out, _ = go(monkeypatch, "/trust\ny\nhi\n/exit\n")
+    out, _ = go(monkeypatch, "1\n/trust\nhi\n/exit\n")
     assert "I can't work here: this is your home folder" in out and not start.trusted(Path.home()) and all("tools" not in s for s in sent)
 
 

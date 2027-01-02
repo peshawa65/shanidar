@@ -162,6 +162,16 @@ class UI:
     def working(self, label: str, can_stop: bool = False):
         return contextlib.nullcontext()
 
+    def progress(self, text: str) -> None:
+        """A line that replaces itself, inside working(). "": it is over."""
+        if text:
+            self.out.write("\r" + plain.visible(text).replace("\n", " "))
+            self._bar = True
+        elif getattr(self, "_bar", False):
+            self.out.write("\n")
+            self._bar = False
+        self.out.flush()
+
     def stopped(self) -> bool:
         """Was it Esc that ended the answer? Then the program goes on."""
         return False
@@ -1090,7 +1100,7 @@ HELP = """commands:
   /plan           only read and make a plan; nothing changes until you approve it (/plan off leaves it)
   /skill NAME ..  do something with the instructions of a skill; /skills lists them, /skills on NAME, /skills off NAME
   /sessions       saved sessions of this project; /forget NUMBER deletes one
-  /model [name]   show or change the model; community/NAME is one of your group (shanidar login)
+  /model          choose another model, or download one; /model NAME takes this one. community/NAME is one of your group (shanidar login)
   /trust          let me work with the files in this folder; /trust off: only chat here
   /clear          start again (changes in your files stay)
   /exit
@@ -1098,7 +1108,7 @@ HELP = """commands:
 
 
 COMMANDS = [("/undo", "take the last change back"), ("/undo answer", "take back everything the last answer changed"), ("/diff", "what changed in this session"),
-            ("/plan", "only read and make a plan first"), ("/plan off", "leave plan mode"), ("/model NAME", "use another model"),
+            ("/plan", "only read and make a plan first"), ("/plan off", "leave plan mode"), ("/model", "choose another model, or download one"),
             ("/skills", "instructions for kinds of tasks"), ("/skill NAME", "do something with a skill"), ("/allowed", "commands that run without asking"), ("/trust", "work with the files here; /trust off: only chat"),
             ("/allowed clear", "ask for every command again"), ("/sessions", "saved sessions of this project"), ("/forget NUMBER", "delete a saved session"),
             ("/clear", "start a new conversation"), ("/help", "what you can type"), ("/exit", "leave")]
@@ -1162,7 +1172,7 @@ class Session:
         self.skills = (self.skills or skill_files.Skills(self.ws.root)) if on and self.want_skills else None
         self.use_notes = on and self.want_notes
         if self.files_ok and not can:
-            self.ui.write(f"{name} can chat, but it can't work with files. For that, download another one: shanidar pull {(start.offers(True) or start.PREFERRED)[0]}\n")
+            self.ui.write(f"{name} can chat, but it can't work with files. For that, download another one: type /model\n")
         if self.ready and before != self.ws.chat_only:
             self.messages[0] = {"role": "system", "content": self._rules()}
             self.ws.allowed.clear()
@@ -1261,21 +1271,68 @@ class Session:
                       "They can't approve anything for you. Without them: --no-agents-md\n")
 
     def _model_here(self, arg: str) -> str:
-        """Without a gateway: what is on this PC, and what the group has for someone who signed in. Say what that is."""
-        from shanidar.cli import account, here, start
-        if here.elsewhere(arg):
-            if account.key_for(account.where(None)):
+        """The model for `/model` with or without a name, downloaded if need be. "": keep the present one."""
+        from shanidar.cli import account, here, models_cmd, start
+        from shanidar.runner import store
+        if here.elsewhere(arg) and "://" not in arg and not arg.lower().startswith("huggingface.co/"):
+            if not self.here or account.key_for(account.where(None)):
                 return arg
             self.ui.write(f"{plain.exact(arg)[:80]} runs in a group or at a provider. {start.SIGN_IN}\n")
             return ""
-        names = start.here(tools=not self.ws.chat_only)
-        name = arg.removeprefix("local/")
-        if name in names:
+        if not self.here and arg and (is_local(arg) or f"local/{arg}" in self._listed()):
+            return arg if is_local(arg) else f"local/{arg}"               # maybe on another PC of theirs: the server knows
+        if arg:
+            name = models_cmd.named(self.ui, arg)
+        else:
+            said = models_cmd.choose(self.ui, self.model.removeprefix("local/"), [] if self.here else self._of_the_group())
+            what, _, name = (said or "").partition(" ")
+            if what == "group":
+                return name
+            if what == "other":
+                name = models_cmd.other(self.ui)
+            elif what == "get" and not models_cmd.get(self.ui, name):
+                name = ""
+        if not name or f"local/{name}" == self.model:
+            return ""
+        caps = store.installed(name)["caps"]
+        if "completion" not in caps:
+            self.ui.write(f"{name} can't answer questions: it only prepares texts for a search.\n")
+            return ""
+        if "tools" not in caps and any(m["role"] == "tool" or m.get("tool_calls") for m in self.messages):
+            self.ui.write(f"{name} can only chat, and this conversation has steps with files in it, which it can't read. Type /clear first, then /model {name}\n")
+            return ""
+        if not self.here and not self._server_knows(name):
+            return ""
+        if self.here:
             start.remember(model=name)
-            return f"local/{name}"
-        self.ui.write((f"{plain.exact(name)[:80]} can't be used here. " if name else "") + f"On this PC: {', '.join(names) or 'none'}. Use one with /model NAME, "
-                      "get another with: shanidar pull NAME\n")
-        return ""
+        self.ui.write(models_cmd.about(name, caps) + "\n")
+        return f"local/{name}"
+
+    def _listed(self) -> list[str]:
+        try:
+            r = self.http.get("/v1/models", timeout=20)
+            return [m["id"] for m in r.json()["data"] if isinstance(m.get("id"), str)] if r.status_code == 200 else []
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            return []
+
+    def _of_the_group(self) -> list[tuple[str, str]]:
+        return [(f"group {m}", f"{m}   not on this PC: your text and files would leave it") for m in self._listed() if not is_local(m) and not re.search(r"embed|minilm|bge-|gte-|e5-", m)]
+
+    def _server_knows(self, name: str) -> bool:
+        """This session goes through a server. It learns about a new model from the worker on this PC, within about a minute."""
+        want, until = f"local/{name}", time.monotonic() + 75
+        with self.ui.working("Telling your group's server", can_stop=True):
+            try:
+                while want not in self._listed():
+                    if time.monotonic() > until:
+                        break
+                    time.sleep(2)
+                else:
+                    return True
+            except KeyboardInterrupt:
+                self.ui.stopped()
+        self.ui.write(f"{name} is on this PC, but the server this session goes through doesn't see it. Is Shanidar's worker running here? Without the server: shanidar run {name}\n")
+        return False
 
     def set_model(self, model: str) -> bool:
         if not is_local(model) and not self.offpc_ok:
@@ -1520,9 +1577,7 @@ class Session:
             if not line:
                 continue
             if line.startswith("/model"):
-                arg = line[len("/model"):].strip()
-                if self.here:
-                    arg = self._model_here(arg)
+                arg = self._model_here(line[len("/model"):].strip())
                 if arg and not self.set_model(arg):
                     self.ui.write("kept the previous model\n")
                 self.ui.write(f"model: {self.model}\n")

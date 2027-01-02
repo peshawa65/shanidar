@@ -3,6 +3,7 @@
 Without a terminal (a pipe, a script) nothing is ever asked: there is one sentence that says what to do, and the program ends with an error."""
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -93,8 +94,9 @@ def trust(root: Path, files: bool) -> None:
 def may_use_files(ui, root: Path) -> bool:
     """For a person at a terminal. False: chat only."""
     if why := not_a_project(root):
-        ui.write(f"{why[:1].upper()}{why[1:]}, so I only chat here and don't touch files.\nTo work on a project, go to its folder and type shanidar there. For example: cd "
-                 f"{Path.home() / 'my-project'}\n")
+        if root == Path.home():
+            return in_the_home_folder(ui, root)
+        ui.write(f"{why[:1].upper()}{why[1:]}, so I only chat here and don't touch files.\nTo work on a project, go to its folder first:\n\n  cd {Path.home() / 'my-project'}\n  shanidar\n")
         return False
     if trusted(root):
         return True
@@ -107,6 +109,43 @@ def may_use_files(ui, root: Path) -> bool:
     if said == "yes":
         return True
     ui.write("All right, I only chat and don't touch files here. If you change your mind, type /trust\n")
+    return False
+
+
+def typed(name: str) -> str:
+    """As it must be typed after cd: with a space only in quotation marks (PowerShell, macOS, Linux)."""
+    return f'"{plain.exact(name)}"' if " " in name else plain.exact(name)
+
+
+def in_the_home_folder(ui, home: Path) -> bool:
+    """Most people open a terminal and are here. True: there is a project folder now, and we are in it."""
+    said = ui.choose("\nThis is your home folder, so I only chat here and don't touch files. What would you like?",
+                     [("no", "Only chat"), ("new", "Make a folder for a project, and work there")], default="no")
+    if said != "new":
+        ui.write("If you have a project already, go to its folder first:\n\n  cd my-project\n  shanidar\n")
+        return False
+    for _ in range(5):
+        name = (ui.readline("Name of the new folder (Enter: none): ") or "").strip()
+        if not name:
+            break
+        if re.search(r'[\\/:*?"<>|\x00-\x1f]', name) or name.startswith((".", "~", "-")) or name.endswith(".") or len(name) > 80 \
+                or re.fullmatch(r"(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?", name):
+            ui.write("That can't be the name of a folder. Letters, numbers, spaces and - are fine.\n")
+            continue
+        p = home / name
+        try:
+            p.mkdir()
+        except FileExistsError:
+            ui.write(f"{plain.exact(name)} is there already. To work in it:\n\n  cd {typed(name)}\n  shanidar\n")
+            continue
+        except OSError as e:
+            ui.write(f"The folder couldn't be made: {e.strerror or e}\n")
+            continue
+        os.chdir(p)
+        trust(p.resolve(), True)                                # just made, and empty: nothing in it can be someone else's
+        ui.write(f"Made {plain.exact(str(p))}. I work there now. Next time:\n\n  cd {typed(name)}\n  shanidar\n")
+        return True
+    ui.write("All right, I only chat here.\n")
     return False
 
 
