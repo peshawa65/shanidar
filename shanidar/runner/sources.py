@@ -8,12 +8,11 @@ What "checked" means here. A matching SHA-256 proves the file is the one its pub
 publisher is honest, and a hostile GGUF file can attack the program that opens it. So whatever the checksum says, a
 model from outside the catalogue only runs inside the OS sandbox (store.is_pinned, engine.Engine._start).
 """
-import ipaddress
 import json
 import re
 import secrets
 import shutil
-import socket
+import socket  # noqa: F401  (the tests reach it here; publicnet.py uses it)
 import ssl
 import time
 from dataclasses import dataclass
@@ -24,6 +23,8 @@ import certifi
 import httpcore
 import httpx
 
+from shanidar import publicnet
+from shanidar.publicnet import is_public  # noqa: F401
 from shanidar.runner import catalog, gguf
 
 HF_HOSTS = ("hf.co", "huggingface.co", "www.huggingface.co")
@@ -163,47 +164,8 @@ class PrivateAddress(SourceError):
     """The link leads into a private network. Only the PC's owner, typing the link on that PC, may allow it."""
 
 
-def is_public(address: str) -> bool:
-    """False for loopback, home and office networks, link-local, Tailscale/CGNAT (100.64.0.0/10), and for IPv6
-    addresses that only wrap such an IPv4 one."""
-    ip = ipaddress.ip_address(address.split("%")[0])
-    if ip.version == 6:
-        inside = [ip.ipv4_mapped, ip.sixtofour, *(ip.teredo or ())]
-        if ip in ipaddress.ip_network("64:ff9b::/96"):
-            inside.append(ipaddress.ip_address(int(ip) & 0xFFFFFFFF))
-        if any(v4 is not None and not v4.is_global for v4 in inside):
-            return False
-        if ip.ipv4_mapped is not None:
-            return True                       # its IPv4 address is public
-    return ip.is_global and not ip.is_multicast
-
-
-class _PublicOnly(httpcore.NetworkBackend):
-    """Resolves a name once, checks every address, and connects to the very address it checked. So neither a redirect
-    nor a name that changes its answer in between can lead into the private network."""
-
-    def __init__(self):
-        self.real = httpcore.SyncBackend()
-
-    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
-        try:
-            found = list(dict.fromkeys(i[4][0] for i in socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)))
-        except OSError:
-            raise SourceError(f"{host} can't be found. Check the link and your internet connection") from None
-        if not found or not all(is_public(a) for a in found):
-            raise PrivateAddress(f"{host} is an address inside a private network, so the link isn't followed")
-        for i, address in enumerate(found):
-            try:
-                return self.real.connect_tcp(address, port, timeout, local_address, socket_options)
-            except httpcore.ConnectError:
-                if i == len(found) - 1:
-                    raise
-
-    def connect_unix_socket(self, *a, **k):
-        raise SourceError("that link is not valid")
-
-    def sleep(self, seconds):
-        self.real.sleep(seconds)
+class _PublicOnly(publicnet.PublicOnly):
+    refused, private = SourceError, PrivateAddress
 
 
 def _https_only(request: httpx.Request) -> None:           # runs before every request, redirects included
