@@ -33,7 +33,8 @@ NOTICES = {1: {
     "lead": "Sharing is on. You can turn it off here, or at any time next to the message box.",
     "points": [
         ["Shared", "your new chats on this page with community models, both what you write and the answers."],
-        ["Never shared", "earlier chats, your files, answers about your documents, agent tasks, plugins, the coding assistant, and chats "
+        ["Never shared", "earlier chats, your files, answers about your documents, agent tasks, plugins, the coding assistant, chats "
+                         "from the moment the web was asked for, and chats "
                          "on your own PC or with your own API key."],
         ["Keep private things out", "no passwords, addresses or anything about other people, please."],
         ["Nothing is used yet", "For now, a shared chat only gets a mark in this group's own database. It isn't sent anywhere, and nothing is "

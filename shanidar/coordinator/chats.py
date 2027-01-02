@@ -68,6 +68,8 @@ def init(conn) -> None:
                       "goes_on": "INTEGER NOT NULL DEFAULT 0",               # 1: the answer is finished also when the page is closed
                       "documents": "INTEGER NOT NULL DEFAULT 0"}.items():    # 1: it contains parts of documents (websearch.py)
         add_column(conn, "chats", col, decl)
+    add_column(conn, "chat_messages", "web", "TEXT")                         # of an answer: search words and pages (webchat.kept)
+    add_column(conn, "chat_turns", "helps", "INTEGER NOT NULL DEFAULT 0")    # 1: a job that only made search words
     add_column(conn, "chat_turns", "moved", "INTEGER NOT NULL DEFAULT 0")    # 1: the chat has the text, the job may be cleared. 2: it is
     conn.execute("CREATE INDEX IF NOT EXISTS chat_turns_moved ON chat_turns(moved) WHERE moved < 2")
     conn.execute("CREATE INDEX IF NOT EXISTS chats_not_kept ON chats(id) WHERE kind != 'saved'")
@@ -91,6 +93,7 @@ class Turn:
     def __init__(self, chat: str, n: int, question: str | None, left_out: list[str], goes_on: bool):
         self.chat, self.n, self.question, self.left_out, self.goes_on, self.job = chat, n, question, left_out, goes_on, None
         self.brief, self.model = False, None                 # brief: this chat isn't kept (brief.py)
+        self.asked, self.web = False, None                   # somebody has been asked (attach). web: what was searched and read for it, as JSON will have it
         self.replaces = False                                # the turn before this one goes as soon as somebody is asked (attach)
 
 
@@ -167,11 +170,30 @@ def attach(conn, turn: Turn, job_id: int | None, model: str, kind: str) -> None:
         n -= 2
     conn.execute("UPDATE chat_messages SET text = ?, left_out = ?, state = ?, model = ?, route = ? WHERE chat_id = ? AND n = ?",
                  (turn.question, json.dumps(turn.left_out) if turn.left_out else None, "done" if turn.question is not None else "not_saved", model, kind, turn.chat, n))
-    if not conn.execute("UPDATE chat_messages SET job_id = ?, model = ?, route = ? WHERE chat_id = ? AND n = ?", (job_id, model, kind, turn.chat, n + 1)).rowcount:
+    if not conn.execute("UPDATE chat_messages SET job_id = ?, model = ?, route = ?, web = ? WHERE chat_id = ? AND n = ?",
+                        (job_id, model, kind, json.dumps(turn.web, ensure_ascii=False) if turn.web else None, turn.chat, n + 1)).rowcount:
         raise Refused(404, "chat_gone", "this chat was deleted")
     conn.execute("UPDATE chats SET updated_at = ?, model = ?, auto_title = COALESCE(auto_title, ?) WHERE id = ?",
                  (now(), model, _title(turn.question), turn.chat))
-    turn.n, turn.replaces = n, False
+    turn.n, turn.replaces, turn.asked = n, False, True
+
+
+def hold(conn, turn: Turn, model: str, kind: str) -> None:
+    """It takes a while until somebody is asked, because the web is searched first: the question is stored already, so that a restart doesn't lose it."""
+    if not turn.replaces:
+        conn.execute("UPDATE chat_messages SET text = ?, state = 'done', model = ?, route = ? WHERE chat_id = ? AND n = ? AND state = 'writing'", (turn.question, model, kind, turn.chat, turn.n))
+
+
+def no_answer(conn, turn: Turn, model: str, kind: str, state: str, error: str | None) -> None:
+    """Nobody could be asked, or it was stopped before. The question stays, without an answer; if it was to replace one, that one stays instead."""
+    if turn.replaces:
+        drop(conn, turn)
+        return
+    if not turn.asked:
+        with tx(conn):
+            attach(conn, turn, None, model, kind)
+    if turn.job is None:                                     # a job has its own end
+        heard_all(conn, turn, None, False, state, error)
 
 
 def not_saved(conn, turn: Turn, model: str, kind: str) -> None:
@@ -425,11 +447,13 @@ def messages(conn, cid: str, streams: dict) -> list[dict]:
     out = []
     for m in conn.execute("SELECT * FROM chat_messages WHERE chat_id = ? ORDER BY n", (cid,)):
         text = m["text"]
+        web = json.loads(m["web"]) if m["web"] else None
         if m["state"] == "writing":
             text = (streams.get(m["job_id"] or (cid, m["n"] - 1)) or {}).get("text", "")
+            web = web or (streams.get((cid, "web")) or {}).get("web") if m["role"] == "assistant" else None        # it searches at this moment
         out.append({"role": m["role"], "text": text, "state": m["state"], "model": m["model"], "at": m["at"], "error": m["error"],
                     "left_out": json.loads(m["left_out"]) if m["left_out"] else [],
-                    "where": {"route": m["route"], "worker_id": m["worker_id"]} if m["role"] == "assistant" and m["route"] else None})
+                    "where": {"route": m["route"], "worker_id": m["worker_id"]} if m["role"] == "assistant" and m["route"] else None, **({"web": web} if web else {})})
     return out
 
 
@@ -543,6 +567,7 @@ def register(app: FastAPI) -> None:
         out = training.delete_chat(conn, storage, user["id"], cid)
         cut(request.app.state, cid)
         request.app.state.streams.pop((cid, 0), None)
+        request.app.state.streams.pop((cid, "web"), None)
         return out
 
     @app.delete("/chats")

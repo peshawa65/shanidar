@@ -1,4 +1,4 @@
-"""What a request may ask of the web, and what it may not. The search itself isn't here yet: service() says so, and then a request that asks for it is refused.
+"""What a request may ask of the web, and what it may not. The search itself is in webchat.py. SHANIDAR_WEB=off switches it off for the whole group.
 
 In a request to /v1/chat/completions (none of it is passed on to a provider):
   web            true: search with words made from what the person typed. {"words": "..."}: with exactly these, which they saw and approved
@@ -9,7 +9,10 @@ Two rules hold from the moment the web is asked for, before anything is looked a
   * nothing that follows in this chat is shared for training (training.no_more). Also if nothing was found, it was stopped, or there is no search here at all
   * a chat with parts of documents searches only with approved words, and a Knowledge collection never does: search words could carry something out of them
 """
+import os
+
 from shanidar.coordinator import training
+from shanidar.web import library
 
 MAX_WORDS = 300                              # characters
 KINDS = ("text", "image_url", "input_audio")      # parts of a message that are no documents. Search words are only made from typed text
@@ -26,8 +29,9 @@ def not_with_knowledge() -> Refused:
 
 
 def service() -> dict | None:
-    """Which search service this server uses, for the page. None: there is none."""
-    return None
+    """Which search service this server uses, for the page. `left`: how many searches are left, None without a limit. `general`: is it the whole web?
+    None: there is none."""
+    return None if os.environ.get("SHANIDAR_WEB", "").lower() in ("off", "0", "no") else {"name": library.NAME, "left": None, "general": library.GENERAL}
 
 
 def take(body: dict) -> tuple[object, bool]:

@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from shanidar import config
-from shanidar.coordinator import access, anthropic_api, auth, brief, chats, groups, jobs, providers, scheduler, training, waiting, websearch
+from shanidar.coordinator import access, anthropic_api, auth, brief, chats, groups, jobs, providers, scheduler, training, waiting, webchat, websearch
 from shanidar.coordinator.db import now, row, tx
 
 # Generation options passed through to Ollama on local/community routes (OpenAI name -> Ollama name).
@@ -156,8 +156,16 @@ def community_chats_today(conn, user_id: int) -> int:
     """Free-tier usage: community chat jobs in the last 24 h (local runs and re-runs don't count)."""
     return conn.execute(
         "SELECT COUNT(*) FROM jobs WHERE user_id = ? AND type = 'chat' AND created_at > ?"
-        " AND verifies_job_id IS NULL AND json_extract(requirements, '$.owner_only') IS NULL",
+        " AND verifies_job_id IS NULL AND json_extract(requirements, '$.owner_only') IS NULL AND json_extract(requirements, '$.helps') IS NULL",
         (user_id, now() - 86400)).fetchone()[0]
+
+
+def check_free_words(conn, user: dict) -> None:
+    """Making search words isn't counted as a chat (one question with the web is one chat). So that nobody chats that way, there is an end to it too."""
+    n = conn.execute("SELECT COUNT(*) FROM jobs WHERE user_id = ? AND type = 'chat' AND created_at > ? AND json_extract(requirements, '$.helps') IS NOT NULL",
+                     (user["id"], now() - 86400)).fetchone()[0]
+    if not user["is_admin"] and n >= 4 * config.FREE_CHATS_PER_DAY:
+        raise HTTPException(429, "too many search words were asked for today")
 
 
 def check_free_quota(conn, user: dict) -> None:
@@ -446,7 +454,8 @@ def register(app: FastAPI) -> None:
         try:
             chain, wait_s = fallback_chain(conn, user, model_id, body)
             if web is not None and (cid or not training.names_a_chat(request)):
-                websearch.allowed(conn, cid, web, documents, chain)
+                words = websearch.allowed(conn, cid, web, documents, chain)
+                webchat.check(conn, user, body, chain)
         except ValueError as e:
             return _oai_error(400, str(e))
         except websearch.Refused as e:
@@ -460,7 +469,10 @@ def register(app: FastAPI) -> None:
             return _oai_error(404, "this chat is gone: open a new one", "chat_gone")
         request.state.turn = turn
         try:
-            res = await _first_that_answers(request, user, body, chain, wait_s)
+            if web is not None:
+                res = await webchat.answer(request, user, body, chain, words, lambda b: _first_that_answers(request, user, b, chain, wait_s))
+            else:
+                res = await _first_that_answers(request, user, body, chain, wait_s)
         except chats.Refused as e:               # the chat was deleted at this moment: nothing was asked
             return _oai_error(e.status, str(e), e.kind)
         except BaseException:
@@ -485,6 +497,7 @@ def register(app: FastAPI) -> None:
                 continue
             return res
 
+    webchat.register(app)  # /web/words
     anthropic_api.register(app, chat_completions)  # /v1/messages: Anthropic-format adapter over this gateway
 
     @app.post("/v1/embeddings")
@@ -672,7 +685,7 @@ def register(app: FastAPI) -> None:
         With wait_s (a fallback exists), a job no worker picks up within wait_s is cancelled -> Skip."""
         conn = request.app.state.db.conn
         can_skip = wait_s is not None
-        req = {"model": r.model}
+        req = {"model": r.model, **({"helps": True} if webchat.helps.get() else {})}
         # Private: your own PC, or an in-process caller (an agent that can read your files) that marked the request.
         # It's a scope key, not a header or body field, so no HTTP client can set it. Read here, so every attempt
         # in a fallback chain gets it.
@@ -688,7 +701,7 @@ def register(app: FastAPI) -> None:
                                        "and pull the model with Ollama (ollama pull <model>).", "model_not_found")
         else:
             try:
-                check_free_quota(conn, user)
+                check_free_words(conn, user) if webchat.helps.get() else check_free_quota(conn, user)
             except HTTPException as e:
                 if can_skip:
                     return Skip("free community limit reached")

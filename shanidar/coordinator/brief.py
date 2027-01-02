@@ -38,7 +38,10 @@ def end(conn, cid: str, reason: str) -> bool:
 
 def begin(conn, state, cid: str) -> None:
     """A new question. An answer that still runs from before belonged to a page that lost its connection."""
+    from shanidar.coordinator import chats
     end(conn, cid, "another question was asked")
+    if (searched := state.streams.pop((cid, "web"), None)) and searched["state"] == "writing":
+        chats.cut(state, cid)
     state.left.pop(cid, None)
     conn.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (now(), cid))
 
@@ -69,10 +72,15 @@ def view(conn, storage, state, c) -> dict:
     """The last answer, for a page that lost its connection. It knows the rest itself."""
     here_again(state, c["id"])
     out = {"id": c["id"], "mode": c["kind"], "writing": None, "messages": []}
-    if live := state.streams.get((c["id"], 0)):                       # a provider's
-        out["messages"] = [_message(live["text"], live["state"], live["model"], live["at"], live["error"], live["left_out"], "provider", None)]
+    searched = state.streams.get((c["id"], "web"))                    # with the web: nobody is asked before the search is over (webchat.py)
+    if searched and searched["state"] != "asked":
+        out["messages"] = [{**_message("", searched["state"], searched["model"], searched["at"], searched["error"], [], None, None), "web": searched["web"]}]
         return out
-    j = row(conn.execute("SELECT j.* FROM chat_turns t JOIN jobs j ON j.id = t.job_id WHERE t.chat_id = ? AND j.type = 'chat' ORDER BY j.id DESC LIMIT 1", (c["id"],)).fetchone())
+    web = {"web": searched["web"]} if searched else {}
+    if live := state.streams.get((c["id"], 0)):                       # a provider's
+        out["messages"] = [_message(live["text"], live["state"], live["model"], live["at"], live["error"], live["left_out"], "provider", None) | web]
+        return out
+    j = row(conn.execute("SELECT j.* FROM chat_turns t JOIN jobs j ON j.id = t.job_id WHERE t.chat_id = ? AND t.helps = 0 AND j.type = 'chat' ORDER BY j.id DESC LIMIT 1", (c["id"],)).fetchone())
     if j is None:
         return out
     message, error = (storage.load_result(j["id"]) or {}).get("message") or {}, None
@@ -88,7 +96,7 @@ def view(conn, storage, state, c) -> dict:
         how, error = "failed", shown.error(j["error"]) or "it didn't work"
     local = (j["requirements"] or {}).get("owner_only") is not None
     out["messages"] = [_message(text, how, f"{'local' if local else 'community'}/{(j['spec'] or {}).get('model')}", j["finished_at"] or j["created_at"], error,
-                                ["tool call"] if called else [], "local" if local else "community", j["worker_id"])]
+                                ["tool call"] if called else [], "local" if local else "community", j["worker_id"]) | web]
     return out
 
 
@@ -105,6 +113,11 @@ def _clear(conn, storage, streams: dict, before: float) -> int:
         jobs.clear_content(conn, storage, r["id"])                    # and its line in chat_turns
         streams.pop(r["id"], None)
         done += 1
+    for key in [k for k in list(streams) if isinstance(k, tuple) and k[1] == "web"]:       # the search words and pages: as long as the answer they belong to
+        searched = streams.get(key)
+        if searched and searched["state"] != "writing" and searched["at"] <= before and (key[0], 0) not in streams \
+                and not conn.execute("SELECT 1 FROM chat_turns WHERE chat_id = ?", (key[0],)).fetchone():
+            streams.pop(key, None)
     return done
 
 

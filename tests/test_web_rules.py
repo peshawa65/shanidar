@@ -1,5 +1,5 @@
 """The web in a chat, as far as the rules go (websearch.py): from the moment it is asked for, nothing is shared for training any more, whatever happens next. And
-what the server refuses. The search itself isn't here yet, so the tests pretend that there is a service where they need to get past that."""
+what the server refuses. The search itself: test_web_chat.py. Here the service is switched off, or made up."""
 import asyncio
 import json
 import threading
@@ -11,6 +11,7 @@ from test_training import e                                  # noqa: F401
 
 from shanidar.coordinator import chats, training, websearch
 from shanidar.coordinator.app import create_app
+from shanidar.web import library
 
 OPENAI = "openai/gpt-4o-mini"
 
@@ -31,9 +32,15 @@ def sharing(e):
     return cid, h
 
 
+@pytest.fixture(autouse=True)
+def off(monkeypatch):
+    monkeypatch.setenv("SHANIDAR_WEB", "off")
+
+
 @pytest.fixture
 def service(monkeypatch):
     monkeypatch.setattr(websearch, "service", lambda: {"name": "Made up", "left": None})
+    monkeypatch.setattr(library, "search", lambda words, f, line: library.Found())           # it never finds anything
 
 
 def never_again(e, cid, h, marks=1):
@@ -98,7 +105,7 @@ def test_stopped_while_the_answer_is_written(e, service):
     e.hold.set()
     t = threading.Thread(target=ask, args=(e, cid, [*h, u("two")]), kwargs={"web": True}, daemon=True)
     t.start()
-    waits_for(lambda: get(e, cid).json()["writing"])
+    waits_for(lambda: get(e, cid).json()["messages"][-1]["state"] == "writing")
     assert e.c.post(f"/chats/{cid}/stop", headers=e.dana).json()["stopped"]
     e.hold.clear()
     t.join(10)
@@ -144,7 +151,7 @@ def test_a_chat_that_is_not_kept(e, service, mode):
 
 
 # ---------- what is refused ----------
-def test_no_service_yet(e):
+def test_switched_off(e):
     assert e.c.get("/chats/info", headers=e.dana).json()["web"] is None
     for cid in (open_chat(e), None):
         r = e.c.post("/v1/chat/completions", json={"model": M, "messages": [u("x")], "web": True}, headers={**e.dana, **({"X-Shanidar-Chat": cid} if cid else {})})

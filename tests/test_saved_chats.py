@@ -61,7 +61,7 @@ def waits_for(test, seconds=10):
 # ---- from the first word to the last ---------------------------------------------------------------------------------------
 def test_a_chat_from_beginning_to_end(e):
     info = e.c.get("/chats/info", headers=e.dana).json()
-    assert info == {"place": "server", "web": None, "saved_kinds": ["community", "local", "provider"], "modes": ["saved", "browser", "unsaved"], "chats": 0, "jobs_without_chat": 0}
+    assert info == {"place": "server", "web": {"name": "Wikipedia and research papers", "left": None, "general": False}, "saved_kinds": ["community", "local", "provider"], "modes": ["saved", "browser", "unsaved"], "chats": 0, "jobs_without_chat": 0}
     cid, h = open_chat(e), []
     assert e.c.get("/chats", headers=e.dana).json() == {"chats": [], "next": None}                     # opened, but nothing said
     assert e.talk(cid, h, "What  is a\ncave? " + "Zimtstern " * 20) is False
