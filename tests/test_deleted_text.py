@@ -30,9 +30,9 @@ def never_the_real_data(tmp_path, monkeypatch):
 
 
 def where(folder: Path, word: str = WORD) -> list[str]:
-    """Every file below this folder that has the word in it, also as UTF-16."""
+    """Every file below this folder that has the word in it, also as UTF-16. Not -shm: Windows locks it at times, and it holds SQLite's index of the -wal, no text."""
     forms = (word.encode(), word.encode("utf-16-le"))
-    return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file() and any(f in p.read_bytes() for f in forms))
+    return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file() and not p.name.endswith("-shm") and any(f in p.read_bytes() for f in forms))
 
 
 def in_archive(path: Path) -> list[str]:
