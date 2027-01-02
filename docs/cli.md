@@ -40,6 +40,7 @@ That's all. You need no account, no key and no server: it uses a model on this P
 - **Another model, any time:** type `/model`. It shows the models on this PC, those that could be downloaded and fit it, and takes any other from Hugging Face. Esc stops a
   download; the part that is here is kept. `/model NAME` takes that one, and asks before it downloads it.
 - **Some models can only chat**, gemma3:4b for example. It says so, offers one that can work with files, and lets you go on chatting.
+- **An answer with sources:** `/web how do caves form`. See "Answers with sources" below.
 - **In a system folder, at the top of a drive or in your home folder** it only chats too: a project is a folder further down.
 - **As administrator** it warns you, because a command you allow then has full rights over the PC.
 
@@ -50,11 +51,28 @@ shanidar run                      # only chat; with several models you choose fr
 shanidar pull gemma3:4b           # download an AI model (3.3 GB)
 shanidar run gemma3:4b            # chat with this one; if it's missing, it asks whether to download it
 shanidar run gemma3:4b "Say hello"        # one answer, and the end. Or: shanidar run gemma3:4b < question.txt
+shanidar run gemma3:4b "How do caves form?" --web        # an answer with sources, from Wikipedia and research papers
 shanidar help all                 # every command, in groups
 shanidar pull hf.co/ORG/REPO      # any open GGUF model from Hugging Face (runner.md explains what is checked)
 shanidar serve                    # an OpenAI-compatible API for your own programs, at http://127.0.0.1:11435/v1
 shanidar rm gemma3:4b
 ```
+
+## Answers with sources
+
+`/web QUESTION` in `shanidar`, or `shanidar run MODEL "a question" --web`. It works with every model, also small ones that can't use tools: the program searches and reads, the
+model makes the search words and writes the answer.
+
+- **Where it looks:** English Wikipedia, and the summaries of research papers from arXiv and Crossref. No account and no key. It isn't the whole web: no news, shops or opening
+  hours. Of a paper it only has the summary, and the list of sources says "summary only".
+- **Only when you ask for it,** for this one question.
+- **Who sees what:** Wikipedia, arXiv and Crossref get the search words and see this PC's internet address, as when you open a website. The words are made from
+  your question and your last short questions in this conversation; nothing else is sent. If the model isn't on this PC, its computer gets your question and the texts that were found.
+- **With your files:** if the assistant may work with files in this session, or something was pasted, you see the exact search words first and can change them. Enter means no. The search
+  itself never gets your files or the conversation.
+- **Afterwards every command is asked again,** also those you allowed, because strangers wrote parts of the text that is in the conversation now. `/clear` ends that.
+- **If nothing is found,** the model answers alone and the answer says so. If the service can't be reached, there is no answer.
+- **Check the sources.** The model chooses the numbers, it can misread a text, and a website can be wrong or try to mislead it.
 
 ## Your group
 
@@ -79,7 +97,8 @@ shanidar logout                           # ends this login, here and on the ser
 Join a group with this PC and work for it: `shanidar --url https://... worker join --code ABCD-EFGH-JKMN`, then
 `shanidar worker start`. Read [join-as-volunteer.md](join-as-volunteer.md) first.
 
-`shanidar run MODEL "a question"` writes only the answer to stdout; that a model is loading, and notes, go to stderr. If there is no answer, it ends with exit code 1.
+`shanidar run MODEL "a question"` writes only the answer to stdout (with `--web` also its sources); that a model is loading, and notes, go to stderr. If there is no answer, it ends with exit code 1.
+With `--web` the question must be one line of at most 300 characters: search words made from a longer text, a document for example, would go out without you seeing them.
 
 In a script or a pipe nothing ever asks a question: a command that would have to ask ends with one sentence and exit code 1.
 

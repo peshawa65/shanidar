@@ -169,12 +169,12 @@ def run(model: str, inp=None, out=None, retry_gpu: bool = False) -> None:
     e.stop()
 
 
-def once(model: str | None, question: str | None, retry_gpu: bool = False) -> None:
+def once(model: str | None, question: str | None, retry_gpu: bool = False, web: bool = False) -> None:
     """One question, one answer, and the end: `shanidar run MODEL "a question"`, or with the question from a pipe. Only the answer goes to stdout, so that other programs
     can use it; everything else goes to stderr. Ends with 1 and a sentence if there is no answer."""
     import contextlib
 
-    from shanidar.cli import code, start
+    from shanidar.cli import code, start, web_cmd
     from shanidar.cli.here import waited_for
     from shanidar.runner.ossandbox.engine import engine_for
     notes, person = code.UI(out=sys.stderr), sys.stdin.isatty() and sys.stderr.isatty()
@@ -188,13 +188,19 @@ def once(model: str | None, question: str | None, retry_gpu: bool = False) -> No
         question = re.sub(r"\n/(exit|quit)\s*$", "", sys.stdin.read())     # from when each line of a pipe was a message of a conversation
     if not question.strip():
         sys.exit("There was no question.")
-    e, said, why = engine_for(name), False, None
+    if web and not web_cmd.typed_short(question.strip()):           # a document, maybe: nobody could look at the words first here
+        sys.exit(f"With --web, the question must be one line of at most {web_cmd.SHORT} characters. Nothing was searched.")
+    e, said, why, text = engine_for(name), False, None, []
     if retry_gpu:
         engine.forget_gpu_failure(name, e.FAILURES)
     try:
         notes.write(f"loading {name}…\n")
+        messages, found = [{"role": "user", "content": question}], None
+        if web:
+            messages, found = _from_the_web(notes, e, name, question)
+            sys.stdout.write(web_cmd.alone(found))
         with e.use(name) as url, httpx.stream("POST", f"{url}/v1/chat/completions", timeout=httpx.Timeout(600, connect=5), headers=engine.auth(url),
-                                              json={"model": name, "messages": [{"role": "user", "content": question}], "stream": True}) as r:
+                                              json={"model": name, "messages": messages, "stream": True}) as r:
             if note := e.status().get("note"):
                 notes.write(f"note: {note}\n")
             if r.status_code >= 400:
@@ -210,10 +216,13 @@ def once(model: str | None, question: str | None, retry_gpu: bool = False) -> No
                     why = ch.get("finish_reason") or why
                     if piece := (ch.get("delta") or {}).get("content"):
                         said = said or bool(piece.strip())
+                        text.append(piece)
                         sys.stdout.write(piece)
                         sys.stdout.flush()
         if said:
             sys.stdout.write("\n")
+            if found and found.read:
+                sys.stdout.write("\n" + web_cmd.list_of("".join(text), found))
             if why == "length":
                 notes.write("note: the answer was cut off because it got too long\n")
     except httpx.HTTPError:
@@ -224,6 +233,23 @@ def once(model: str | None, question: str | None, retry_gpu: bool = False) -> No
         e.stop()
     if not said:
         sys.exit(f"{name} gave no answer.")
+
+
+def _from_the_web(notes, e, name: str, question: str):
+    """(what the model is asked, what was found). Ends the program if nothing could be searched: then there is no answer that looks like one from the web."""
+    from shanidar.cli import code, here, web_cmd
+    from shanidar.web import ask
+    with e.use(name):                                                # only now is known how much it takes in
+        meter = code.Meter("local/")
+        meter.ctx = e.ctx or meter.ctx
+        try:
+            with here.client() as http:
+                found = web_cmd.find(notes, [question], lambda m: web_cmd.small(http, f"local/{name}", m, meter, True), meter, False)
+        except web_cmd.Without as x:
+            sys.exit(str(x).strip())
+        except RuntimeError as x:
+            sys.exit(f"{name} didn't answer: {x}")
+    return ask.answer_prompt([question], found), found
 
 
 def _reason(r: httpx.Response) -> str:

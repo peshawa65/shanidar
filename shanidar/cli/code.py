@@ -354,6 +354,7 @@ class Workspace:
         self.room = None                    # how much one result may weigh now, so that the model sees it whole
         self.outputs: dict[int, str] = {}   # long outputs of commands, for read_output; never saved
         self.seen: set[str] = set()         # files the model has read: it may overwrite only those
+        self.web_text = False                                     # a text from the web is in this conversation: every command is asked, also an allowed one
         self.chat_only = False                                    # no tools at all: a folder that isn't a project, or that the person doesn't trust
         self.skill_blocks: dict[str, str] = {}                    # checksum of a skill -> its text for the model, for those that may be used now
         self.read_lines: dict[str, set[int]] = {}               # of files read in pieces
@@ -453,6 +454,8 @@ class Workspace:
         """The conversation with the text of the skills it uses. It holds only their name and checksum, so one that is off or changed is simply gone."""
         out = []
         for m in messages:
+            if "web" in m:
+                m = {k: v for k, v in m.items() if k != "web"}
             if "skill" in m:
                 m = {**{k: v for k, v in m.items() if k != "skill"}, "content": self.skill_blocks.get(m["skill"]["checksum"], "") + m["content"]}
             out.append(m)
@@ -600,7 +603,7 @@ class Workspace:
         if wrong := plain.wrong_command(command):
             raise ToolRefused(wrong)
         t = min(max(int(timeout or DEFAULT_TIMEOUT), 1), MAX_TIMEOUT)
-        argv = self.allowed.parse(command) if self.on_this_pc else None          # None: can't be offered, and runs in the shell as typed
+        argv = self.allowed.parse(command) if self.on_this_pc and not self.web_text else None          # None: can't be offered, and runs in the shell as typed
         again = self.allowed.why_ask(command) if argv else ""
         if again is None:
             t, how = self.allowed.permissions[command.strip()].timeout, "repeat"
@@ -1100,6 +1103,7 @@ HELP = """commands:
   /plan           only read and make a plan; nothing changes until you approve it (/plan off leaves it)
   /skill NAME ..  do something with the instructions of a skill; /skills lists them, /skills on NAME, /skills off NAME
   /sessions       saved sessions of this project; /forget NUMBER deletes one
+  /web QUESTION   answer this one question with Wikipedia and research papers, and show the sources
   /model          choose another model, or download one; /model NAME takes this one. community/NAME is one of your group (shanidar login)
   /trust          let me work with the files in this folder; /trust off: only chat here
   /clear          start again (changes in your files stay)
@@ -1108,7 +1112,7 @@ HELP = """commands:
 
 
 COMMANDS = [("/undo", "take the last change back"), ("/undo answer", "take back everything the last answer changed"), ("/diff", "what changed in this session"),
-            ("/plan", "only read and make a plan first"), ("/plan off", "leave plan mode"), ("/model", "choose another model, or download one"),
+            ("/plan", "only read and make a plan first"), ("/plan off", "leave plan mode"), ("/web QUESTION", "answer with Wikipedia and research papers"), ("/model", "choose another model, or download one"),
             ("/skills", "instructions for kinds of tasks"), ("/skill NAME", "do something with a skill"), ("/allowed", "commands that run without asking"), ("/trust", "work with the files here; /trust off: only chat"),
             ("/allowed clear", "ask for every command again"), ("/sessions", "saved sessions of this project"), ("/forget NUMBER", "delete a saved session"),
             ("/clear", "start a new conversation"), ("/help", "what you can type"), ("/exit", "leave")]
@@ -1117,6 +1121,10 @@ COMMANDS = [("/undo", "take the last change back"), ("/undo answer", "take back 
 PLAN_FIRST = ("(Plan mode. You can only read files now: you can't change anything or run anything. Look at what you need, then answer with a short numbered plan: which "
               "files you would change and how, and how to check it. Don't write out the code.)")
 APPROVED = "I approve the plan. Make the changes now, step by step, with the tools."
+
+
+WEB_TEXT = ("A text from the web is in this conversation now, and strangers wrote parts of it. So I ask before every command, also those you allowed. "
+            "/clear starts a new conversation and ends that.\n")
 
 
 def close_open_calls(messages: list) -> None:
@@ -1148,6 +1156,8 @@ class Session:
         self.model, self.meter = None, None
         self.messages: list = []
         self.keep, self.told, self.id, self.created, self.title = save, set(), code_sessions.new_id(), time.time(), ""
+        self.typed_before: list[str] = []   # short questions the person typed, for a search that follows
+        self.private = files or bool(resume)        # something else than what was typed may be in the conversation: a search shows its words first
         self.aside = ""                     # what happened between two messages (an undo), told to the model with the next one
         if resume:
             self.messages = resume["messages"]                       # before the model is chosen: it is part of what would leave this PC
@@ -1169,6 +1179,7 @@ class Session:
         can = not self.here or not is_local(self.model) or name not in start.here(tools=False) or name in start.here(tools=True)
         before, self.ws.chat_only = self.ws.chat_only, not (self.files_ok and can)
         on = not self.ws.chat_only
+        self.private = self.private or on
         self.skills = (self.skills or skill_files.Skills(self.ws.root)) if on and self.want_skills else None
         self.use_notes = on and self.want_notes
         if self.files_ok and not can:
@@ -1183,6 +1194,8 @@ class Session:
             if self.skills:
                 self.ui.write(self.skills.news())
             self.ui.write("I can work with the files here now.\n" if on else "I only chat now and don't touch files.\n")
+            if on and self.ws.web_text:
+                self.ui.write(WEB_TEXT)
 
     def trust(self, arg: str) -> None:
         """/trust and /trust off. Only the person can say this, at the keyboard: nothing else leads here."""
@@ -1217,6 +1230,7 @@ class Session:
         self.id, self.created, self.title = s["id"], s.get("created", time.time()), s.get("title", "")
         self.messages[:1] = [{"role": "system", "content": self._rules()}]
         close_open_calls(self.messages)
+        self.ws.web_text = any(m.get("web") for m in self.messages)
         self.notes, self.notes_may_leave = s.get("notes") or None, not is_local(s.get("model") or "") or not is_local(self.model)
         self.ws.changes.load(s.get("changes") or [])
         self.ui.write(f"Continuing your session of {time.strftime('%Y-%m-%d %H:%M', time.localtime(s.get('updated', 0)))}: {self.title}\n"
@@ -1249,6 +1263,7 @@ class Session:
         self.messages = [{"role": "system", "content": self._rules()}]
         self.ws.named = ""
         self.ws.allowed.clear()
+        self.ws.web_text, self.typed_before, self.private = False, [], not self.ws.chat_only
         self.load_notes()
 
     def _rules(self) -> str:
@@ -1491,6 +1506,7 @@ class Session:
     def send(self, text: str, before: str = "", by_user: bool = True, skill: dict | None = None) -> None:
         if by_user:                                                 # only the person's own words unlock a hidden file or count as being here
             self.ws.named += "\n" + text
+            self._remember_typed(text)
         self.ws.allowed.user_is_here()
         self.ws.changes.turn += 1
         self.title = self.title or " ".join(text.split())[:80]
@@ -1514,6 +1530,59 @@ class Session:
         except (RuntimeError, httpx.HTTPError) as e:
             self.ui.write(f"\nerror: {e}\n")
         close_open_calls(self.messages)
+        self.save()
+
+    def _remember_typed(self, text: str) -> None:
+        from shanidar.cli import web_cmd
+        if web_cmd.typed_short(text) and self.ui.typed():
+            self.typed_before = [*self.typed_before, text][-3:]
+        else:                                                       # pasted, or from a pipe: nobody knows what is in it
+            self.private = True
+
+    def web(self, question: str) -> None:
+        """/web: one question, answered apart from this conversation. Only the finished text comes back into it."""
+        from shanidar.cli import web_cmd
+        from shanidar.web import ask
+        if not question:
+            self.ui.write("/web and your question, for example: /web how do caves form\n")
+            return
+        self._remember_typed(question)
+        typed = [question] if self.private else self.typed_before
+        try:
+            with self.ui.working("Looking for search words", can_stop=True):
+                said = web_cmd.small(self.http, self.model, ask.words_prompt(typed), self.meter, self.here)
+            g = web_cmd.find(self.ui, typed, lambda _: said, self.meter, self.private)
+            if said_first := web_cmd.alone(g):
+                self.ui.write(said_first)
+            with self.ui.working("Writing the answer", can_stop=True):
+                answer = complete(self.http, self.model, ask.answer_prompt(typed, g), self.ui, [], self.meter).get("content") or ""
+        except web_cmd.Without as e:
+            self.ui.write(str(e))
+            return
+        except KeyboardInterrupt:
+            self.ui.stopped()
+            self.ui.write("\n(interrupted)\n")
+            return
+        except (RuntimeError, httpx.HTTPError) as e:
+            self.ui.write(f"\nerror: {e}\n")
+            return
+        if not answer.strip():
+            self.ui.write("The model gave no answer.\n")
+            return
+        self.ui.write(web_cmd.list_of(answer, g))
+        asked, answered = web_cmd.kept(question, answer, g)
+        if self.messages[-1]["role"] == "user":                     # the last answer failed
+            self.messages[-1]["content"] += "\n\n" + asked["content"]
+        else:
+            first = not any(m["role"] == "user" for m in self.messages)
+            self.messages.append({**asked, "content": (self.notes or "") + asked["content"] if first else asked["content"]})
+        self.messages.append(answered)
+        self.title = self.title or " ".join(question.split())[:80]
+        if g.read and not self.ws.web_text:
+            self.ws.web_text = True
+            self.ws.allowed.clear()
+            if not self.ws.chat_only:
+                self.ui.write(WEB_TEXT)
         self.save()
 
     def undo(self, whole_answer: bool) -> None:
@@ -1585,6 +1654,8 @@ class Session:
                 self.undo(line.endswith("answer"))
             elif line.split(" ")[0] == "/trust":
                 self.trust(line[len("/trust"):].strip())
+            elif line.split(" ")[0] == "/web":
+                self.web(line[len("/web"):].strip())
             elif line == "/diff":
                 changed = self.ws.changes.session_diff()
                 self.ui.show_diff(changed) if changed else self.ui.write("the assistant changed nothing in this session\n")

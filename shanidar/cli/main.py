@@ -263,6 +263,7 @@ def _main(argv: list[str] | None = None, client: httpx.Client | None = None) -> 
     rn.add_argument("model", nargs="?", help="without a name: the one you have, or a list to choose from")
     rn.add_argument("question", nargs="*", help="answer this once, and end. Without it: a conversation, or the question from a pipe")
     rn.add_argument("--retry-gpu", action="store_true", help="try the GPU again after an earlier GPU failure")
+    rn.add_argument("--web", action="store_true", help="answer with Wikipedia and research papers, and name the sources")
     sub.add_parser("list", help="models downloaded on this PC (Shanidar runner)")
     shr = sub.add_parser("share", help="let a model from outside Shanidar's list answer other people's questions on this PC")
     shr.add_argument("model"); shr.add_argument("--off", action="store_true", help="keep it for yourself")
@@ -462,8 +463,10 @@ def _main(argv: list[str] | None = None, client: httpx.Client | None = None) -> 
             elif a.cmd == "run":
                 from shanidar.cli import screen, start
                 if a.question or not sys.stdin.isatty():
-                    runner_cli.once(a.model, " ".join(a.question) or None, retry_gpu=a.retry_gpu)
+                    runner_cli.once(a.model, " ".join(a.question) or None, retry_gpu=a.retry_gpu, web=a.web)
                     return
+                if a.web:
+                    sys.exit('With --web, write the question too: shanidar run MODEL "a question" --web')
                 ui, person = screen.make(), sys.stdin.isatty() and sys.stdout.isatty()
                 name = start.wanted(ui, a.model.removeprefix("local/"), person) if a.model else start.choose_here(ui, person)
                 if not name:

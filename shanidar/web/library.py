@@ -10,17 +10,17 @@ import html
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from urllib.parse import quote, urlencode
 from xml.etree import ElementTree
 
-from shanidar.web import read
+from shanidar.web import read, side
 from shanidar.web.fetch import Fetcher, Line, Page, Unread
 
 NAME = "Wikipedia and research papers"
 GENERAL = False                              # the whole web?
 SEARCH_S = 12.0
+LATE_S = 5.0
 EACH = 5                                     # results from each
 FITS = 0.6                                   # so many of the words must be in a paper's title or summary
 WIKI = "https://en.wikipedia.org/w/api.php?"
@@ -145,21 +145,39 @@ def _paper(url: str, title, summary, site: str, year: str) -> Result | None:
 ASK = {"Wikipedia": _wikipedia, "arXiv": _arxiv, "Crossref": _crossref}
 
 
+class _Early:
+    """A line that ends a little sooner."""
+
+    def __init__(self, line: Line):
+        self.line, self.end = line, line.end - 1.0
+
+    @property
+    def over(self) -> bool:
+        return self.line.over
+
+
+def _slow():
+    raise Unread("slow")
+
+
 # ---------- what the others use ----------
 def search(words: str, f: Fetcher, line: Line) -> Found:
     """Ask all three at once, best first. Raises Unread only if none of them answered."""
     found, wanted, why, lists = Found(), terms(words), None, {}
-    with ThreadPoolExecutor(len(ASK)) as pool:
-        asked = {name: pool.submit(ask, words, f, line) for name, ask in ASK.items()}
-        for name, got in asked.items():
+    asked = {name: side.Job(ask, words, f, line) for name, ask in ASK.items()}
+    early, done = _Early(line), set()
+    for name, _ in side.first(asked, early):
+        done.add(name)
+        early.end = min(early.end, time.monotonic() + LATE_S)                # once one has answered, the others get a little more time
+    for name, got in asked.items():
+        try:
             try:
-                try:
-                    lists[name] = got.result()
-                except (AttributeError, TypeError, KeyError, ValueError):       # not the form it should have
-                    raise Unread("unreadable") from None
-            except Unread as e:
-                found.missed.append(name)
-                why = why if why and why.why == "busy" else e
+                lists[name] = got.get(line) if name in done else _slow()
+            except (AttributeError, TypeError, KeyError, ValueError):           # not the form it should have
+                raise Unread("unreadable") from None
+        except Unread as e:
+            found.missed.append(name)
+            why = why if why and why.why == "busy" else e
     if not lists:
         raise why
     seen = set()
