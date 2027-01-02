@@ -11,6 +11,7 @@ A message is shared only if ALL of this is true (candidate() and settle()). When
   * the history sent is exactly the shared messages and answers of this same chat, plus one new message. Every request repeats the
     whole conversation, so without this an earlier answer from someone's own PC, own key or documents would come along
   * the answer was finished
+  * the web was never asked for in this chat (websearch.py)
 
   GET    /training               the notice, your own state and counts
   POST   /training/choice        {version, sharing}
@@ -115,6 +116,11 @@ def open_chat(conn, user_id: int, share: bool) -> dict:
         cid = secrets.token_urlsafe(16)
         conn.execute("INSERT INTO chats(id, user_id, created_at, share_version) VALUES (?,?,?,?)", (cid, user_id, now(), version))
     return {"id": cid, "may_be_shared": version is not None}
+
+
+def no_more(conn, cid: str) -> None:
+    """From now on nothing in this chat is shared, and there is no way back. What was shared before stays shared."""
+    conn.execute("UPDATE chats SET share_version = NULL WHERE id = ?", (cid,))
 
 
 # ---------- one message ----------

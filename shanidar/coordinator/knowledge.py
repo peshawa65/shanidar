@@ -437,6 +437,7 @@ class Question(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     top_k: int = Field(5, ge=1, le=12)
     model: str | None = Field(None, max_length=120)
+    web: object = None                                   # refused: see websearch.py
 
 
 def register(app: FastAPI) -> None:
@@ -508,9 +509,14 @@ def register(app: FastAPI) -> None:
         if c["state"] in ("new",) or not conn.execute("SELECT 1 FROM knowledge_chunks WHERE collection_id = ? LIMIT 1",
                                                        (cid,)).fetchone():
             raise HTTPException(409, "this collection has nothing indexed yet: index it first")
-        from shanidar.coordinator import brief, chats, jobs, training
+        from shanidar.coordinator import brief, chats, jobs, training, websearch
         st, turn = request.app.state, None
-        if chat := training.own_chat(conn, request.headers.get(training.CHAT_HEADER), user["id"]):
+        chat, web = training.own_chat(conn, request.headers.get(training.CHAT_HEADER), user["id"]), None if body.web is False else body.web
+        websearch.note(conn, chat, web, True)            # from now on this chat has parts of documents
+        if web is not None:
+            no = websearch.not_with_knowledge()
+            raise HTTPException(no.status, str(no), headers={"X-Shanidar-Error": no.kind})
+        if chat:
             try:
                 turn = chats.begin(conn, st.storage, st.streams, chat, request.headers.get(chats.LENGTH_HEADER), [{"role": "user", "content": body.question}], st)
             except chats.Refused as e:

@@ -29,7 +29,7 @@ from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from shanidar.coordinator import auth, brief, groups, jobs, shown, training
+from shanidar.coordinator import auth, brief, groups, jobs, shown, training, websearch
 from shanidar.coordinator.db import TERMINAL, add_column, now, row, tx
 
 SAVED_KINDS = ("community", "local", "provider")        # whose text is saved ("provider": your own API key). Not here: "documents" (Knowledge)
@@ -65,7 +65,8 @@ def init(conn) -> None:
     conn.executescript(SCHEMA)
     for col, decl in {"title": "TEXT", "auto_title": "TEXT", "model": "TEXT", "updated_at": "REAL",
                       "kind": "TEXT NOT NULL DEFAULT 'saved'",               # saved | browser | unsaved (brief.py)
-                      "goes_on": "INTEGER NOT NULL DEFAULT 0"}.items():      # 1: the answer is finished also when the page is closed
+                      "goes_on": "INTEGER NOT NULL DEFAULT 0",               # 1: the answer is finished also when the page is closed
+                      "documents": "INTEGER NOT NULL DEFAULT 0"}.items():    # 1: it contains parts of documents (websearch.py)
         add_column(conn, "chats", col, decl)
     add_column(conn, "chat_turns", "moved", "INTEGER NOT NULL DEFAULT 0")    # 1: the chat has the text, the job may be cleared. 2: it is
     conn.execute("CREATE INDEX IF NOT EXISTS chat_turns_moved ON chat_turns(moved) WHERE moved < 2")
@@ -90,6 +91,7 @@ class Turn:
     def __init__(self, chat: str, n: int, question: str | None, left_out: list[str], goes_on: bool):
         self.chat, self.n, self.question, self.left_out, self.goes_on, self.job = chat, n, question, left_out, goes_on, None
         self.brief, self.model = False, None                 # brief: this chat isn't kept (brief.py)
+        self.replaces = False                                # the turn before this one goes as soon as somebody is asked (attach)
 
 
 # ---------- one turn ----------
@@ -115,8 +117,8 @@ def length(conn, cid: str) -> int:
     return 0 if last is None else last["n"] - 1 if last["state"] == "writing" or _unanswered(last) else last["n"] + 1
 
 
-def begin(conn, storage, streams: dict, cid: str, known: str | None, messages: list, state=None) -> Turn:
-    """`known`: how many messages the page has. None: an older page, nothing is checked."""
+def begin(conn, storage, streams: dict, cid: str, known: str | None, messages: list, state=None, replace: bool = False) -> Turn:
+    """`known`: how many messages the page has. None: an older page, nothing is checked. `replace`: the last question again, for another answer."""
     settle(conn, storage, streams, cid)
     question, left_out = _typed(messages[-1])
     if question is not None and len(question) > MAX_QUESTION:
@@ -139,10 +141,16 @@ def begin(conn, storage, streams: dict, cid: str, known: str | None, messages: l
                 raise Refused(409, "chat_changed", "this chat went on somewhere else. Load it again")
         if last is not None and _unanswered(last):
             conn.execute("DELETE FROM chat_messages WHERE chat_id = ? AND n >= ?", (cid, last["n"] - 1))
+        elif replace:                                        # (an unanswered one is replaced anyway)
+            before = last and conn.execute("SELECT text, left_out FROM chat_messages WHERE chat_id = ? AND n = ?", (cid, last["n"] - 1)).fetchone()
+            if not before or last["state"] == "writing" or before["text"] is None or before["text"] != question or json.loads(before["left_out"] or "[]") != left_out:
+                raise Refused(409, "chat_changed", "the last question of this chat is a different one. Load it again")
         n = conn.execute("SELECT COALESCE(MAX(n), -1) + 1 FROM chat_messages WHERE chat_id = ?", (cid,)).fetchone()[0]
         for i, role in enumerate(("user", "assistant")):
             conn.execute("INSERT INTO chat_messages(chat_id, n, role, state, at) VALUES (?,?,?,'writing',?)", (cid, n + i, role, t))
-    return Turn(cid, n, question, left_out, bool(chat["goes_on"]))
+    turn = Turn(cid, n, question, left_out, bool(chat["goes_on"]))
+    turn.replaces = replace and last is not None and not _unanswered(last)
+    return turn
 
 
 def attach(conn, turn: Turn, job_id: int | None, model: str, kind: str) -> None:
@@ -150,13 +158,20 @@ def attach(conn, turn: Turn, job_id: int | None, model: str, kind: str) -> None:
     with that there is no job either: its text would belong to nothing that could ever delete it."""
     if kind not in SAVED_KINDS:
         raise ValueError(kind)
-    turn.job = job_id
+    turn.job, n = job_id, turn.n
+    if turn.replaces:                                        # not before: if nobody can be asked, the old answer is still there
+        conn.execute("UPDATE chat_turns SET shared_at = NULL, shared_version = NULL WHERE job_id = (SELECT job_id FROM chat_messages WHERE chat_id = ? AND n = ?)", (turn.chat, n - 1))
+        conn.execute("DELETE FROM chat_messages WHERE chat_id = ? AND n IN (?, ?)", (turn.chat, n - 2, n - 1))
+        conn.execute("UPDATE chat_messages SET n = n - 2 WHERE chat_id = ? AND n = ?", (turn.chat, n))
+        conn.execute("UPDATE chat_messages SET n = n - 2 WHERE chat_id = ? AND n = ?", (turn.chat, n + 1))
+        n -= 2
     conn.execute("UPDATE chat_messages SET text = ?, left_out = ?, state = ?, model = ?, route = ? WHERE chat_id = ? AND n = ?",
-                 (turn.question, json.dumps(turn.left_out) if turn.left_out else None, "done" if turn.question is not None else "not_saved", model, kind, turn.chat, turn.n))
-    if not conn.execute("UPDATE chat_messages SET job_id = ?, model = ?, route = ? WHERE chat_id = ? AND n = ?", (job_id, model, kind, turn.chat, turn.n + 1)).rowcount:
+                 (turn.question, json.dumps(turn.left_out) if turn.left_out else None, "done" if turn.question is not None else "not_saved", model, kind, turn.chat, n))
+    if not conn.execute("UPDATE chat_messages SET job_id = ?, model = ?, route = ? WHERE chat_id = ? AND n = ?", (job_id, model, kind, turn.chat, n + 1)).rowcount:
         raise Refused(404, "chat_gone", "this chat was deleted")
     conn.execute("UPDATE chats SET updated_at = ?, model = ?, auto_title = COALESCE(auto_title, ?) WHERE id = ?",
                  (now(), model, _title(turn.question), turn.chat))
+    turn.n, turn.replaces = n, False
 
 
 def not_saved(conn, turn: Turn, model: str, kind: str) -> None:
@@ -468,7 +483,7 @@ def register(app: FastAPI) -> None:
     @app.get("/chats/info")
     def info(request: Request, user=user_dep):
         conn, *_ = parts(request)
-        return {"place": place(), "saved_kinds": list(SAVED_KINDS), "modes": modes(),
+        return {"place": place(), "saved_kinds": list(SAVED_KINDS), "modes": modes(), "web": websearch.service(),
                 "chats": conn.execute("SELECT COUNT(*) FROM chats WHERE user_id = ? AND deleted = 0 AND id IN (SELECT chat_id FROM chat_messages)", (user["id"],)).fetchone()[0],
                 "jobs_without_chat": conn.execute(f"SELECT COUNT(*) {_without_chat(conn, user['id'])}").fetchone()[0]}
 

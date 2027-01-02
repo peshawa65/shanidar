@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from shanidar import config
-from shanidar.coordinator import access, anthropic_api, auth, brief, chats, groups, jobs, providers, scheduler, training, waiting
+from shanidar.coordinator import access, anthropic_api, auth, brief, chats, groups, jobs, providers, scheduler, training, waiting, websearch
 from shanidar.coordinator.db import now, row, tx
 
 # Generation options passed through to Ollama on local/community routes (OpenAI name -> Ollama name).
@@ -439,15 +439,21 @@ def register(app: FastAPI) -> None:
         messages = body.get("messages")
         if not isinstance(messages, list) or not messages:
             return _oai_error(400, "messages must be a non-empty list")
-        conn = request.app.state.db.conn
+        conn, st, turn = request.app.state.db.conn, request.app.state, None
+        cid, (web, documents), replace = training.named_chat(conn, request, user["id"]), websearch.take(body), body.pop("replace_last", None) is True
+        documents = documents or websearch.has_files(messages)
+        websearch.note(conn, cid, web, documents)                # before anything can be refused or go wrong
         try:
             chain, wait_s = fallback_chain(conn, user, model_id, body)
+            if web is not None and (cid or not training.names_a_chat(request)):
+                websearch.allowed(conn, cid, web, documents, chain)
         except ValueError as e:
             return _oai_error(400, str(e))
-        st, turn = request.app.state, None
-        if cid := training.named_chat(conn, request, user["id"]):
+        except websearch.Refused as e:
+            return _oai_error(e.status, str(e), e.kind)
+        if cid:
             try:
-                turn = chats.begin(conn, st.storage, st.streams, cid, request.headers.get(chats.LENGTH_HEADER), messages, st)
+                turn = chats.begin(conn, st.storage, st.streams, cid, request.headers.get(chats.LENGTH_HEADER), messages, st, replace)
             except chats.Refused as e:
                 return _oai_error(e.status, str(e), e.kind)
         elif training.names_a_chat(request):     # one that is deleted, or not theirs. Answered as a request without a chat, its text would stay
